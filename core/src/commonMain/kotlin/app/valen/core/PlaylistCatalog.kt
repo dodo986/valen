@@ -17,6 +17,10 @@ data class PlaylistRef(
 
     /** Stable identity for a row, even when the service only gave a share address. */
     val key: String get() = link.playlistId ?: link.url
+
+    /** Matches [PlaylistSource.key] so an account row and a library copy are identified as one. */
+    val sourceKey: String
+        get() = "${link.provider.name}:${link.playlistId?.takeIf { it.isNotBlank() } ?: link.url}"
 }
 
 /**

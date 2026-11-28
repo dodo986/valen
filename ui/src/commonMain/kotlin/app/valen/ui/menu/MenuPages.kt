@@ -286,6 +286,7 @@ internal fun MainPage(
         when (origin) {
             is MenuOrigin.InPlaylist -> {
                 val list = all.firstOrNull { it.id == origin.playlistId }
+                    ?: playlists.cachedAccountPlaylist(origin.playlistId)
                 if (list != null) {
                     add {
                         MenuRow(
@@ -294,7 +295,10 @@ internal fun MainPage(
                             danger = true,
                             onClick = {
                                 scope.launch {
-                                    if (playlists.library.removeTrack(list.id, track.key)) coordinator.confirm("Removed from ${list.name}")
+                                    val saved = playlists.ensureSaved(list)
+                                    if (playlists.library.removeTrack(saved.id, track.key)) {
+                                        coordinator.confirm("Removed from ${saved.name}")
+                                    }
                                 }
                                 onClose()
                             },

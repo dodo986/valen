@@ -70,13 +70,9 @@ import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.launch
 
 /**
- * Getting a playlist into Valen: a pasted address, or one of an account's own lists. Both end in
- * the same place, so the screen shows the result of one import and the account lists under it,
- * rather than sending the person somewhere else mid-way.
- *
- * A service is only asked about its own lists when the person picks it here. That is also where a
- * signed-out service says so, with the sign-in beside it: a list nobody can read is not an empty
- * list.
+ * Getting a playlist into Valen: a pasted address, a file or folder on this device, or a list from
+ * a future playlist-only service without playback. Playlists from accounts you are signed in to
+ * appear in your library automatically and do not need to be imported here.
  */
 @Composable
 fun PlaylistImportScreen(
@@ -87,7 +83,9 @@ fun PlaylistImportScreen(
 ) {
     val scope = LocalAppScope.current
     val sessions by coordinator.sessions.collectAsState()
-    val readable = remember(manager) { ProviderId.services.filter { manager.canRead(it) } }
+    val importOnly = remember(manager, coordinator) {
+        manager.catalogProviders.filter { it.isService && coordinator.provider(it) == null }
+    }
     val device = manager.canRead(ProviderId.LOCAL)
     var deviceLists by remember { mutableStateOf<PlaylistChoices?>(null) }
 
@@ -96,11 +94,10 @@ fun PlaylistImportScreen(
     var progress by remember { mutableStateOf<ImportProgress?>(null) }
     var outcome by remember { mutableStateOf<ImportResult?>(null) }
 
-    var provider by remember { mutableStateOf(readable.firstOrNull()) }
+    var provider by remember { mutableStateOf(importOnly.firstOrNull()) }
     var choices by remember { mutableStateOf<PlaylistChoices?>(null) }
     var loading by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
-    // The lists under "From your accounts" can be many; their names are typed at.
     var query by remember { mutableStateOf("") }
 
     LaunchedEffect(provider, reload) {
@@ -148,7 +145,7 @@ fun PlaylistImportScreen(
             )
             Spacer(Modifier.height(Space.step2))
             Text(
-                text = "Paste a playlist link from Spotify, YouTube Music or SoundCloud. Valen finds each song on the services it can play here and keeps the list in your library.",
+                text = "Paste a playlist link or bring in a file from this device. Playlists from accounts you are signed in to appear in your library automatically.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ValenColors.Text2,
                 modifier = Modifier.widthIn(max = 560.dp),
@@ -260,12 +257,12 @@ fun PlaylistImportScreen(
                 }
             }
 
-            if (readable.isNotEmpty()) {
+            if (importOnly.isNotEmpty()) {
                 Spacer(Modifier.height(Space.step10))
-                SectionHeader("From your accounts")
+                SectionHeader("From other services")
                 Spacer(Modifier.height(Space.step2))
                 Text(
-                    text = "Pick a list from a service you are signed in to. Its songs come into Valen; nothing is copied into the account.",
+                    text = "Pick a list from a service that has playlists without playback here. Its songs are matched onto the services you use.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ValenColors.Text2,
                     modifier = Modifier.widthIn(max = 560.dp),
@@ -278,9 +275,9 @@ fun PlaylistImportScreen(
                     onClear = { query = "" },
                 )
                 Spacer(Modifier.height(Space.step3))
-                if (readable.size > 1) {
+                if (importOnly.size > 1) {
                     FilterChips(
-                        options = readable,
+                        options = importOnly,
                         selected = setOfNotNull(provider),
                         onToggle = { picked -> provider = picked },
                         label = { it.short },
@@ -369,11 +366,6 @@ private fun AccountLists(
         )
     }
 }
-
-/** A list is found by its name or by whose it is, whichever part of it a person remembers. */
-internal fun listMatches(ref: PlaylistRef, query: String): Boolean =
-    ref.name.contains(query, ignoreCase = true) ||
-        ref.owner?.contains(query, ignoreCase = true) == true
 
 /** What one import left behind, said plainly and with the way back to the lists. */
 @Composable

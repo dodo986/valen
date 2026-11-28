@@ -1419,4 +1419,77 @@ class ShellSmokeTest {
             }
         }
     }
+
+    @Test
+    fun `signed-in account playlists appear directly in library without importing`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            runSkikoComposeUiTest(size = Size(1600f, 900f)) {
+                mainClock.autoAdvance = false
+                val providers = ProviderId.services.map { FakeProvider(it) }
+                runBlocking { providers.first { it.id == ProviderId.SOUNDCLOUD }.connect() }
+                val coordinator = PlaybackCoordinator(
+                    providers = providers,
+                    scope = scope,
+                    settingsStore = SettingsStore(read = { """{"onboarded":true}""" }, write = {}),
+                )
+                val ref = app.valen.core.PlaylistRef(
+                    name = "Liked Mixtape",
+                    trackCount = 2,
+                    link = app.valen.core.PlaylistLink(
+                        provider = ProviderId.SOUNDCLOUD,
+                        playlistId = "sc-pl-1",
+                        url = "https://soundcloud.com/tester/sets/liked-mixtape",
+                    ),
+                )
+                val catalog = object : app.valen.core.PlaylistCatalog {
+                    override val provider = ProviderId.SOUNDCLOUD
+                    override suspend fun playlists() = listOf(ref)
+                    override suspend fun read(link: app.valen.core.PlaylistLink) = app.valen.core.ReadPlaylist(
+                        name = "Liked Mixtape",
+                        tracks = listOf(
+                            Track(ProviderId.SOUNDCLOUD, "sc-t1", "Cloud Song 1", "Tester", durationMs = 190_000L),
+                            Track(ProviderId.SOUNDCLOUD, "sc-t2", "Cloud Song 2", "Tester", durationMs = 210_000L),
+                        ),
+                        link = link,
+                    )
+                }
+                var clock = 1_000L
+                val manager = PlaylistManager(
+                    library = PlaylistLibrary(PlaylistStore(read = { null }, write = {}), clock = { clock++ }),
+                    catalogs = listOf(catalog),
+                    search = { _, _, _ -> emptyList() },
+                    playable = { coordinator.provider(it.provider) != null },
+                )
+
+                setContent { ValenApp(coordinator, manager) }
+                settle()
+
+                // Open Playlists: the signed-in SoundCloud account's playlist appears without importing.
+                onNodeWithText("Playlists").performClick()
+                settle()
+                onNodeWithText("SoundCloud").assertExists()
+                onNodeWithText("Liked Mixtape").assertExists()
+
+                // Opening it reads and displays its songs; playing starts the queue without persisting to library.
+                onNodeWithText("Liked Mixtape").performClick()
+                settle()
+                onNodeWithText("Cloud Song 1").assertExists()
+                onNodeWithText("Play").performClick()
+                settle()
+                assertEquals(2, coordinator.queue.value.size)
+                assertTrue(manager.library.playlists.value.isEmpty())
+
+                // Import screen no longer lists "From your accounts" for playback providers.
+                onNodeWithContentDescription("Back to playlists").performClick()
+                settle()
+                onNodeWithText("Import").performClick()
+                settle()
+                onNodeWithText("From your accounts").assertDoesNotExist()
+                onNodeWithText("From other services").assertDoesNotExist()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
 }

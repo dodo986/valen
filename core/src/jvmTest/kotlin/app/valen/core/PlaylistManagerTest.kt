@@ -267,4 +267,83 @@ class PlaylistManagerTest {
         assertTrue((result as ImportResult.Failed).reason.isNotBlank())
         assertTrue(manager.library.playlists.value.isEmpty())
     }
+
+    @Test
+    fun `loadAccounts fetches connected services, caches until forced, and drops signed-out ones`() = runBlocking {
+        var spotifyCalls = 0
+        val spotify = object : PlaylistCatalog {
+            override val provider = ProviderId.SPOTIFY
+            override suspend fun playlists(): List<PlaylistRef> {
+                spotifyCalls++
+                return listOf(spotifyRef)
+            }
+            override suspend fun read(link: PlaylistLink) = ReadPlaylist("Discovery", listOf(spotifyTrack))
+        }
+        val soundcloud = FakeCatalog(ProviderId.SOUNDCLOUD, listFailure = IllegalStateException("Session expired"))
+        val (manager, _) = manager(listOf(spotify, soundcloud))
+
+        manager.loadAccounts(setOf(ProviderId.SPOTIFY, ProviderId.SOUNDCLOUD))
+        assertEquals(1, spotifyCalls)
+        assertEquals(listOf(spotifyRef), manager.accounts.value[ProviderId.SPOTIFY]?.playlists)
+        assertEquals("Session expired", manager.accounts.value[ProviderId.SOUNDCLOUD]?.error)
+
+        // Calling again without force keeps the successful Spotify list and retries the failed SoundCloud one.
+        soundcloud.listFailure = null
+        val scLink = PlaylistLink(ProviderId.SOUNDCLOUD, "sets/sc-1", "https://soundcloud.com/a/sets/sc-1")
+        val scRef = PlaylistRef("SC Mix", 1, link = scLink)
+        soundcloud.lists = listOf(scRef)
+        manager.loadAccounts(setOf(ProviderId.SPOTIFY, ProviderId.SOUNDCLOUD))
+        assertEquals(1, spotifyCalls)
+        assertEquals(listOf(scRef), manager.accounts.value[ProviderId.SOUNDCLOUD]?.playlists)
+        assertNull(manager.accounts.value[ProviderId.SOUNDCLOUD]?.error)
+
+        // Force refreshes Spotify too.
+        manager.loadAccounts(setOf(ProviderId.SPOTIFY, ProviderId.SOUNDCLOUD), force = true)
+        assertEquals(2, spotifyCalls)
+
+        // Signing out drops that service from accounts.
+        manager.loadAccounts(setOf(ProviderId.SOUNDCLOUD))
+        assertNull(manager.accounts.value[ProviderId.SPOTIFY])
+        assertEquals(listOf(scRef), manager.accounts.value[ProviderId.SOUNDCLOUD]?.playlists)
+    }
+
+    @Test
+    fun `openAccountPlaylist caches without persisting until ensureSaved promotes it`() = runBlocking {
+        val catalog = FakeCatalog(ProviderId.SPOTIFY, answer = ReadPlaylist("Discovery", listOf(spotifyTrack)))
+        catalog.lists = listOf(spotifyRef)
+        val (manager, _) = manager(listOf(catalog), playable = { true })
+
+        val opened = (manager.openAccountPlaylist(spotifyRef) as ImportResult.Imported).playlist
+        assertEquals("Discovery", opened.name)
+        assertEquals(listOf(spotifyTrack), opened.tracks)
+        assertEquals(1, catalog.reads.size)
+        assertTrue(manager.library.playlists.value.isEmpty(), "opening an account playlist must not save to library")
+        assertEquals(opened, manager.cachedAccountPlaylist(opened.id))
+
+        // Second open hits the in-memory cache; force re-reads.
+        manager.openAccountPlaylist(spotifyRef)
+        assertEquals(1, catalog.reads.size)
+        manager.openAccountPlaylist(spotifyRef, force = true)
+        assertEquals(2, catalog.reads.size)
+
+        // ensureSaved persists into library and clears from the account cache.
+        val saved = manager.ensureSaved(opened)
+        assertEquals(listOf(saved), manager.library.playlists.value)
+        assertNull(manager.cachedAccountPlaylist(opened.id))
+
+        // Opening the ref now returns the library copy.
+        val reopened = (manager.openAccountPlaylist(spotifyRef) as ImportResult.Imported).playlist
+        assertEquals(saved.id, reopened.id)
+        assertEquals(2, catalog.reads.size)
+    }
+
+    @Test
+    fun `openAccountPlaylist allows an empty account playlist`() = runBlocking {
+        val catalog = FakeCatalog(ProviderId.SPOTIFY, answer = ReadPlaylist("Empty list", emptyList()))
+        val (manager, _) = manager(listOf(catalog))
+
+        val opened = (manager.openAccountPlaylist(spotifyRef) as ImportResult.Imported).playlist
+        assertEquals("Empty list", opened.name)
+        assertTrue(opened.tracks.isEmpty())
+    }
 }

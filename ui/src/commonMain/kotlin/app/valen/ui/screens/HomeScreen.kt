@@ -45,9 +45,11 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import app.valen.core.ImportResult
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.Playlist
 import app.valen.core.PlaylistManager
+import app.valen.core.PlaylistRef
 import app.valen.core.ProviderId
 import app.valen.core.SessionState
 import app.valen.core.Track
@@ -117,7 +119,19 @@ fun HomeScreen(
     val index by coordinator.index.collectAsState()
     val sessions by coordinator.sessions.collectAsState()
     val saved by playlists.library.playlists.collectAsState()
+    val accounts by playlists.accounts.collectAsState()
     val settings by coordinator.settings.collectAsState()
+
+    val connected = remember(sessions) {
+        sessions.filterValues { it is SessionState.Connected }.keys
+    }
+    val savedKeys = remember(saved) { saved.mapNotNullTo(HashSet()) { it.source?.key } }
+    val accountRefs = remember(accounts, connected, savedKeys) {
+        ProviderId.services
+            .filter { it in connected }
+            .flatMap { accounts[it]?.playlists.orEmpty() }
+            .filterNot { it.sourceKey in savedKeys }
+    }
 
     val current = snapshot?.track ?: queue.getOrNull(index)
     val back = rememberWentBack(current?.key, index, queue)
@@ -133,6 +147,15 @@ fun HomeScreen(
             onRoute(Route.Playlists)
         } else {
             scope.launch { coordinator.play(playable.first(), playable, from = playlist.name) }
+        }
+    }
+
+    fun playAccountPlaylist(ref: PlaylistRef) {
+        scope.launch {
+            when (val result = playlists.openAccountPlaylist(ref)) {
+                is ImportResult.Imported -> playPlaylist(result.playlist)
+                is ImportResult.Failed -> onRoute(Route.Playlists)
+            }
         }
     }
 
@@ -160,7 +183,7 @@ fun HomeScreen(
             // What the taste picks first: for you, your artists, on repeat.
             TasteSections(coordinator = coordinator, startIndex = 2)
 
-            if (saved.isNotEmpty()) {
+            if (saved.isNotEmpty() || accountRefs.isNotEmpty()) {
                 SectionHeader(title = "Your playlists", onOpen = { onRoute(Route.Playlists) }, modifier = Modifier.arrive(2, ItemArrival.Swing))
                 Spacer(Modifier.height(Space.step2))
                 LazyRow(
@@ -176,6 +199,14 @@ fun HomeScreen(
                             playlist = playlist,
                             size = if (chrome.compact) 140.dp else 168.dp,
                             onClick = { playPlaylist(playlist) },
+                        )
+                    }
+                    itemsIndexed(accountRefs, key = { _, it -> "account:${it.sourceKey}" }) { i, ref ->
+                        PlaylistCard(
+                            modifier = Modifier.arrive(3 + saved.size + i, ItemArrival.Slap),
+                            ref = ref,
+                            size = if (chrome.compact) 140.dp else 168.dp,
+                            onClick = { playAccountPlaylist(ref) },
                         )
                     }
                 }

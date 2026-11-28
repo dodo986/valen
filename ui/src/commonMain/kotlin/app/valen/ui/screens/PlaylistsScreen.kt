@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.unit.Dp
 import app.valen.ui.components.NameField
 import app.valen.ui.components.PlaylistCover
@@ -85,11 +86,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.valen.core.AccountPlaylists
 import app.valen.core.ImportProgress
 import app.valen.core.ImportResult
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.Playlist
 import app.valen.core.PlaylistManager
+import app.valen.core.PlaylistRef
+import app.valen.core.ProviderId
+import app.valen.core.SessionState
 import app.valen.core.Track
 import app.valen.ui.LocalAppScope
 import app.valen.ui.artwork.ArtworkPalette
@@ -110,6 +115,7 @@ import app.valen.ui.components.QuietButton
 import app.valen.ui.components.ResultRow
 import app.valen.ui.components.SectionHeader
 import app.valen.ui.components.playlistDetail
+import app.valen.ui.components.playlistRefDetail
 import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.Radii
@@ -119,9 +125,9 @@ import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.launch
 
 /**
- * The playlists Valen keeps: lists read from the services and lists it made itself. A list opens
- * in place; importing is the one thing that leaves this screen, because a pasted address and an
- * account's own lists are a job of their own.
+ * The playlists Valen keeps: lists made here, playlists from signed-in accounts, and imported
+ * lists. Account playlists appear automatically for signed-in services and open on demand without
+ * needing an import; modifying or downloading one saves it into the library.
  *
  * A list's songs are the service copies Valen can play. The rows that no service could offer are
  * listed under the songs, not dropped: a playlist that quietly lost a third of itself is worse
@@ -136,16 +142,56 @@ fun PlaylistsScreen(
     modifier: Modifier = Modifier,
 ) {
     val all by manager.library.playlists.collectAsState()
+    val sessions by coordinator.sessions.collectAsState()
+    val accounts by manager.accounts.collectAsState()
+    val connected = remember(sessions) {
+        sessions.filterValues { it is SessionState.Connected }.keys
+    }
+    LaunchedEffect(connected) {
+        manager.loadAccounts(connected)
+    }
+
     // Which list is open survives a trip to the player and back, like the scroll inside it.
     var openId by rememberPageValue<String?>("playlists.open", null)
+    var openRef by rememberPageValue<PlaylistRef?>("playlists.openRef", null)
     val open = all.firstOrNull { it.id == openId }
+    val promoted = openRef?.let { ref -> all.firstOrNull { it.source?.key == ref.sourceKey } }
     val scope = LocalAppScope.current
-    if (open == null) {
-        PlaylistList(
+    when {
+        open != null -> PlaylistDetail(
+            coordinator = coordinator,
+            manager = manager,
+            playlist = open,
+            onBack = { openId = null },
+            modifier = modifier,
+        )
+        promoted != null -> PlaylistDetail(
+            coordinator = coordinator,
+            manager = manager,
+            playlist = promoted,
+            onBack = { openRef = null },
+            modifier = modifier,
+        )
+        openRef != null -> AccountPlaylistDetail(
+            coordinator = coordinator,
+            manager = manager,
+            ref = openRef!!,
+            onBack = { openRef = null },
+            onSaved = { saved ->
+                openId = saved.id
+                openRef = null
+            },
+            modifier = modifier,
+        )
+        else -> PlaylistList(
             playlists = all,
+            accounts = accounts,
+            connected = connected,
             onImport = onImport,
             onMix = onMix,
             onOpen = { openId = it.id },
+            onOpenRef = { openRef = it },
+            onRefreshAccount = { provider -> scope.launch { manager.loadAccount(provider, force = true) } },
             onCreate = { name ->
                 scope.launch {
                     val made = manager.library.create(name)
@@ -154,29 +200,58 @@ fun PlaylistsScreen(
             },
             modifier = modifier,
         )
-    } else {
-        PlaylistDetail(
-            coordinator = coordinator,
-            manager = manager,
-            playlist = open,
-            onBack = { openId = null },
-            modifier = modifier,
-        )
     }
 }
+
+private data class AccountSection(
+    val provider: ProviderId,
+    val loading: Boolean,
+    val error: String?,
+    val unsaved: List<PlaylistRef>,
+    val filtered: List<PlaylistRef>,
+)
 
 @Composable
 private fun PlaylistList(
     playlists: List<Playlist>,
+    accounts: Map<ProviderId, AccountPlaylists>,
+    connected: Set<ProviderId>,
     onImport: () -> Unit,
     onMix: () -> Unit = {},
     onOpen: (Playlist) -> Unit,
+    onOpenRef: (PlaylistRef) -> Unit,
+    onRefreshAccount: (ProviderId) -> Unit,
     onCreate: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val compact = LocalChrome.current.compact
     // A sleeve being named stays on the shelf across a trip elsewhere, like the scroll.
     var creating by rememberPageValue("playlists.creating", false)
+    var query by rememberPageValue("playlists.query", "")
+    val typed = query.trim()
+
+    val savedKeys = remember(playlists) { playlists.mapNotNullTo(HashSet()) { it.source?.key } }
+    val filteredLibrary = remember(playlists, typed) {
+        if (typed.isEmpty()) playlists else playlists.filter { it.name.contains(typed, ignoreCase = true) }
+    }
+    val accountSections = remember(accounts, connected, savedKeys, typed) {
+        ProviderId.services.mapNotNull { provider ->
+            if (provider !in connected) return@mapNotNull null
+            val acct = accounts[provider] ?: return@mapNotNull null
+            val unsaved = acct.playlists.filterNot { it.sourceKey in savedKeys }
+            val filtered = if (typed.isEmpty()) unsaved else unsaved.filter { listMatches(it, typed) }
+            AccountSection(
+                provider = provider,
+                loading = acct.loading,
+                error = acct.error,
+                unsaved = unsaved,
+                filtered = filtered,
+            )
+        }
+    }
+    val totalCount = playlists.size + accountSections.sumOf { it.unsaved.size }
+    val hasAccountActivity = accountSections.any { it.loading || it.error != null || it.unsaved.isNotEmpty() }
+
     val actions: @Composable () -> Unit = {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
             PrimaryButton(label = "New playlist", icon = Icons.Rounded.Add, onClick = { creating = true }, enabled = !creating, small = true)
@@ -191,7 +266,7 @@ private fun PlaylistList(
             PageTitle(title = "Playlists", trailing = if (compact) null else actions)
             Spacer(Modifier.height(Space.step2))
             Text(
-                text = "Lists you make, lists from your services, and the ones you paste in. Their songs play from whichever service has them.",
+                text = "Lists you make, playlists from your signed-in accounts, and the ones you import. Their songs play from whichever service has them.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ValenColors.Text2,
                 modifier = Modifier.widthIn(max = 560.dp),
@@ -200,28 +275,108 @@ private fun PlaylistList(
                 Spacer(Modifier.height(Space.step4))
                 actions()
             }
+            if (totalCount >= 6 || query.isNotBlank()) {
+                Spacer(Modifier.height(Space.step6))
+                SearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "Search playlists",
+                    onClear = { query = "" },
+                    modifier = Modifier.widthIn(max = 520.dp),
+                )
+            }
             Spacer(Modifier.height(Space.step8))
-            if (playlists.isEmpty() && !creating) {
+            if (playlists.isEmpty() && !creating && !hasAccountActivity) {
                 EmptyState(
                     title = "No playlists yet",
-                    body = "Make one and add songs to it from anywhere, or bring one in from Spotify, YouTube Music or SoundCloud.",
+                    body = "Make one and add songs to it from anywhere, sign in to a service, or import a link or file.",
                     actionLabel = "New playlist",
                     onAction = { creating = true },
                 )
             } else {
-                PlaylistGrid(
-                    playlists = playlists,
-                    creating = creating,
-                    onCreate = { name ->
-                        creating = false
-                        onCreate(name)
-                    },
-                    onCancel = { creating = false },
-                    onOpen = onOpen,
-                )
+                if (filteredLibrary.isNotEmpty() || creating) {
+                    PlaylistGrid(
+                        playlists = filteredLibrary,
+                        creating = creating,
+                        onCreate = { name ->
+                            creating = false
+                            onCreate(name)
+                        },
+                        onCancel = { creating = false },
+                        onOpen = onOpen,
+                    )
+                } else if (typed.isNotEmpty() && accountSections.all { it.filtered.isEmpty() && !it.loading }) {
+                    Text(
+                        text = "No playlists match “$typed”.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ValenColors.Text3,
+                    )
+                }
+                accountSections.forEach { section ->
+                    if (!section.loading && section.error == null && section.filtered.isEmpty()) return@forEach
+                    Spacer(Modifier.height(Space.step8))
+                    SectionHeader(
+                        title = section.provider.label,
+                        trailing = {
+                            IconTap(
+                                icon = Icons.Rounded.Refresh,
+                                label = "Refresh ${section.provider.label} playlists",
+                                onClick = { onRefreshAccount(section.provider) },
+                                tint = ValenColors.Text2,
+                            )
+                        },
+                    )
+                    Spacer(Modifier.height(Space.step3))
+                    when {
+                        section.loading && section.filtered.isEmpty() -> SkeletonRows(count = 3)
+                        section.error != null && section.filtered.isEmpty() -> {
+                            InlineError(section.error)
+                            Spacer(Modifier.height(Space.step2))
+                            QuietButton(label = "Try again", small = true, onClick = { onRefreshAccount(section.provider) })
+                        }
+                        section.filtered.isNotEmpty() -> PlaylistRefGrid(
+                            refs = section.filtered,
+                            onOpen = onOpenRef,
+                        )
+                    }
+                }
             }
         }
         PageBottom()
+    }
+}
+
+/** A list is found by its name or by whose it is, whichever part of it a person remembers. */
+internal fun listMatches(ref: PlaylistRef, query: String): Boolean =
+    ref.name.contains(query, ignoreCase = true) ||
+        ref.owner?.contains(query, ignoreCase = true) == true
+
+/** Covers on shelves for live signed-in account playlists. */
+@Composable
+private fun PlaylistRefGrid(
+    refs: List<PlaylistRef>,
+    onOpen: (PlaylistRef) -> Unit,
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val gap = Space.step4
+        val columns = (maxWidth / 280.dp).toInt().coerceIn(2, 7)
+        val size = (maxWidth - gap * (columns - 1)) / columns
+        Column(verticalArrangement = Arrangement.spacedBy(Space.step8)) {
+            refs.chunked(columns).forEachIndexed { r, row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    row.forEachIndexed { c, ref ->
+                        key(ref.sourceKey) {
+                            PlaylistCard(
+                                modifier = Modifier.arrive(r * columns + c, ItemArrival.Slap),
+                                ref = ref,
+                                size = size,
+                                onClick = { onOpen(ref) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -324,6 +479,124 @@ private fun NewPlaylistCard(size: Dp, onCreate: (String) -> Unit, onCancel: () -
 }
 
 /**
+ * Opens a signed-in account's playlist on demand, showing its header and skeleton rows while its
+ * tracks are read, then handing off to [PlaylistDetail]. Any local edit, rename, or download saves
+ * it into the library via [onSaved].
+ */
+@Composable
+private fun AccountPlaylistDetail(
+    coordinator: PlaybackCoordinator,
+    manager: PlaylistManager,
+    ref: PlaylistRef,
+    onBack: () -> Unit,
+    onSaved: (Playlist) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var reload by remember(ref.sourceKey) { mutableIntStateOf(0) }
+    var loaded by remember(ref.sourceKey) {
+        mutableStateOf(manager.cachedAccountPlaylist("account:${ref.sourceKey}"))
+    }
+    var loading by remember(ref.sourceKey) { mutableStateOf(loaded == null) }
+    var error by remember(ref.sourceKey) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(ref.sourceKey, reload) {
+        if (loaded != null && reload == 0) return@LaunchedEffect
+        loading = true
+        error = null
+        when (val result = manager.openAccountPlaylist(ref, force = reload > 0)) {
+            is ImportResult.Imported -> {
+                loaded = result.playlist
+                loading = false
+            }
+            is ImportResult.Failed -> {
+                error = result.reason
+                loading = false
+            }
+        }
+    }
+
+    val ready = loaded
+    if (ready != null) {
+        PlaylistDetail(
+            coordinator = coordinator,
+            manager = manager,
+            playlist = ready,
+            onBack = onBack,
+            isAccountOnly = true,
+            onRefreshAccount = { onProgress ->
+                manager.openAccountPlaylist(ref, force = true, onProgress = onProgress).also { res ->
+                    if (res is ImportResult.Imported) loaded = res.playlist
+                }
+            },
+            onEnsureSaved = {
+                manager.ensureSaved(ready).also(onSaved)
+            },
+            modifier = modifier,
+        )
+        return
+    }
+
+    val chrome = LocalChrome.current
+    val coverTones = ArtworkPalette.measured(ref.artworkUrl) ?: ArtworkPalette.Neutral
+    ScrollPage(key = "account-playlist:${ref.sourceKey}", modifier = modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            AmbientWash(tones = coverTones, strength = 0.62f, modifier = Modifier.matchParentSize())
+            ContentColumn {
+                Spacer(Modifier.height(if (chrome.compact) Space.step4 else Space.step6))
+                IconTap(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    label = "Back to playlists",
+                    onClick = onBack,
+                    tint = ValenColors.Text,
+                )
+                Spacer(Modifier.height(Space.step4))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Artwork(
+                        url = ref.artworkUrl,
+                        shape = Radii.artworkShape,
+                        contentDescription = null,
+                        iconSize = 40.dp,
+                        measure = true,
+                        modifier = Modifier.size(if (chrome.compact) 112.dp else 200.dp),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = Space.step6),
+                    ) {
+                        Text(
+                            text = ref.name,
+                            style = if (chrome.compact) TrackType.headline else TrackType.title,
+                            color = ValenColors.Text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(Space.step2))
+                        Text(
+                            text = playlistRefDetail(ref),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = ValenColors.Text2,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Space.step6))
+            }
+        }
+        ContentColumn {
+            when {
+                loading -> SkeletonRows(count = 6)
+                error != null -> {
+                    InlineError(error!!)
+                    Spacer(Modifier.height(Space.step3))
+                    QuietButton(label = "Try again", small = true, onClick = { reload++ })
+                }
+            }
+        }
+        PageBottom()
+    }
+}
+
+/**
  * One playlist: its cover and name over its songs, with refresh and removal beside Play. A list
  * read from a service can be read again in place; a list made here has nothing to refresh, so the
  * action is not offered rather than shown disabled.
@@ -334,6 +607,9 @@ private fun PlaylistDetail(
     manager: PlaylistManager,
     playlist: Playlist,
     onBack: () -> Unit,
+    isAccountOnly: Boolean = false,
+    onRefreshAccount: (suspend ((ImportProgress) -> Unit) -> ImportResult)? = null,
+    onEnsureSaved: (suspend () -> Playlist)? = null,
     modifier: Modifier = Modifier,
 ) {
     val chrome = LocalChrome.current
@@ -394,7 +670,12 @@ private fun PlaylistDetail(
     fun rename() {
         renaming = false
         val wanted = newName.trim()
-        if (wanted.isNotEmpty() && wanted != playlist.name) scope.launch { manager.library.rename(playlist.id, wanted) }
+        if (wanted.isNotEmpty() && wanted != playlist.name) {
+            scope.launch {
+                val target = onEnsureSaved?.invoke() ?: playlist
+                manager.library.rename(target.id, wanted)
+            }
+        }
         newName = wanted.ifEmpty { playlist.name }
     }
 
@@ -403,7 +684,12 @@ private fun PlaylistDetail(
         failure = null
         scope.launch {
             progress = ImportProgress(label = "Reading the playlist…")
-            when (val result = manager.refresh(playlist.id) { progress = it }) {
+            val result = if (onRefreshAccount != null) {
+                onRefreshAccount { progress = it }
+            } else {
+                manager.refresh(playlist.id) { progress = it }
+            }
+            when (result) {
                 is ImportResult.Failed -> failure = result.reason
                 is ImportResult.Imported -> Unit
             }
@@ -480,8 +766,8 @@ private fun PlaylistDetail(
                                 )
                                 Spacer(Modifier.width(Space.step2))
                                 QuietButton(label = "Keep", small = true, onClick = { confirming = false })
-                            } else if (!playlist.isOffline) {
-                                // Offline is Valen's to fill; Settings turns it off.
+                            } else if (!playlist.isOffline && !isAccountOnly) {
+                                // Offline is Valen's to fill; account playlists stay on their service.
                                 IconTap(
                                     icon = Icons.Rounded.DeleteOutline,
                                     label = "Remove this playlist",
@@ -595,7 +881,16 @@ private fun PlaylistDetail(
                                         download.complete -> Icons.Rounded.DownloadDone
                                         else -> Icons.Rounded.Downloading
                                     },
-                                    onClick = { if (download == null) shelf.keep(playlist) else unkeeping = true },
+                                    onClick = {
+                                        if (download == null) {
+                                            scope.launch {
+                                                val target = onEnsureSaved?.invoke() ?: playlist
+                                                shelf.keep(target)
+                                            }
+                                        } else {
+                                            unkeeping = true
+                                        }
+                                    },
                                 )
                             }
                             if (unkeeping && shelf != null) {
@@ -806,7 +1101,12 @@ private fun PlaylistDetail(
                             inside = inside,
                             listName = playlist.name,
                             onPlay = { scope.launch { coordinator.play(found) } },
-                            onAdd = { scope.launch { manager.library.addTracks(playlist.id, listOf(found)) } },
+                            onAdd = {
+                                scope.launch {
+                                    val target = onEnsureSaved?.invoke() ?: playlist
+                                    manager.library.addTracks(target.id, listOf(found))
+                                }
+                            },
                         )
                     }
                 }
