@@ -127,9 +127,12 @@ class GithubUpdaterTest {
         override val route: UpdateRoute = UpdateRoute.Itself,
         /** What the installer does while it is being handed the file (it may answer at once). */
         private val during: (() -> Unit)? = null,
+        /** A failure left behind while Valen was closed, for this release number. */
+        private val pending: Pair<Int, String>? = null,
     ) : UpdateInstaller {
         override val platform: String? = "linux-appimage"
         val installed = CopyOnWriteArrayList<Pair<File, AppRelease>>()
+        override fun pendingFailure(code: Int): String? = pending?.takeIf { it.first == code }?.second
         override suspend fun install(file: File, release: AppRelease): UpdateInstaller.Outcome {
             installed += file to release
             during?.invoke()
@@ -236,12 +239,35 @@ class GithubUpdaterTest {
     }
 
     @Test
+    fun `a failure left while Valen was closed is said, and trying again installs`() {
+        releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
+        val installer = FakeInstaller(UpdateRoute.System, pending = 10_000_103 to "The install was not allowed")
+        val updater = updater("1.0.0-alpha.2", installer)
+        val state = updater.settled()
+        assertTrue(state is UpdateState.Failed, "state: $state")
+        state as UpdateState.Failed
+        assertEquals("The install was not allowed", state.reason)
+        assertEquals("1.0.0-alpha.3", state.release?.version)
+        assertTrue(installer.installed.isEmpty(), "it offered the release again instead of saying why it failed")
+        updater.update()
+        runBlocking { withTimeout(10_000) { while (installer.installed.isEmpty()) delay(10) } }
+        assertEquals(1, installer.installed.size)
+    }
+
+    @Test
+    fun `a note left for another release is not blamed on this one`() {
+        releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
+        val installer = FakeInstaller(UpdateRoute.System, pending = 10_000_101 to "The install was not allowed")
+        assertTrue(updater("1.0.0-alpha.2", installer).settled() is UpdateState.Ready)
+    }
+
+    @Test
     fun `an installer that answers while it is handed the file does not put the state back to installing`() {
         releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
         lateinit var updater: GithubUpdater
         // The system's installer can report a Cancel before install() returns: that answer is newer
         // than the hand-over and must not be overwritten by it.
-        val installer = FakeInstaller(UpdateRoute.System) { updater.installerSaid(InstallerReport.Cancelled) }
+        val installer = FakeInstaller(UpdateRoute.System, during = { updater.installerSaid(InstallerReport.Cancelled) })
         updater = updater("1.0.0-alpha.2", installer)
         assertTrue(updater.settled() is UpdateState.Ready)
         updater.update()

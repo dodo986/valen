@@ -32,8 +32,14 @@ private object UnixPauser : ProcessPauser {
      * `kill` itself, not `kill -0` (which needs a pid): what is asked is whether it is here. Found
      * here rather than through `core.Programs`, which is the desktop's JVM half: this library is
      * also the phone's.
+     *
+     * Never on Windows, even where a Git Bash puts `kill` on PATH: its `kill -STOP` of a native
+     * Windows process exits 0 and suspends nothing, so a pauser that claimed it could stop a
+     * process there would leave sound playing through a "pause". Windows stops a process through
+     * the desktop host's ntdll pauser, or not at all (the stream is closed and reopened instead).
      */
     private val kill: String? = run {
+        if (System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) return@run null
         val dirs = System.getenv("PATH").orEmpty().split(java.io.File.pathSeparator).filter { it.isNotBlank() }
         dirs.asSequence().map { java.io.File(it, "kill") }.firstOrNull { it.isFile && it.canExecute() }?.absolutePath
     }

@@ -139,12 +139,14 @@ class FfplayPlayerTest {
         delay(1_000)
         assertEquals(held, p.state.value.positionMs)
         p.resume()
-        delay(1_200)
+        delay(2_000)
         val moved = p.state.value.positionMs - held
         // It goes on from where it was held — not from the start, and not a jump to the end. The
         // window is wide because the test's silent sink (SDL's dummy driver) is what paces the
         // clock here, and where a paused stream is reopened it gives its buffer out in one push.
-        assertTrue(moved in 250..4_000, "moved $moved after resume")
+        // The settle is generous: on a machine that cannot stop a process (Windows) pause closes
+        // the stream and resume starts ffplay again, whose startup alone can take a second.
+        assertTrue(moved in 250..5_000, "moved $moved after resume")
         assertTrue(!p.state.value.stalled)
         p.stop()
     }

@@ -31,8 +31,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The Windows installer has to be made on Windows (jpackage's .exe is a WiX bootstrapper), so it
-  # is built first and handed to the release job as an artifact.
+  # The Windows installer has to be made on Windows (jpackage's .exe wraps an MSI built with WiX),
+  # so it is built first and handed to the release job as an artifact.
   windows:
     runs-on: windows-2022
     timeout-minutes: 60
@@ -84,6 +84,8 @@ jobs:
           .\gradlew.bat --no-daemon "-Pvalen.version=$env:VERSION" :core:jvmTest :host:desktop:test
           # The runner has Chrome, so the package carries its own playback engine.
           ./scripts/windows-chrome.ps1
+          # …and its own FFmpeg, so nothing has to be installed on the machine to play.
+          ./scripts/windows-ffmpeg.ps1
           .\gradlew.bat --no-daemon "-Pvalen.version=$env:VERSION" :app-desktop:packageExe
 
       - uses: actions/upload-artifact@v4

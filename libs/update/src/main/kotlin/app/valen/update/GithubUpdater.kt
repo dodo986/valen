@@ -212,6 +212,12 @@ class GithubUpdater(
             return
         }
         clearDownloads(keep = found.asset.name)
+        // An install that did not finish while Valen was closed (Windows) is said before the release
+        // is offered again, so the press that failed is not repeated blind.
+        installer.pendingFailure(found.code)?.let { reason ->
+            publish(UpdateState.Failed(reason, found))
+            return
+        }
         when {
             // This run already put it in place; the next start is that version.
             memory.inPlace == found.code && installer.route == UpdateRoute.Itself -> publish(UpdateState.Installed(found))

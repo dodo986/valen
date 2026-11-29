@@ -47,7 +47,33 @@ object Programs {
                 if (path != null && isExecutable(path)) return path.toAbsolutePath()
             }
         }
+        bundled(name)?.let { return it }
         return findOn(name, System.getenv("PATH").orEmpty())
+    }
+
+    /**
+     * FFmpeg packaged beside Valen on Windows (`<app>\app\resources\ffmpeg\…`), ahead of anything
+     * on the machine: the bundle is the build Valen was verified with. The same lookup lives in
+     * `libs/audio`'s `BundledTools` for the sinks, which cannot reach this JVM-half object.
+     */
+    private fun bundled(name: String): Path? {
+        if (!windows) return null
+        val roots = buildList {
+            System.getenv("VALEN_BUNDLED_FFMPEG")?.takeIf { it.isNotBlank() }?.let { add(Paths.get(it)) }
+            System.getProperty("compose.application.resources.dir")?.takeIf { it.isNotBlank() }?.let { add(Paths.get(it)) }
+            System.getProperty("java.home")?.takeIf { it.isNotBlank() }?.let { add(Paths.get(it)) }
+            runCatching { ProcessHandle.current().info().command().orElse(null)?.let { Paths.get(it).parent } }
+                .getOrNull()?.let { add(it) }
+        }
+        for (root in roots) {
+            for (relative in listOf("ffmpeg", "../ffmpeg", "../../ffmpeg", "ffmpeg/bin", "../ffmpeg/bin")) {
+                for (exe in listOf("$name.exe", name)) {
+                    val candidate = runCatching { root.resolve(relative).resolve(exe).normalize() }.getOrNull() ?: continue
+                    if (isExecutable(candidate)) return candidate.toAbsolutePath()
+                }
+            }
+        }
+        return null
     }
 
     /** [name] looked for in [path] only: the same rules, without the environment. */

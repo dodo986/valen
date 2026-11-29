@@ -353,6 +353,17 @@ class FfplayPlayer(
         if (stream.headers.isNotEmpty()) {
             command += listOf("-headers", stream.headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" })
         }
+        // A network stream rides out a brief drop on its own instead of making every one a full
+        // reopen (a fresh lookup and a wait, heard as a gap). An expired address (a 403) is not
+        // retried here — that is a new lookup's work, and `NativePlayback` does it.
+        if (stream.url.startsWith("http://") || stream.url.startsWith("https://")) {
+            command += listOf(
+                "-reconnect", "1",
+                "-reconnect_streamed", "1",
+                "-reconnect_on_network_error", "1",
+                "-reconnect_delay_max", "5",
+            )
+        }
         command += stream.url
         synchronized(diagnostics) { diagnostics.setLength(0) }
         resetClock()
@@ -673,12 +684,13 @@ class FfplayPlayer(
         const val MISSING_FFPLAY =
             "native playback needs ffplay from FFmpeg; install ffmpeg (or set VALEN_FFPLAY_BIN)"
 
-        /** `VALEN_FFPLAY_BIN`, else `ffplay` from PATH (`ffplay.exe` on Windows). */
+        /** `VALEN_FFPLAY_BIN`, else the bundle beside Valen, else `ffplay` from PATH. */
         fun findBinary(): String? {
             System.getenv("VALEN_FFPLAY_BIN")?.takeIf { it.isNotBlank() }?.let { value ->
                 val file = File(value)
                 if (file.isFile && runnable(file)) return value
             }
+            BundledTools.find("ffplay")?.let { return it }
             // Found here rather than through `core.Programs`: this library is also the phone's, and
             // that object lives in core's JVM half, which an APK does not contain.
             val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)

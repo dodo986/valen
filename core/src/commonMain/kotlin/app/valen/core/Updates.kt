@@ -25,8 +25,19 @@ data class ValenVersion(
         FINAL("", 999),
     }
 
+    /** The stage's place in the order: alpha 100+, beta 200+, rc 300+, the release itself 999. */
+    private val rank: Int get() = stage.rank + if (stage == Stage.FINAL) 0 else n
+
     /** The number versions are compared by; it fits Android's `versionCode`. */
-    val code: Int get() = (major * 10_000 + minor * 100 + patch) * 1000 + stage.rank + if (stage == Stage.FINAL) 0 else n
+    val code: Int get() = (major * 10_000 + minor * 100 + patch) * 1000 + rank
+
+    /**
+     * The version the installer carries, as four numbers. Windows' MSI decides whether an upgrade
+     * removes the installed copy by comparing ProductVersion, and three numbers cannot hold a
+     * pre-release's stage: every alpha would be `1.0.0`, so nothing is removed and a second entry
+     * stands beside the first. The fourth is the stage's rank. The root build makes the same one.
+     */
+    val installerVersion: String get() = "$major.$minor.$patch.$rank"
 
     /** A pre-release (alpha, beta, release candidate): offered only to those who take test builds. */
     val isTest: Boolean get() = stage != Stage.FINAL

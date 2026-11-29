@@ -114,8 +114,17 @@ unmodified library dependency, not vendored source. GPL-3.0, the licence Valen a
 
 ## FFmpeg — https://ffmpeg.org (LGPL-2.1-or-later / GPL-2.0-or-later)
 
-Native playback runs `ffplay` from the system's FFmpeg as a separate process; FFmpeg is a runtime
-dependency and is not included in Valen's packages. Valen decodes nothing itself.
+Native playback runs `ffplay` from FFmpeg as a separate process; Valen decodes nothing itself.
+
+- **Linux:** FFmpeg is a runtime dependency, found on the machine (`Programs.find`) and not included
+  in Valen's packages.
+- **Windows:** the installer carries an FFmpeg build beside the app (`<app>\app\resources\ffmpeg\`,
+  staged by `scripts/windows-ffmpeg.ps1` from the BtbN/FFmpeg-Builds **win64 LGPL shared** release,
+  <https://github.com/BtbN/FFmpeg-Builds>). It is the LGPL configuration (no GPL-only libraries such
+  as libx264/libx265/librubberband); the shared DLLs sit beside `ffplay.exe`/`ffmpeg.exe`/`ffprobe.exe`
+  and the build's `LICENSE.txt` ships with them. `BundledTools`/`Programs.bundled` prefer this bundle
+  over anything installed, so a Windows copy plays with nothing installed on the machine. FFmpeg is
+  LGPL-2.1-or-later; the bundled binaries are unmodified, and their licence text is included.
 
 ## Google Chrome & Widevine CDM (Spotify Web Player runtime)
 

@@ -13,11 +13,16 @@ powershell -ExecutionPolicy Bypass -File scripts/windows-chrome.ps1   # optional
 ./gradlew :app-desktop:packageExe
 ```
 
-→ `app-desktop/build/compose/binaries/main/exe/Valen-<version>.exe`.
+→ `app-desktop/build/compose/binaries/main/exe/Valen-<installer version>.exe` — four numbers,
+so `1.0.0-alpha.23` builds `Valen-1.0.0.123.exe`. The fourth is the stage's rank (alpha 100+N,
+beta 200+N, rc 300+N, release 999): Windows' MSI removes the installed copy on an update only
+when the new ProductVersion is newer, and three numbers would leave every alpha at `1.0.0`.
+The release workflow renames the file to `Valen-<version>-x64.exe` for the release.
 
-It needs the [WiX toolset](https://github.com/wixtoolset/wix3/releases) (jpackage's
-Windows installer is a WiX bootstrapper: `candle.exe`/`light.exe` must be on `PATH`,
-or `WIX` must point at a folder holding them). The [binaries zip](https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip)
+It needs the [WiX toolset](https://github.com/wixtoolset/wix3/releases) (jpackage builds the
+MSI with `candle.exe`/`light.exe`, which must be on `PATH`, or `WIX` must point at a folder
+holding them; the `.exe` is `msiwrapper`, which extracts that MSI and hands its arguments to
+`msiexec /i`). The [binaries zip](https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip)
 needs no install, no administrator rights and no .NET 3.5 — unpack it and set `WIX`:
 
 ```bash
@@ -29,13 +34,19 @@ WIX="$PWD/.tools/wix" PATH="$PWD/.tools/wix:$PATH" ./gradlew :app-desktop:packag
 
 The release workflow builds it on a Windows runner and the release waits for it, so a
 published release always has one. An installed copy updates itself from it
-(`windows-exe` in `valen-release.json`): Valen quits, a helper waits for the process
-to end, then the installer runs and raises its own UAC prompt.
+(`windows-exe` in `valen-release.json`) with one press: Valen quits and one helper
+waits for the process to end, installs the `.exe` quietly (`/quiet /norestart`, one
+UAC prompt), then starts Valen again from the same path — the new version when the
+install succeeded, the old one when it did not. A failure leaves a note in
+`%LOCALAPPDATA%\Valen\updates\install-note.txt` that the next start reads and shows,
+with **Try again**.
 
 Folders on Windows: settings, sessions, playlists and the listening log in
 `%APPDATA%\Valen`; the song cache, lyrics, sound-effect rooms, update downloads and
 the private Chrome profile in `%LOCALAPPDATA%\Valen`; downloads in the shell's
-`Music` folder (`Music\Valen`). `ffplay` is taken from `PATH` like everywhere else.
+`Music` folder (`Music\Valen`). FFmpeg rides in the package as an application
+resource (`app\resources\ffmpeg`, staged by `scripts/windows-ffmpeg.ps1`) and is
+preferred over anything on `PATH`, so native playback needs nothing installed.
 
 The browser: `scripts/windows-chrome.ps1` copies an installed Google Chrome into
 `.tools/chrome-win`, and `:app-desktop:stageWindowsBrowser` puts it in the package as

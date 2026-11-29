@@ -125,9 +125,10 @@ class FfprobeTags(
             return LocalTag(title = untracked, artist = cleanArtist)
         }
 
-        /** `$ENV`, else the program on PATH. */
+        /** `$ENV`, else the bundle beside Valen, else the program on PATH. */
         fun findTool(name: String, env: String): String? {
             System.getenv(env)?.takeIf { it.isNotBlank() && File(it).canExecute() }?.let { return it }
+            app.valen.audio.BundledTools.find(name)?.let { return it }
             return System.getenv("PATH").orEmpty().split(File.pathSeparator)
                 .filter { it.isNotBlank() }
                 .map { File(it, name) }

@@ -53,13 +53,16 @@ Gradle call in a fresh shell.
 | Android emulator (see §5) | `source scripts/env.sh; ANDROID_AVD_HOME=$PWD/.tools/avd $ANDROID_HOME/emulator/emulator -avd valen-test -no-window -no-boot-anim -gpu host -no-snapshot` |
 | APK for development | `./gradlew :app-android:assembleDebug` (`app.valen.debug`; debuggable, slow — never judge lag on it) |
 | APK for a phone | `./gradlew :app-android:assembleRelease` → `app-android/build/outputs/apk/release/app-android-release.apk` (`app.valen`, R8, debug-signed) |
-| Windows installer | `powershell -File scripts/windows-chrome.ps1` then `./gradlew :app-desktop:packageExe` → `app-desktop/build/compose/binaries/main/exe/Valen-<version>.exe` (needs the WiX toolset) |
+| Windows installer | `powershell -File scripts/windows-chrome.ps1` and `powershell -File scripts/windows-ffmpeg.ps1`, then `./gradlew :app-desktop:packageExe` → `app-desktop/build/compose/binaries/main/exe/Valen-<installer version>.exe` (four numbers, e.g. `Valen-1.0.0.123.exe` for `1.0.0-alpha.23`; needs the WiX toolset) |
 | Deb | `./gradlew :app-desktop:packageDeb` (needs `dpkg-deb`, `fakeroot`) |
 | AppImage | `./gradlew :app-desktop:packageAppImage && ./scripts/appimage.sh` (needs `appimagetool`) |
 
-Runtime dependencies that packages do **not** bundle: `ffplay` (FFmpeg) for native YouTube Music and
-SoundCloud playback (`$VALEN_FFPLAY_BIN` overrides), and a Chrome/Chromium for Spotify
-(`$VALEN_CHROME_BIN` overrides; `.tools/chrome` is used in development).
+Runtime dependencies: `ffplay` (FFmpeg) for native YouTube Music and SoundCloud playback
+(`$VALEN_FFPLAY_BIN` overrides), and a Chrome/Chromium for Spotify (`$VALEN_CHROME_BIN` overrides;
+`.tools/chrome` is used in development). Linux packages bundle neither — they are found on the
+machine. The **Windows** installer carries both as application resources: FFmpeg under
+`app\resources\ffmpeg` (`BundledTools`/`Programs.bundled` prefer it over anything installed) and
+Chrome under `app\resources\chrome`.
 
 ### Development flags (desktop binary)
 
@@ -206,6 +209,10 @@ Key invariants:
 - **Updates come only from a release's manifest, and nothing unverified is installed.** The version
   lives in `gradle.properties` (`valen.version`); the root build makes its number
   (`ValenVersion.code`, also Android's `versionCode`) and both must stay in step (`ValenVersionTest`).
+  It also makes the installer's version (`ValenVersion.installerVersion`): four numbers, the last the
+  stage's rank (alpha 100+N, beta 200+N, rc 300+N, release 999), because Windows' MSI removes the
+  installed copy only when the new ProductVersion is newer — three numbers leave every alpha at
+  `1.0.0`, so an update removes nothing and a second entry stands beside the first.
   `GithubUpdater` takes a release only when its tag is a newer version and its
   `valen-release.json` names the same version and number and a file for this platform. The file is
   handed to the installer only when its size and SHA-256 match. Looks use ETags, so a 304 costs no
@@ -620,10 +627,19 @@ Key invariants:
     reaches a shell started afterwards, and a Valen started by an installer keeps the environment
     it inherited. That is the difference between "songs just skip" and music.
   - **The browser's lifetime.** Linux ends Chrome with a shell waiting on a pipe (`guarded`).
-    Windows cannot, so the browser joins a **job object** with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`:
-    Valen dying in any way closes the handle and the kernel takes the browser with it. Without it a
-    crash leaves a headless Chrome playing with nothing left to stop it — the bug the guardian was
-    written for.
+    Windows cannot, so a **job object** with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` is attached at
+    launch as a best-effort crash guard. It is *not* the reliable kill: Chrome's launcher stub spawns
+    the real browser under another pid and exits, and the browser may break away or already sit in a
+    job (under Gradle), so the job often holds nothing. The dependable close is **CDP `Browser.close`
+    on the port** (`CdpBrowser.closeBrowser`, then wait for `probe()` to go false) — it needs no
+    command line. `close()` does that; `awaitReady()` treats the stub's exit as normal on Windows
+    (only the probe and the timeout decide readiness), never as "Chrome exited while starting".
+  - **A Windows process's command line cannot be read.** `ProcessHandle.info().commandLine()` is
+    always empty there (only `info().command()`, the exe path, is reliable), and there is no `/proc`.
+    So nothing on Windows identifies a browser by its flags or argv: `browserProcesses()` returns the
+    process Valen itself started, `isHeadless()` answers from what Valen launched, and the browser is
+    closed by its port, not by matching a command line. The Linux `/proc/<pid>/cmdline` path is
+    untouched.
   - **Headless is known, never guessed.** Windows has no `/proc` to read a browser's flags from, so
     `isHeadless()` answers from what Valen itself launched, and says "cannot be read" (null) for a
     browser it did not start. It says nothing rather than guessing: a sign-in then reports that the
@@ -649,17 +665,44 @@ Key invariants:
     plaintext, and every browser on Linux; the JVM's own SQLite reader is there because a Windows
     machine has neither `sqlite3` nor `python3`.
   - **Discord's RPC is a named pipe** (`\\.\pipe\discord-ipc-N`), opened through Kernel32: the JVM
-    has no named-pipe channel. The framing is byte for byte the same as the Unix socket's.
+    has no named-pipe channel. The framing is byte for byte the same as the Unix socket's. The pipe
+    is opened **overlapped** (`FILE_FLAG_OVERLAPPED`) and every read/write waits on its own
+    `OVERLAPPED` event: a synchronous pipe deadlocked against Discord's own reads, so RPC never
+    connected at all (`Windows.NamedPipe`, pinned by `WindowsPipeTest`).
   - **Packaging is one installer `.exe`** (`TargetFormat.Exe`, jpackage's WiX bootstrapper; a
     Windows host builds it, a Linux host builds the `.deb`/AppImage, and neither is offered the
     other's formats). The browser rides in as an application resource
     (`compose.application.resources.dir`), staged by `scripts/windows-chrome.ps1` from an installed
     Google Chrome — the build that carries Widevine, without which Spotify's DRM streams will not
-    play. Without it the package falls back to the machine's Chrome or Edge.
-  - **The MSI the updater installs is not Valen's own package format.** `UpdateRoute.System` on an
-    installed Windows copy runs the release's `windows-exe` installer after Valen has exited
-    (Windows holds the running `.exe` open): a PowerShell helper waits for the process, then starts
-    the installer, which raises its own UAC prompt.
+    play. Without it the package falls back to the machine's Chrome or Edge. FFmpeg rides in beside
+    it (`scripts/windows-ffmpeg.ps1` → `app\resources\ffmpeg`, the BtbN win64 LGPL shared build,
+    DLLs and `LICENSE.txt` included), so native playback needs nothing installed; `BundledTools` and
+    `Programs.bundled` prefer it over the machine's. The bundled browser is given
+    `initial_preferences` that suppress its desktop/quick-launch shortcut, so it leaves no trace; a
+    "Google Chrome" icon on a tester's desktop came from Chrome's own installer, not from Valen.
+  - **The MSI the updater installs is not Valen's own package format.** jpackage's `.exe` is
+    `msiwrapper`: it extracts an embedded `main.msi` and hands every argument to `msiexec /i`, so
+    `/quiet /norestart` installs with no window. It does not elevate itself, and a quiet per-machine
+    install cannot ask, so the helper raises the one UAC prompt (`-Verb RunAs`). `UpdateRoute.System`
+    on an installed Windows copy is **one press and one helper**: it waits for this process to end
+    (Windows holds the running `.exe` open), installs quietly, notes a failure, and starts Valen
+    again from the same path — the new version when the install succeeded, the old one when it did
+    not, so a declined prompt never leaves the person without a player. Two helpers (one installing,
+    one restarting) used to race: the restart started the old `.exe` while the installer was
+    replacing it. `install` answers `HandedOver` and Valen quits as part of the press; there is no
+    Windows `restart()`. A failed install leaves `<release number>:<exit code>` in
+    `updates/install-note.txt`, which the next look reads once (`UpdateInstaller.pendingFailure`)
+    and shows as Failed with "Try again", never as an offer of the same release again.
+  - **The installer's version is four numbers, and Compose's DSL cannot carry them.**
+    `WindowsVersionChecker` accepts exactly `MAJOR.MINOR.BUILD` (255/255/65535) and rejects a fourth
+    field, while jpackage and the MSI it writes accept one — so `nativeDistributions.packageVersion`
+    stays three and the `AbstractJPackageTask`s are given `valenInstallerVersion` in an
+    `afterEvaluate` (Compose configures those tasks after the script body; a plain `configureEach`
+    at the end of the script is overwritten). Both the app image and the installer need it: the
+    launcher's version resource is written in the app image, and the MSI takes each file's version
+    from the file, so an equal-version `Valen.exe` is a file MSI's default rules will not replace.
+    Verified on a built `Valen-1.0.0.123.exe`: its embedded MSI has `ProductVersion 1.0.0.123`, the
+    same `UpgradeCode`, and an upgrade row detecting everything below it.
 
 ---
 

@@ -11,9 +11,48 @@
       Not done: SMTC (media keys / now-playing on the lock screen) is deliberately out of this pass —
       the browser is launched with `HardwareMediaKeyHandling,MediaSessionService` off, so nothing
       else claims the keys either, and Valen has no Windows media integration yet. MPRIS stays
-      Linux-only and fails quietly elsewhere. Known limits: the release badge art still reads
-      "linux + android"; a Windows copy needs FFmpeg's `ffplay` on the machine (the installer does
-      not carry it).
+      Linux-only and fails quietly elsewhere. Known limit: the release badge art still reads
+      "linux + android".
+- [x] Windows playback polish — Discord RPC, buffering, bundled FFmpeg, no browser traces
+      (2026-11-29). Discord's RPC is a synchronous named pipe: the old blocking write deadlocked
+      against Discord's own reads, so it is now overlapped I/O with a per-op event (`Windows.NamedPipe`,
+      `WindowsPipeTest`). Songs buffered because ffplay dropped a starved HTTP stream and because
+      pause used a Unix signal Git Bash cannot deliver on Windows: ffplay now reconnects
+      (`-reconnect …`, http(s) only) and `UnixPauser` returns null on Windows so the sink closes and
+      reopens at the same place. The installer carries FFmpeg (`scripts/windows-ffmpeg.ps1`, BtbN
+      win64 LGPL shared build staged to `app\resources\ffmpeg`, found by `BundledTools`/`Programs`
+      ahead of anything installed) — no manual install. The headless browser leaves no trace: it is
+      closed by CDP `Browser.close` on its port (Windows cannot read a process's command line, and
+      the launcher stub exits normally while the real browser lives on), `initial_preferences`
+      suppresses its desktop shortcut, and a job object is the crash guard. The desktop
+      "Google Chrome" icon a tester saw came from Chrome's own installer, not Valen.
+- [x] Windows updates install themselves with one press, no race (2026-11-29). jpackage's `.exe` is
+      `msiwrapper`, not a WiX bundle: it extracts an embedded MSI and hands every argument to
+      `msiexec /i`, so `/quiet /norestart` installs silently — and the wrapper does not elevate
+      itself, which a quiet per-machine install cannot ask for, hence `-Verb RunAs`. One helper now
+      does the whole press (wait for Valen's pid, install quietly, note a failure, start Valen from
+      the same path); `install` answers `HandedOver` and Valen quits as part of the press. The old
+      two-helper path raced: Restart started the old `.exe` while the installer was replacing it.
+      A refused prompt still brings the old Valen back and leaves `<release>:<exit code>` in
+      `updates/install-note.txt`, read once on the next look (`UpdateInstaller.pendingFailure`) and
+      shown as Failed with Try again. `WindowsUpdateTest` runs the real script against stub
+      installers (no UAC, nothing installed); `GithubUpdaterTest` pins the note.
+- [x] Windows installer version carries the pre-release, so an update replaces the old install
+      (2026-11-29). Every alpha used to build as MSI `1.0.0` — and `Valen.exe`'s file version was
+      that same `1.0.0` — so the Upgrade table (`max=[1.0.0]`, exclusive) detected nothing:
+      `RemoveExistingProducts` removed no old product, a second "Valen 1.0.0" stood beside the
+      first, and the equal-version launcher was a file MSI's default rules leave alone (the
+      unversioned jars were replaced, so the app did update). Now the installer's version is four
+      numbers, the last the stage's rank (`ValenVersion.installerVersion`, the same rule as `code`:
+      alpha 100+N, beta 200+N, rc 300+N, release 999), made once in the root build. Compose's
+      `WindowsVersionChecker` accepts three only, so the DSL keeps three and the
+      `AbstractJPackageTask`s are given four in an `afterEvaluate` — both the app image (the
+      launcher's version resource) and the installer (the MSI reads each file's version from the
+      file). Verified on a built `Valen-1.0.0.123.exe`: embedded MSI `ProductVersion 1.0.0.123`,
+      unchanged `UpgradeCode`, upgrade row detecting everything below it; `ValenVersionTest` pins
+      the mapping and its order. Linux is untouched (the .deb has its own `~` version, the AppImage
+      is named for the release). A machine that already updated between alphas keeps its older
+      duplicate entry: the upgrade removes the one product it detects.
 - [ ] Protect Spotify playback from DMCA (still waiting for Spotify to open source).
 - [ ] Device sync: One profile across Android and desktop.
 - [ ] [NoteBurner](https://www.noteburner.com/en1/) as a playback source (said to have a HUGE database).

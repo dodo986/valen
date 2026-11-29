@@ -55,5 +55,30 @@ $version = (Get-ChildItem -Path $Out -Directory |
     Select-Object -First 1).Name
 if ($version) { Set-Content -Path (Join-Path $Out "chrome-version.txt") -Value $version -NoNewline -Encoding ascii }
 
+# The installer's own artifacts are not the runtime: chrome_proxy.exe exists to make shortcuts,
+# SetupMetrics and the visual-elements manifest belong to the install, not the playback engine.
+Remove-Item (Join-Path $Out "chrome_proxy.exe") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $Out "chrome.VisualElementsManifest.xml") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $Out "SetupMetrics") -Recurse -Force -ErrorAction SilentlyContinue
+
+# Chrome's first-run reads this beside the executable: no desktop, quick-launch or taskbar
+# shortcut is ever created for the engine Valen carries (see stageWindowsBrowser, which writes
+# the same file into the packaged copy).
+$prefs = @'
+{
+  "distribution": {
+    "skip_first_run_ui": true,
+    "create_all_shortcuts": false,
+    "do_not_create_desktop_shortcut": true,
+    "do_not_create_quick_launch_shortcut": true,
+    "do_not_create_taskbar_shortcut": true,
+    "do_not_launch_chrome": true,
+    "make_chrome_default": false,
+    "make_chrome_default_for_user": false
+  }
+}
+'@
+Set-Content -Path (Join-Path $Out "initial_preferences") -Value $prefs -Encoding ascii
+
 $size = [math]::Round(((Get-ChildItem $Out -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
 Write-Host "Chrome $version staged in $Out ($size MB)"

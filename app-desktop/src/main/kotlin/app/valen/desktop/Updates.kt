@@ -26,8 +26,8 @@ import kotlinx.coroutines.flow.map
  *   password in the desktop's own window), or the desktop's installer opens it.
  * - **The Windows installer** (`%ProgramFiles%\Valen` or `%LOCALAPPDATA%\Programs\Valen`): Windows
  *   holds a running program's own file open, so the installer cannot replace it while Valen runs.
- *   A small helper waits for this process to end and then runs the installer, which raises its own
- *   UAC prompt and starts the new Valen when it is done.
+ *   Valen closes as part of the press, and one helper waits for it to end, installs the release
+ *   quietly (one UAC prompt) and starts Valen again from the same path.
  * - **Nix** (anything under `/nix/store`) and **a build from source**: Valen only says a release is
  *   out. Nix copies are the flake's to update; replacing a store path is not Valen's to do.
  */
@@ -72,7 +72,7 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
 
     override suspend fun install(file: File, release: AppRelease): UpdateInstaller.Outcome = when (route) {
         UpdateRoute.Itself -> replaceAppImage(file)
-        UpdateRoute.System -> if (fromInstaller) installWindows(file) else installDeb(file)
+        UpdateRoute.System -> if (fromInstaller) installWindows(file, release) else installDeb(file)
         UpdateRoute.Tell -> UpdateInstaller.Outcome.Failed("This copy is not updated by Valen")
     }
 
@@ -122,19 +122,37 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
     }
 
     /**
-     * The installer cannot run against a program that is still running: Windows keeps Valen's own
-     * .exe open, so the setup would sit on a "close the app" prompt behind a window that is going
-     * away. So a PowerShell helper waits for this process to end, then runs the installer. The
-     * installer raises its own UAC prompt and offers to start the new Valen, which is why nothing
-     * here tries to start it as well.
+     * One helper does the whole update, and Valen closes as part of the press. Windows keeps Valen's
+     * own .exe open, so the installer cannot replace it while Valen runs: the helper waits for this
+     * process to end, installs quietly, and only then starts Valen again from the same path — the new
+     * version when the install succeeded, the old one when it did not, so a declined prompt never
+     * leaves the person without a player. Two helpers waiting on the same pid (one installing, one
+     * restarting) used to race: the restart started the old .exe while the installer was replacing it.
      */
-    private fun installWindows(file: File): UpdateInstaller.Outcome {
-        val pid = ProcessHandle.current().pid()
-        val script = "Wait-Process -Id $pid -ErrorAction SilentlyContinue; " +
-            "Start-Process -FilePath '${psEscape(file.absolutePath)}' -Wait"
-        val started = runPowerShell(script)
-        return if (started) UpdateInstaller.Outcome.InPlace
-        else UpdateInstaller.Outcome.Failed("Windows could not start the installer; it is in ${file.parent}")
+    private fun installWindows(file: File, release: AppRelease): UpdateInstaller.Outcome {
+        val target = exe?.toString()
+            ?: return UpdateInstaller.Outcome.Failed("Valen could not find its own launcher")
+        val script = windowsUpdateScript(
+            pid = ProcessHandle.current().pid(),
+            installer = file.absolutePath,
+            elevate = true,
+            target = target,
+            note = File(updatesFolder(), INSTALL_NOTE),
+            releaseCode = release.code,
+        )
+        if (!runPowerShell(script)) {
+            return UpdateInstaller.Outcome.Failed("Windows could not start the installer; it is in ${file.parent}")
+        }
+        quit()
+        return UpdateInstaller.Outcome.HandedOver
+    }
+
+    /** The note a helper left when an install did not finish, read once so it is said once. */
+    override fun pendingFailure(code: Int): String? {
+        val note = File(updatesFolder(), INSTALL_NOTE)
+        val text = runCatching { note.readText().trim() }.getOrNull() ?: return null
+        runCatching { note.delete() }
+        return noteReason(text, code)
     }
 
     /** A hidden, non-interactive PowerShell that outlives this process. */
@@ -152,7 +170,8 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
 
     /**
      * Starts the new version once this process has gone (one Valen at a time: the profile, the
-     * DevTools port and the media session are shared), then closes this one the usual way.
+     * DevTools port and the media session are shared), then closes this one the usual way. A Windows
+     * install never comes here: its own helper starts the new version once the install is done.
      */
     override fun restart() {
         val start = when (route) {
@@ -160,10 +179,6 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
             UpdateRoute.System -> exe?.toString()
             UpdateRoute.Tell -> null
         } ?: return
-        if (PlatformDirs.isWindows) {
-            restartOnWindows(start)
-            return
-        }
         val pid = ProcessHandle.current().pid().toString()
         val wait = "while kill -0 \"$1\" 2>/dev/null; do sleep 0.3; done; exec \"$2\""
         val command = buildList {
@@ -187,18 +202,6 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
         quit()
     }
 
-    /** `Wait-Process`, then `Start-Process`: there is no `kill -0` and no shell to wait in. */
-    private fun restartOnWindows(start: String) {
-        val pid = ProcessHandle.current().pid()
-        val script = "Wait-Process -Id $pid -ErrorAction SilentlyContinue; " +
-            "Start-Process -FilePath '${psEscape(start)}'"
-        if (!runPowerShell(script)) {
-            System.err.println("valen: could not start the new version")
-            return
-        }
-        quit()
-    }
-
     override fun open(url: String) {
         if (url.startsWith("https://")) openTarget(url)
     }
@@ -217,7 +220,52 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
 
     private fun onPath(name: String): String? = Programs.findString(name)
 
-    private companion object {
+    internal companion object {
+        /** What the helper leaves when an install did not finish: `<release number>:<exit code>`. */
+        const val INSTALL_NOTE = "install-note.txt"
+
+        /**
+         * The helper's whole work, in order: wait for Valen to end, install, note a failure, start
+         * Valen again. jpackage's `.exe` is msiwrapper, which hands its arguments to `msiexec /i`, so
+         * `/quiet /norestart` installs with no window. The wrapper does not elevate itself, and a
+         * quiet per-machine install cannot ask for elevation, so [elevate] raises the one UAC prompt.
+         * Valen is started afterwards either way: the same path is the new version once the install
+         * succeeded and the old one when it did not.
+         */
+        fun windowsUpdateScript(
+            pid: Long,
+            installer: String,
+            elevate: Boolean,
+            target: String,
+            note: File,
+            releaseCode: Int,
+        ): String {
+            val run = if (elevate) "-Verb RunAs" else "-NoNewWindow"
+            return "Wait-Process -Id $pid -ErrorAction SilentlyContinue; " +
+                "\$code = -1; " +
+                "try { \$p = Start-Process -FilePath '${psEscape(installer)}' -ArgumentList '/quiet','/norestart' " +
+                "$run -Wait -PassThru -ErrorAction Stop; \$code = 0; try { \$code = \$p.ExitCode } catch { } } " +
+                "catch { \$code = if (\$_.Exception.Message -match 'cancel') { 1602 } else { -1 } }; " +
+                "if (\$code -ne 0 -and \$code -ne 3010) { " +
+                "Set-Content -LiteralPath '${psEscape(note.absolutePath)}' -Value ('$releaseCode:' + \$code) -Encoding ASCII }; " +
+                "Start-Process -FilePath '${psEscape(target)}' -NoNewWindow"
+        }
+
+        /** The note's words for the release it names; null when it names another, or cannot be read. */
+        fun noteReason(text: String, code: Int): String? {
+            val forRelease = text.substringBefore(':').toIntOrNull() ?: return null
+            return if (forRelease == code) installReason(text.substringAfter(':')) else null
+        }
+
+        /** Why a quiet install did not finish, in the words Windows' own exit codes mean. */
+        fun installReason(code: String): String = when (code.trim()) {
+            "1602" -> "The install was not allowed"
+            "1618" -> "Another install is running; try again when it has finished"
+            "1638" -> "Windows says another version of Valen is already installed"
+            "-1" -> "Windows could not run the installer"
+            else -> "Windows could not install the update (${code.trim()})"
+        }
+
         /** The launcher `Valen.exe` this process runs, as Windows names it. */
         fun windowsExe(): Path? {
             val command = runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull()

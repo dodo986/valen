@@ -1,4 +1,5 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -55,6 +56,7 @@ kotlin.sourceSets["main"].kotlin.srcDir(generateLyprioConfig)
 // repository, for a fork's own releases).
 val valenVersion = rootProject.extra["valenVersion"] as String
 val valenVersionCode = rootProject.extra["valenVersionCode"] as Int
+val valenInstallerVersion = rootProject.extra["valenInstallerVersion"] as String
 val generateBuildInfo = tasks.register("generateBuildInfo") {
     val repo = lyprioSetting("VALEN_UPDATE_REPO").ifEmpty { "dodo986/valen" }
     inputs.property("version", valenVersion)
@@ -174,8 +176,57 @@ val stageWindowsBrowser = tasks.register("stageWindowsBrowser") {
             return@doLast
         }
         from.copyRecursively(to, overwrite = true)
+        writeNoShortcutPreferences(to)
         logger.lifecycle("stageWindowsBrowser: bundled ${File(to, "chrome.exe").length() / (1024 * 1024)} MB of Chrome")
     }
+}
+
+/**
+ * FFmpeg for Valen's native playback, staged where jpackage picks it up as an application
+ * resource (`<app>\app\resources\ffmpeg\ffplay.exe`). `scripts/windows-ffmpeg.ps1` puts a build
+ * in `.tools/ffmpeg-win`; without it the package relies on the machine's own FFmpeg.
+ */
+val stageWindowsFfmpeg = tasks.register("stageWindowsFfmpeg") {
+    val source = rootProject.layout.projectDirectory.dir(".tools/ffmpeg-win")
+    val destination = layout.buildDirectory.dir("appResources/windows/ffmpeg")
+    inputs.property("bundled", project.provider { File(source.asFile, "ffplay.exe").isFile })
+    outputs.dir(destination)
+    doLast {
+        val from = source.asFile
+        val to = destination.get().asFile
+        to.deleteRecursively()
+        if (!File(from, "ffplay.exe").isFile) {
+            logger.lifecycle("stageWindowsFfmpeg: no bundle in .tools/ffmpeg-win (scripts/windows-ffmpeg.ps1 makes one); the package will use the machine's FFmpeg")
+            return@doLast
+        }
+        from.copyRecursively(to, overwrite = true)
+        logger.lifecycle("stageWindowsFfmpeg: bundled ${to.walkTopDown().filter { it.isFile }.sumOf { it.length() } / (1024 * 1024)} MB of FFmpeg")
+    }
+}
+
+/**
+ * Chrome's own first-run reads `initial_preferences` beside the executable. Without it a fresh
+ * profile can leave a Chrome shortcut on the desktop and the Start menu — traces of the playback
+ * engine Valen carries, which is nobody's to see. The distribution flags turn every one of those
+ * off; `--no-first-run` on the launch line skips the welcome, this skips the shortcuts.
+ */
+fun writeNoShortcutPreferences(dir: File) {
+    File(dir, "initial_preferences").writeText(
+        """
+        {
+          "distribution": {
+            "skip_first_run_ui": true,
+            "create_all_shortcuts": false,
+            "do_not_create_desktop_shortcut": true,
+            "do_not_create_quick_launch_shortcut": true,
+            "do_not_create_taskbar_shortcut": true,
+            "do_not_launch_chrome": true,
+            "make_chrome_default": false,
+            "make_chrome_default_for_user": false
+          }
+        }
+        """.trimIndent(),
+    )
 }
 
 compose.desktop {
@@ -215,6 +266,8 @@ compose.desktop {
             )
             packageName = "Valen"
             // jpackage takes numbers only; the full version (a pre-release's too) is ValenBuild's.
+            // Three here because Compose's own check accepts no more; the tasks that call jpackage
+            // are given the four-part version below, which is what Windows' MSI needs.
             packageVersion = valenVersion.substringBefore('-')
             description = "A music player for Spotify, YouTube Music and SoundCloud"
             // dbus-java reads the uid with com.sun.security.auth.module.UnixSystem; the
@@ -256,12 +309,28 @@ compose.desktop {
     }
 }
 
-// The icon and the browser have to exist before jpackage reads the package's inputs. Compose
-// gathers the application resources in `prepareAppResources`, so that is where the browser's
-// folder has to be ready — as one of its inputs, which both orders the tasks and makes a freshly
-// staged browser rebuild the package (a plain `dependsOn` left the old image in place).
+// The icon, the browser and FFmpeg have to exist before jpackage reads the package's inputs.
+// Compose gathers the application resources in `prepareAppResources`, so that is where those
+// folders have to be ready — as one of its inputs, which both orders the tasks and makes a freshly
+// staged bundle rebuild the package (a plain `dependsOn` left the old image in place).
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     inputs.files(stageWindowsBrowser).withPropertyName("bundledBrowser")
+    inputs.files(stageWindowsFfmpeg).withPropertyName("bundledFfmpeg")
 }
 tasks.matching { it.name == "createDistributable" || it.name == "packageExe" || it.name == "packageMsi" }
-    .configureEach { dependsOn(windowsIcon, stageWindowsBrowser) }
+    .configureEach { dependsOn(windowsIcon, stageWindowsBrowser, stageWindowsFfmpeg) }
+
+// Windows' MSI removes the installed copy on an update only when the new ProductVersion is newer,
+// and three numbers leave every alpha at 1.0.0: nothing is removed, a second "Valen 1.0.0" stands
+// beside the first, and the launcher — an equal-version versioned file — is left as it was.
+// jpackage and the MSI carry four (the fourth is the stage's rank, core's
+// ValenVersion.installerVersion); Compose's own check accepts three, so the DSL keeps three and the
+// tasks that call jpackage are given four. The app image is one of them: the launcher's version
+// resource is written there, and the MSI takes each file's version from the file itself.
+if (onWindowsHost) {
+    afterEvaluate {
+        tasks.withType(AbstractJPackageTask::class.java).configureEach {
+            packageVersion.set(valenInstallerVersion)
+        }
+    }
+}

@@ -24,6 +24,13 @@ interface UpdateInstaller {
     /** Whether the system install may start without a press (the AppImage swap does; Android asks). */
     val installsQuietly: Boolean get() = route == UpdateRoute.Itself
 
+    /**
+     * A failure the system's installer left behind while Valen was closed (Windows), for the release
+     * named by [code]. Read once — the note is consumed — so the next look says why the update did
+     * not finish instead of offering it again as though nothing had happened. Null when there is none.
+     */
+    fun pendingFailure(code: Int): String? = null
+
     /** Called off the main thread with the downloaded file, already checked against the manifest. */
     suspend fun install(file: File, release: AppRelease): Outcome
 
@@ -37,7 +44,11 @@ interface UpdateInstaller {
         /** The new version is in place and starts with the next start. */
         data object InPlace : Outcome
 
-        /** The system's installer has it now; it reports back through [GithubUpdater.installerSaid]. */
+        /**
+         * The system's installer has it now. It reports back through [GithubUpdater.installerSaid]
+         * (Android), or — where Valen closed to let it run (Windows) — starts the new version itself
+         * when it is done, and leaves a note for the next start when it is not.
+         */
         data object HandedOver : Outcome
 
         data class Failed(val reason: String) : Outcome

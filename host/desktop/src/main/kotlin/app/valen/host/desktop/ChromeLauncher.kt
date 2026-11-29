@@ -6,6 +6,7 @@ import app.valen.core.Programs
 import app.valen.host.cdp.CdpBrowser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -204,9 +205,13 @@ class ChromeLauncher(
 
     /**
      * Starts the browser. Linux runs it under [guarded], a shell that ends it when Valen ends.
-     * Windows has no such shell and needs none: the process joins a job object that the kernel
-     * empties when Valen's handle to it goes away, so a crash cannot leave a headless browser
-     * playing with nothing left to stop it.
+     * Windows joins the launched process to a job object the kernel empties when Valen's handle
+     * goes away, a crash guard so a headless engine is not left playing with nothing to stop it.
+     * It is best-effort: a launcher stub (`Application\chrome.exe`, Edge's `msedge.exe`) spawns the
+     * real browser under another pid that may not inherit the job, and a process already in a job
+     * cannot always be reassigned. The reliable end is CDP's `Browser.close` by port ([close],
+     * [stopBrowserLocked]) — Windows' `ProcessHandle.commandLine()` is empty, so the browser cannot
+     * be picked out of the process list by its flags the way Linux reads `/proc`.
      */
     private fun launch(command: List<String>, log: Path): Process? = runCatching {
         ProcessBuilder(if (Windows.isWindows) command else guarded(command))
@@ -259,10 +264,10 @@ class ChromeLauncher(
      */
     private fun browserProcesses(): List<ProcessHandle> {
         if (Windows.isWindows) {
-            // Windows' browsers are the one process Valen started; its renderers and GPU process
-            // are its descendants and are taken down with it.
-            val started = process ?: return emptyList()
-            return runCatching { started.descendants().toList() }.getOrDefault(emptyList())
+            // Command lines are unreadable on Windows, so the browser cannot be enumerated by its
+            // flags. The job object holds the browser and its helpers (they inherit it); the
+            // launched process is the anchor for the wait loop, and the job is what ends them.
+            return process?.let { listOf(it.toHandle()) } ?: emptyList()
         }
         return runCatching {
             ProcessHandle.allProcesses()
@@ -383,7 +388,10 @@ class ChromeLauncher(
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (probe()) return true
-            if (process?.isAlive == false) {
+            // On Windows the launched exe is a stub that spawns the real browser and exits at
+            // once, so its exit is normal, not a failure — only the port answering matters. On
+            // Linux the tracked process is the browser itself (under its guardian shell).
+            if (!Windows.isWindows && process?.isAlive == false) {
                 // A second Chrome on the same profile hands its command line to the first one
                 // and exits at once; the port may answer the moment it is gone.
                 if (probe()) return true
@@ -415,14 +423,25 @@ class ChromeLauncher(
 
     /** Stops the Chrome this launcher started; a Chrome that was already running is left alone. */
     override fun close() {
-        val p = process ?: return
+        val p = process
         process = null
+        val j = job
+        job = null
+        j?.close()
+        // The job may not hold the browser: a launcher stub spawns it under another pid, and a
+        // process already in a job (a build host's, say) cannot always be reassigned. CDP's
+        // Browser.close ends it by port, which needs no command line — Windows' is unreadable.
         runCatching {
+            runBlocking(Dispatchers.IO) {
+                CdpBrowser.closeBrowser(cdpUrl)
+                val deadline = System.currentTimeMillis() + STOP_TIMEOUT_MS
+                while (System.currentTimeMillis() < deadline && probe()) delay(100)
+            }
+        }
+        if (p != null) runCatching {
             p.destroy()
             if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly()
         }
-        job?.close()
-        job = null
     }
 
     companion object {

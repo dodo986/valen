@@ -17,6 +17,28 @@ class ValenVersionTest {
     }
 
     @Test
+    fun `the installer's version carries the stage as a fourth number`() {
+        assertEquals("1.0.0.123", ValenVersion.parse("1.0.0-alpha.23")!!.installerVersion)
+        assertEquals("1.0.0.999", ValenVersion.parse("1.0.0")!!.installerVersion)
+        assertEquals("1.1.0.201", ValenVersion.parse("v1.1.0-beta.1")!!.installerVersion)
+        assertEquals("1.0.0.300", ValenVersion.parse("1.0.0-rc")!!.installerVersion)
+    }
+
+    /**
+     * Windows compares these field by field to decide whether an upgrade removes the installed
+     * copy, so they must rise in the same order as `code` and never repeat: an equal ProductVersion
+     * removes nothing and leaves a second entry beside the first.
+     */
+    @Test
+    fun `the installer's versions rise in the same order as the numbers`() {
+        val order = listOf("1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta.1", "1.0.0-rc.1", "1.0.0", "1.0.1-alpha.1", "1.0.1", "1.10.0", "2.0.0")
+            .map { ValenVersion.parse(it)!! }
+        val fields = order.map { v -> v.installerVersion.split('.').map { it.toInt() } }
+        assertEquals(fields, fields.sortedWith(compareBy({ it[0] }, { it[1] }, { it[2] }, { it[3] })))
+        assertTrue(fields.zipWithNext().all { (a, b) -> a != b }, "two releases share an installer version")
+    }
+
+    @Test
     fun `test builds come before the release they lead to`() {
         val order = listOf("1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta.1", "1.0.0-rc.1", "1.0.0", "1.0.1-alpha.1", "1.0.1", "1.10.0", "2.0.0")
             .map { ValenVersion.parse(it)!! }

@@ -618,6 +618,7 @@ class DiskShelf(
          */
         fun tool(name: String, env: String): String? {
             System.getenv(env)?.takeIf { it.isNotBlank() && File(it).canExecute() }?.let { return it }
+            BundledTools.find(name)?.let { return it }
             val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
             val names = if (windows && !name.endsWith(".exe")) listOf(name, "$name.exe") else listOf(name)
             val dirs = System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }

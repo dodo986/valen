@@ -4,11 +4,13 @@ package app.valen.host.desktop
 import app.valen.core.PlatformDirs
 import app.valen.core.Programs
 import com.sun.jna.Library
+import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.Structure
 import com.sun.jna.WString
 import com.sun.jna.platform.win32.Kernel32
+import com.sun.jna.platform.win32.WinBase
 import com.sun.jna.platform.win32.WinNT
 import com.sun.jna.ptr.IntByReference
 import java.io.IOException
@@ -75,6 +77,22 @@ internal object Windows {
 
     private val jobApi: JobApi? by lazy {
         if (!isWindows) null else runCatching { Native.load("kernel32", JobApi::class.java) }.getOrNull()
+    }
+
+    /**
+     * The pipe calls jna-platform maps with a `Structure` argument (which it rewrites on every
+     * call, over what the kernel filled in while a transfer was pending) or not at all. Declared
+     * here by pointer, like [JobApi].
+     */
+    private interface PipeApi : Library {
+        fun ReadFile(file: WinNT.HANDLE, buffer: Pointer, length: Int, transferred: IntByReference, overlapped: Pointer): Boolean
+        fun WriteFile(file: WinNT.HANDLE, buffer: Pointer, length: Int, transferred: IntByReference, overlapped: Pointer): Boolean
+        fun GetOverlappedResult(file: WinNT.HANDLE, overlapped: Pointer, transferred: IntByReference, wait: Boolean): Boolean
+        fun CancelIoEx(file: WinNT.HANDLE, overlapped: Pointer?): Boolean
+    }
+
+    private val pipeApi: PipeApi? by lazy {
+        if (!isWindows) null else runCatching { Native.load("kernel32", PipeApi::class.java) }.getOrNull()
     }
 
     /** `JOBOBJECT_BASIC_LIMIT_INFORMATION`, laid out by JNA for this pointer size. */
@@ -189,6 +207,13 @@ internal object Windows {
      * Discord's local RPC on Windows is the same framed JSON over `\\.\pipe\discord-ipc-N`. The
      * JVM has no named-pipe channel, so it is opened and driven through Kernel32 directly, byte
      * for byte as the Unix socket is.
+     *
+     * The handle is overlapped, and that is the whole point: on a synchronous pipe handle Windows
+     * serialises operations, so a blocking `ReadFile` with nothing to read holds up every
+     * `WriteFile` on the same handle. Discord's session is exactly that shape — a reader waiting
+     * for answers beside a sender posting the activity — and with a synchronous handle the
+     * activity never lands. Each transfer here waits on its own event instead, and a close
+     * cancels the pending read so the reader is let go rather than left blocked.
      */
     class NamedPipe private constructor(private val handle: WinNT.HANDLE) : AutoCloseable {
 
@@ -199,11 +224,7 @@ internal object Windows {
             val remaining = buffer.remaining()
             if (remaining == 0) return 0
             val bytes = ByteArray(remaining)
-            val read = IntByReference()
-            if (!Kernel32.INSTANCE.ReadFile(handle, bytes, remaining, read, null)) {
-                throw IOException("Discord closed the link")
-            }
-            val count = read.value
+            val count = transfer(read = true, bytes, remaining)
             if (count <= 0) throw IOException("Discord closed the link")
             buffer.put(bytes, 0, count)
             return count
@@ -215,20 +236,56 @@ internal object Windows {
             if (length == 0) return 0
             val bytes = ByteArray(length)
             buffer.get(bytes)
-            val written = IntByReference()
-            if (!Kernel32.INSTANCE.WriteFile(handle, bytes, length, written, null)) {
-                throw IOException("Discord closed the link")
+            return transfer(read = false, bytes, length)
+        }
+
+        /**
+         * One transfer. The buffer is native memory on purpose: an overlapped call returns while
+         * the kernel still reads or writes the buffer, and a pinned Java array would not stay put
+         * for that. The OVERLAPPED is laid out by JNA and passed by pointer, so nothing rewrites
+         * the fields the kernel fills in while the transfer is pending.
+         */
+        private fun transfer(read: Boolean, bytes: ByteArray, length: Int): Int {
+            val api = pipeApi ?: throw IOException("Discord closed the link")
+            val event = Kernel32.INSTANCE.CreateEvent(null, true, false, null)
+            if (event == null || event == WinNT.INVALID_HANDLE_VALUE) throw IOException("Discord closed the link")
+            val memory = Memory(length.toLong())
+            val overlapped = WinBase.OVERLAPPED()
+            overlapped.hEvent = event
+            overlapped.write()
+            val transferred = IntByReference()
+            try {
+                if (!read) memory.write(0, bytes, 0, length)
+                val started = if (read) api.ReadFile(handle, memory, length, transferred, overlapped.pointer)
+                else api.WriteFile(handle, memory, length, transferred, overlapped.pointer)
+                if (!started) {
+                    if (Kernel32.INSTANCE.GetLastError() != ERROR_IO_PENDING) throw IOException("Discord closed the link")
+                    if (Kernel32.INSTANCE.WaitForSingleObject(event, WinBase.INFINITE) != WinBase.WAIT_OBJECT_0) {
+                        throw IOException("Discord closed the link")
+                    }
+                    if (!api.GetOverlappedResult(handle, overlapped.pointer, transferred, false)) {
+                        throw IOException("Discord closed the link")
+                    }
+                }
+                val count = transferred.value
+                if (read && count > 0) memory.read(0, bytes, 0, count)
+                return count
+            } finally {
+                runCatching { Kernel32.INSTANCE.CloseHandle(event) }
+                memory.close()
             }
-            return written.value
         }
 
         override fun close() {
             if (closed) return
             closed = true
+            runCatching { pipeApi?.CancelIoEx(handle, null) }
             runCatching { Kernel32.INSTANCE.CloseHandle(handle) }
         }
 
         companion object {
+            private const val ERROR_IO_PENDING = 997
+
             /** Opens `\\.\pipe\<name>`, or null when Discord is not listening there. */
             fun open(name: String): NamedPipe? = runCatching {
                 val handle = Kernel32.INSTANCE.CreateFile(
@@ -237,7 +294,7 @@ internal object Windows {
                     0,
                     null,
                     WinNT.OPEN_EXISTING,
-                    0,
+                    WinNT.FILE_FLAG_OVERLAPPED,
                     null,
                 )
                 if (handle == null || handle == WinNT.INVALID_HANDLE_VALUE) return@runCatching null
