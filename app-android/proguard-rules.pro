@@ -25,3 +25,9 @@
 -dontwarn javax.script.**
 -dontwarn java.beans.**
 -dontwarn jdk.dynalink.**
+
+# libs/audio is the phone's too, and BundledTools looks for the FFmpeg a Windows installer carries:
+# one anchor asks the running process where it is, which no Android has. It answers null on the
+# os.name check before it ever reaches that, so the reference is never taken.
+-dontwarn java.lang.ProcessHandle
+-dontwarn java.lang.ProcessHandle$Info
