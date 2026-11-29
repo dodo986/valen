@@ -584,7 +584,11 @@ Key invariants:
 - **Discord is told, never polled.** `DiscordPresence` speaks Discord's local IPC (framed JSON on
   `discord-ipc-N`, Flatpak/snap folders too) with an application id: Valen's own
   (`DiscordPresence.DEFAULT_APP_ID`, a public identifier every copy ships), or one named by
-  `VALEN_DISCORD_APP_ID` (the only override; there is no id field in Settings). At most one
+  `VALEN_DISCORD_APP_ID` (the only override; there is no id field in Settings). **It ships on:**
+  `PresenceSettings.enabled` defaults to true, and because the store encodes defaults, a
+  `settings.json` written while it was off keeps that `false` — only a fresh install (or a file with
+  no `presence` block) takes the new default. Desktop only: no Android build makes a `DiscordPresence`.
+  At most one
   `SET_ACTIVITY` per 4.1 s (Discord allows
   5 per 20 s), the latest winning; a seek only when the bar moves > 2.5 s. Activity type 2
   (Listening). Discord closed is a quiet `NoDiscord`, looked for every 15 s. Its loop is a

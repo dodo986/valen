@@ -67,6 +67,9 @@
 - [ ] Ad blocker for Spotify (maybe with a Go daemon?).
 - [ ] Look for bugs in the backend.
 - [x] Discord RPC settings.
+- [x] Discord RPC ships on (2026-11-29). `PresenceSettings.enabled` defaults to true, so a first
+      launch shows the card with nothing to flip; Settings → Discord turns it off. The store encodes
+      defaults, so a `settings.json` written while it was off keeps its `false`.
 - [x] Youtube playlist imports limited to 100 tracks.
 - [x] soundcloud playlist import + search
 - [x] youtube album covers low res

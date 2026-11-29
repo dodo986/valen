@@ -649,12 +649,19 @@ class ShellSmokeTest {
             onNodeWithText("~/Music/Valen").assertExists()
             onNode(hasText("Discord") and hasClickAction()).performClick()
             settle(1_200L)
-            onNode(hasText("Show on Discord") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
-            settle()
+            // The card ships on: the switch is thrown and the rest of the part is already drawn.
             assertEquals(true, coordinator.settings.value.presence.enabled)
+            onNodeWithText("In the member list").assertExists()
             // Nothing to set up: the card is named after Valen's own application, so there is no id
             // field left to type into.
             assertTrue(runCatching { onNodeWithText("Application id").assertExists() }.isFailure)
+            onNode(hasText("Show on Discord") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+            settle()
+            assertEquals(false, coordinator.settings.value.presence.enabled)
+            assertTrue(runCatching { onNodeWithText("In the member list").assertExists() }.isFailure)
+            onNode(hasText("Show on Discord") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+            settle()
+            assertEquals(true, coordinator.settings.value.presence.enabled)
 
             onNode(hasText("Second line") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
             settle()

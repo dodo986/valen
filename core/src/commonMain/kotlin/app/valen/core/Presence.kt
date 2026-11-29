@@ -12,7 +12,9 @@ import kotlinx.serialization.json.putJsonObject
 
 @Serializable
 data class PresenceSettings(
-    val enabled: Boolean = false,
+    // Ships on. A settings.json written by an older build keeps whatever it stored: the store encodes
+    // defaults, so only a fresh install (or a file with no presence block) takes this.
+    val enabled: Boolean = true,
     val display: PresenceDisplay = PresenceDisplay.NAME,
     val details: String = DEFAULT_DETAILS,
     val state: String = DEFAULT_STATE,
