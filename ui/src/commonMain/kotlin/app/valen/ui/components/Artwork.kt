@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.ui.artwork.ArtworkPalette
+import app.valen.ui.artwork.artworkSource
 import app.valen.ui.artwork.toSmallPixelMap
 import app.valen.ui.artwork.tonesFrom
 import app.valen.ui.theme.LocalReducedMotion
@@ -58,7 +59,7 @@ fun Artwork(
     val reduced = LocalReducedMotion.current
     val request = remember(url, animate, reduced) {
         ImageRequest.Builder(context)
-            .data(url)
+            .data(url?.let { artworkSource(it) })
             .apply { if (animate && !reduced) crossfade(Motion.ArtworkCrossfadeMs) }
             .build()
     }

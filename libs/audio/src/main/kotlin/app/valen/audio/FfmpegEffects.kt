@@ -260,11 +260,13 @@ object FfmpegEffects {
         }.getOrDefault(emptySet())
     }
 
-    /** Where the rooms are kept: `$XDG_CACHE_HOME/valen/rooms`, `~/.cache/valen/rooms` by default. */
+    /** Where the rooms are kept: `$XDG_CACHE_HOME/valen/rooms`, `%LOCALAPPDATA%\Valen\rooms`. */
     fun defaultRoomDir(): Path {
-        val cache = System.getenv("XDG_CACHE_HOME")?.takeIf { it.isNotBlank() }?.let { Paths.get(it) }
-            ?: Paths.get(System.getProperty("user.home"), ".cache")
-        return cache.resolve("valen").resolve("rooms")
+        // Not `PlatformDirs`: this library is also the phone's, and that object lives in core's JVM
+        // half, which an APK does not contain.
+        System.getenv("XDG_CACHE_HOME")?.takeIf { it.isNotBlank() }?.let { return Paths.get(it, "valen", "rooms") }
+        System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let { return Paths.get(it, "Valen", "rooms") }
+        return Paths.get(System.getProperty("user.home"), ".cache", "valen", "rooms")
     }
 
     private fun dbToLinear(db: Float): Float = 10f.pow(db / 20f)

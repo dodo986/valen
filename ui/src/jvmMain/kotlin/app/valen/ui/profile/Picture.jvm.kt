@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import app.valen.ui.artwork.artworkSource
 import coil3.compose.rememberAsyncImagePainter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -31,11 +32,11 @@ import kotlin.math.roundToInt
 @Composable
 actual fun rememberPicturePainter(uri: String?): Painter? {
     if (uri == null) return null
-    if (!isGif(uri)) return rememberAsyncImagePainter(uri)
+    if (!isGif(uri)) return rememberAsyncImagePainter(artworkSource(uri))
     val frames by produceState<Frames?>(null, uri) { value = withContext(Dispatchers.IO) { decodeFrames(uri) } }
     val loaded = frames
     // Until the frames are ready (or if the file is a still GIF), the still image stands in.
-    if (loaded == null || loaded.images.size < 2) return rememberAsyncImagePainter(uri)
+    if (loaded == null || loaded.images.size < 2) return rememberAsyncImagePainter(artworkSource(uri))
     val painter = remember(loaded) { FramePainter(loaded.images) }
     LaunchedEffect(loaded) {
         while (true) {

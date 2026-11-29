@@ -1,8 +1,49 @@
 # Packaging
 
-Desktop integration for Valen on Linux. The Gradle package tasks write the real
-installers; this directory holds the hand-written launcher for a checkout or a
-distro that prefers its own packaging.
+Desktop integration for Valen on Linux and Windows. The Gradle package tasks write
+the real installers; this directory holds the hand-written launcher for a checkout
+or a distro that prefers its own packaging.
+
+## Windows
+
+A Windows host builds one file, the installer:
+
+```bash
+powershell -ExecutionPolicy Bypass -File scripts/windows-chrome.ps1   # optional: bundle the browser
+./gradlew :app-desktop:packageExe
+```
+
+→ `app-desktop/build/compose/binaries/main/exe/Valen-<version>.exe`.
+
+It needs the [WiX toolset](https://github.com/wixtoolset/wix3/releases) (jpackage's
+Windows installer is a WiX bootstrapper: `candle.exe`/`light.exe` must be on `PATH`,
+or `WIX` must point at a folder holding them). The [binaries zip](https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip)
+needs no install, no administrator rights and no .NET 3.5 — unpack it and set `WIX`:
+
+```bash
+# Git Bash on Windows
+curl -sSL -o /tmp/wix.zip https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip
+mkdir -p .tools/wix && tar -xf /tmp/wix.zip -C .tools/wix
+WIX="$PWD/.tools/wix" PATH="$PWD/.tools/wix:$PATH" ./gradlew :app-desktop:packageExe
+```
+
+The release workflow builds it on a Windows runner and the release waits for it, so a
+published release always has one. An installed copy updates itself from it
+(`windows-exe` in `valen-release.json`): Valen quits, a helper waits for the process
+to end, then the installer runs and raises its own UAC prompt.
+
+Folders on Windows: settings, sessions, playlists and the listening log in
+`%APPDATA%\Valen`; the song cache, lyrics, sound-effect rooms, update downloads and
+the private Chrome profile in `%LOCALAPPDATA%\Valen`; downloads in the shell's
+`Music` folder (`Music\Valen`). `ffplay` is taken from `PATH` like everywhere else.
+
+The browser: `scripts/windows-chrome.ps1` copies an installed Google Chrome into
+`.tools/chrome-win`, and `:app-desktop:stageWindowsBrowser` puts it in the package as
+an application resource, so the installer carries Valen's own playback engine
+(`<app>\app\resources\chrome\chrome.exe`). Chrome, not Chromium: the Web Player's
+streams are DRM-protected and Chrome is the build with Widevine. Without the bundle,
+Valen uses the machine's Chrome or Edge — every Windows 10 and 11 machine has the
+latter, and both are Chromium with Widevine.
 
 ## What is here
 

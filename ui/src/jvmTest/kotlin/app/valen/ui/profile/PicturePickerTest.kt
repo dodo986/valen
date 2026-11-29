@@ -13,6 +13,15 @@ import java.io.File
  */
 class PicturePickerTest {
 
+    /**
+     * The stand-in choosers are `/bin/sh` scripts, and Windows has neither them nor zenity or
+     * kdialog: the Swing chooser is its only path there, which no test can click.
+     */
+    private fun assumePosix() = org.junit.jupiter.api.Assumptions.assumeTrue(
+        !System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true),
+        "the stand-in choosers are shell scripts",
+    )
+
     private fun fake(dir: File, name: String, script: String) = File(dir, name).apply {
         writeText("#!/bin/sh\n$script\n")
         setExecutable(true)
@@ -20,6 +29,7 @@ class PicturePickerTest {
 
     @Test
     fun `a chosen file comes back from the chooser process`(@TempDir dir: File) {
+        assumePosix()
         val picture = File(dir, "me.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         fake(dir, "zenity", "echo '${picture.path}'")
         assertEquals(Choice.Picked(picture), chooseExternally("Choose", dir.path))
@@ -27,12 +37,14 @@ class PicturePickerTest {
 
     @Test
     fun `closing the chooser is a cancel, not a fall back to another chooser`(@TempDir dir: File) {
+        assumePosix()
         fake(dir, "zenity", "exit 1")
         assertEquals(Choice.Cancelled, chooseExternally("Choose", dir.path))
     }
 
     @Test
     fun `kdialog is used when zenity is missing, and nothing at all says unavailable`(@TempDir dir: File) {
+        assumePosix()
         assertEquals(Choice.Unavailable, chooseExternally("Choose", dir.path))
         val picture = File(dir, "banner.jpg").apply { writeBytes(byteArrayOf(4)) }
         fake(dir, "kdialog", "echo '${picture.path}'")

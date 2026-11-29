@@ -13,6 +13,10 @@ serialization = "1.11.0"
 okhttp = "5.5.1"
 coil = "3.3.0"
 dbus = "5.2.2"
+jna = "5.17.0"
+# Reading a browser's cookie store: the JVM has no SQLite, and a Windows machine has neither
+# `sqlite3` nor `python3`. Apache-2.0.
+sqlite = "3.54.1.0"
 junit = "5.13.4"
 
 [libraries]
@@ -35,6 +39,12 @@ media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp"
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
 dbus-core = { module = "com.github.hypfvieh:dbus-java-core", version.ref = "dbus" }
 dbus-unix = { module = "com.github.hypfvieh:dbus-java-transport-native-unixsocket", version.ref = "dbus" }
+# Windows' half of the desktop host: process suspend/resume, the browser's job object, the
+# DevTools port's owning process, Discord's named pipe and DPAPI. Nothing on Linux uses it.
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+# Kernel32/User32 mappings: the job object, the browser's own version, the cookie store's DPAPI.
+jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
+sqlite = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
 junit-launcher = { module = "org.junit.platform:junit-platform-launcher", version = "1.13.4" }

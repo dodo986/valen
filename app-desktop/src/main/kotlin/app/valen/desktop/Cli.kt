@@ -67,7 +67,9 @@ Development flags (not for normal use):
   --help                 this text
 
 Environment: VALEN_CHROME_BIN (Chrome binary), VALEN_CHROME_PROFILE (profile directory),
-XDG_DATA_HOME (Chrome profile), XDG_CONFIG_HOME (settings.json).
+VALEN_FFPLAY_BIN (the audio sink). On Linux, XDG_DATA_HOME (the Chrome profile) and
+XDG_CONFIG_HOME (settings.json) move Valen's own folders too; on Windows they are %APPDATA%\Valen
+and %LOCALAPPDATA%\Valen.
 """.trimIndent()
 
         /** Reads [args]; throws [IllegalArgumentException] with a readable message on a bad flag. */

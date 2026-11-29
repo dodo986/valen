@@ -27,8 +27,10 @@ import kotlin.math.roundToLong
  * already the media layer of most Linux desktops and plays both services' streams (MP4/AAC, Opus,
  * MP3 and HLS) without a browser.
  *
- * The transport is driven by the process itself: `-ss` starts part-way in, SIGSTOP/SIGCONT pause,
- * and the process exiting on its own is the end of the stream. The position is ffplay's own audio
+ * The transport is driven by the process itself: `-ss` starts part-way in, [ProcessPauser] stops
+ * and continues it where it is, and the process exiting on its own is the end of the stream. A
+ * machine with no way to stop a process (Windows without the injected pauser) closes the stream on
+ * Pause and reopens it at the same place on Play. The position is ffplay's own audio
  * clock (its `-stats` line, about thirty a second): anchored where sound really began, and counted
  * from there in the clock's own steps times the playback rate — the clock runs in output time
  * through `atempo`/`rubberband` and in rescaled time through a turntable's `asetrate`, and the step
@@ -48,6 +50,8 @@ class FfplayPlayer(
     private val environment: Map<String, String> = emptyMap(),
     /** How long the clock may stand still once sound began before the stream counts as stalled. */
     private val stallAfterMs: Long = 12_000L,
+    /** How this machine stops and continues a process (see [ProcessPauser]). */
+    private val pauser: ProcessPauser = ProcessPauser.Default,
 ) : AudioPlayer {
 
     private val _state = MutableStateFlow(AudioState())
@@ -65,6 +69,8 @@ class FfplayPlayer(
     private var offsetMs: Long = 0L
     private var startedAtNanos: Long = 0L
     private var pausedAtMs: Long? = null
+    /** True when the stream was closed to pause it, because no pauser could stop the process. */
+    private var pausedByStop = false
     private var stopping: Process? = null
 
     private var ticker: Job? = null
@@ -162,17 +168,44 @@ class FfplayPlayer(
     private suspend fun pauseLocked() {
         val proc = process ?: return
         if (pausedAtMs != null) return
-        pausedAtMs = positionOf(System.nanoTime())
-        signal(proc, "STOP")
-        _state.value = _state.value.copy(playing = false, buffering = false, positionMs = pausedAtMs ?: 0)
+        val at = positionOf(System.nanoTime())
+        pausedAtMs = at
+        if (pauser.supported && pauser.setPaused(proc, true)) {
+            _state.value = _state.value.copy(playing = false, buffering = false, positionMs = at)
+            return
+        }
+        // Nothing here can stop a process where it is: the stream is closed instead, and Play
+        // reopens it at this place. Silence, and a position that is where the person left it.
+        pausedByStop = true
+        stopProcess()
+        _state.value = _state.value.copy(playing = false, buffering = false, positionMs = at)
     }
 
     override suspend fun resume() = ops.withLock { resumeLocked() }
 
     private suspend fun resumeLocked() {
-        val proc = process ?: return
         val at = pausedAtMs ?: return
         pausedAtMs = null
+        if (pausedByStop) {
+            // The stream was closed to pause it: open it again where it stopped.
+            pausedByStop = false
+            val bin = binary ?: return
+            val s = stream ?: return
+            offsetMs = at
+            val reopened = runCatching { start(bin, s, at) }.getOrElse {
+                val message = it.message ?: MISSING_FFPLAY
+                lastError = message
+                pausedAtMs = at
+                pausedByStop = true
+                _state.value = _state.value.copy(playing = false, buffering = false, error = message)
+                return
+            }
+            attach(reopened)
+            _state.value = _state.value.copy(playing = true, buffering = true, positionMs = at, ended = false)
+            tick()
+            return
+        }
+        val proc = process ?: return
         // The clock restarts from where the pause happened, so the position stays honest: ffplay's
         // own clock is anchored again once it has caught up with the time it was stopped for.
         offsetMs = at
@@ -181,7 +214,7 @@ class FfplayPlayer(
         clockAnchor = Double.NaN
         skipReadings = 2
         movedAtNanos = System.nanoTime()
-        signal(proc, "CONT")
+        if (pauser.supported) pauser.setPaused(proc, false)
         _state.value = _state.value.copy(playing = true)
     }
 
@@ -199,6 +232,23 @@ class FfplayPlayer(
         stopProcess()
         offsetMs = at
         pausedAtMs = null
+        pausedByStop = false
+        // Paused on a machine that cannot stop a process: the place is remembered and nothing is
+        // fetched. Opening a stream only to kill it would cost a lookup for every drag of the bar.
+        if (!wasPlaying && !pauser.supported) {
+            pausedAtMs = at
+            pausedByStop = true
+            _state.value = _state.value.copy(
+                positionMs = at,
+                playing = false,
+                buffering = false,
+                ended = false,
+                error = null,
+                started = false,
+                stalled = false,
+            )
+            return
+        }
         val proc = runCatching { start(bin, s, at) }.getOrElse {
             val message = it.message ?: MISSING_FFPLAY
             lastError = message
@@ -208,7 +258,10 @@ class FfplayPlayer(
         attach(proc)
         if (!wasPlaying) {
             pausedAtMs = at
-            signal(proc, "STOP")
+            if (!pauser.supported || !pauser.setPaused(proc, true)) {
+                pausedByStop = true
+                stopProcess()
+            }
         }
         _state.value = _state.value.copy(
             positionMs = at,
@@ -276,6 +329,7 @@ class FfplayPlayer(
         stream = null
         offsetMs = 0
         pausedAtMs = null
+        pausedByStop = false
         _state.value = AudioState(volume = volume)
     }
 
@@ -431,22 +485,11 @@ class FfplayPlayer(
         // A paused process is stopped (SIGSTOP) and would hold a polite TERM until it is continued:
         // it goes at once. A playing one gets the chance to close its stream.
         if (pausedAtMs != null) runCatching { proc.destroyForcibly() } else runCatching { proc.destroy() }
+        // Wait for it here rather than only in the background: a replacement started right after
+        // this must never find the old stream still alive, or two ffplays sound at once.
+        runCatching { proc.waitFor(400, TimeUnit.MILLISECONDS) }
         scope.launch(Dispatchers.IO) {
             if (!proc.waitFor(600, TimeUnit.MILLISECONDS)) runCatching { proc.destroyForcibly() }
-        }
-    }
-
-    /** SIGSTOP/SIGCONT: the process is the transport, so it is paused where it is, not restarted. */
-    private suspend fun signal(proc: Process, signal: String) {
-        val pid = runCatching { proc.pid() }.getOrNull() ?: return
-        withContext(Dispatchers.IO) {
-            runCatching {
-                ProcessBuilder("kill", "-$signal", pid.toString())
-                    .redirectErrorStream(true)
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .start()
-                    .waitFor(1, TimeUnit.SECONDS)
-            }
         }
     }
 
@@ -630,17 +673,28 @@ class FfplayPlayer(
         const val MISSING_FFPLAY =
             "native playback needs ffplay from FFmpeg; install ffmpeg (or set VALEN_FFPLAY_BIN)"
 
-        /** `VALEN_FFPLAY_BIN`, else `ffplay` from PATH. */
+        /** `VALEN_FFPLAY_BIN`, else `ffplay` from PATH (`ffplay.exe` on Windows). */
         fun findBinary(): String? {
-            val override = System.getenv("VALEN_FFPLAY_BIN")?.takeIf { it.isNotBlank() }
-            if (override != null && File(override).canExecute()) return override
-            val path = System.getenv("PATH").orEmpty()
-            for (dir in path.split(File.pathSeparatorChar)) {
+            System.getenv("VALEN_FFPLAY_BIN")?.takeIf { it.isNotBlank() }?.let { value ->
+                val file = File(value)
+                if (file.isFile && runnable(file)) return value
+            }
+            // Found here rather than through `core.Programs`: this library is also the phone's, and
+            // that object lives in core's JVM half, which an APK does not contain.
+            val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+            val names = if (windows) listOf("ffplay.exe", "ffplay") else listOf("ffplay")
+            for (dir in System.getenv("PATH").orEmpty().split(File.pathSeparatorChar)) {
                 if (dir.isBlank()) continue
-                val file = File(dir, "ffplay")
-                if (file.isFile && file.canExecute()) return file.absolutePath
+                for (name in names) {
+                    val file = File(dir, name)
+                    if (file.isFile && runnable(file)) return file.absolutePath
+                }
             }
             return null
         }
+
+        /** Windows decides by extension, not by a mode bit. */
+        private fun runnable(file: File): Boolean =
+            System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true) || file.canExecute()
     }
 }

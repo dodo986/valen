@@ -1,5 +1,9 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.util.Properties
+import javax.imageio.ImageIO
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
@@ -99,6 +103,81 @@ dependencies {
 
 tasks.test { useJUnitPlatform() }
 
+// ── Windows packaging ────────────────────────────────────────────────────────────────────────────
+//
+// The build host decides the package: a Linux host makes the .deb and the AppImage, a Windows host
+// makes the installer `.exe` (jpackage's EXE type, which is a WiX-made bootstrapper around the MSI
+// — only a Windows machine can build one).
+val onWindowsHost: Boolean = org.gradle.internal.os.OperatingSystem.current().isWindows
+val onLinuxHost: Boolean = org.gradle.internal.os.OperatingSystem.current().isLinux
+
+/**
+ * Windows wants an `.ico`, and the checkout has one PNG. The icon is a 256×256 PNG wrapped in an
+ * ICO container, which Vista and later read directly (no bitmap mask, no palette).
+ */
+val windowsIcon = tasks.register("windowsIcon") {
+    val source = project.file("src/main/resources/valen.png")
+    val out = layout.buildDirectory.file("icons/valen.ico")
+    inputs.file(source)
+    outputs.file(out)
+    doLast {
+        val source2 = ImageIO.read(source) ?: error("valen.png is not a readable image")
+        val edge = 256
+        val scaled = BufferedImage(edge, edge, BufferedImage.TYPE_INT_ARGB)
+        val painter = scaled.createGraphics()
+        painter.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        painter.drawImage(source2, 0, 0, edge, edge, null)
+        painter.dispose()
+        val png = ByteArrayOutputStream()
+        ImageIO.write(scaled, "png", png)
+        val image = png.toByteArray()
+        val file = out.get().asFile
+        file.parentFile.mkdirs()
+        file.outputStream().use { sink ->
+            fun le16(value: Int) {
+                sink.write(value and 0xFF)
+                sink.write((value shr 8) and 0xFF)
+            }
+            fun le32(value: Int) {
+                le16(value and 0xFFFF)
+                le16((value ushr 16) and 0xFFFF)
+            }
+            le16(0); le16(1); le16(1) // reserved, type = icon, one image
+            sink.write(0); sink.write(0) // width 0 means 256
+            sink.write(0); sink.write(0) // height 0 means 256
+            le16(1); le16(32) // colour planes (1), bits per pixel (32)
+            le32(image.size); le32(22) // image bytes, then where they start
+            sink.write(image)
+        }
+    }
+}
+
+/**
+ * Chrome for Valen's own playback engine, staged where jpackage will pick it up as an application
+ * resource (`<app>\app\resources\chrome\chrome.exe`). `scripts/windows-chrome.ps1` puts the runtime
+ * in `.tools/chrome-win`; without it the package relies on the machine's Chrome or Edge, which
+ * every Windows 10 and 11 machine has.
+ */
+val stageWindowsBrowser = tasks.register("stageWindowsBrowser") {
+    val source = rootProject.layout.projectDirectory.dir(".tools/chrome-win")
+    val destination = layout.buildDirectory.dir("appResources/windows/chrome")
+    // Not `inputs.dir`: the folder is absent in a checkout that has no bundle, and Gradle refuses
+    // a declared input that does not exist. Whether a bundle is there is the input.
+    inputs.property("bundled", project.provider { File(source.asFile, "chrome.exe").isFile })
+    outputs.dir(destination)
+    doLast {
+        val from = source.asFile
+        val to = destination.get().asFile
+        to.deleteRecursively()
+        if (!File(from, "chrome.exe").isFile) {
+            logger.lifecycle("stageWindowsBrowser: no bundle in .tools/chrome-win (scripts/windows-chrome.ps1 makes one); the package will use the machine's browser")
+            return@doLast
+        }
+        from.copyRecursively(to, overwrite = true)
+        logger.lifecycle("stageWindowsBrowser: bundled ${File(to, "chrome.exe").length() / (1024 * 1024)} MB of Chrome")
+    }
+}
+
 compose.desktop {
     application {
         mainClass = "app.valen.desktop.MainKt"
@@ -107,7 +186,9 @@ compose.desktop {
         // means opening the package that holds it; the two properties are the companion
         // workaround from the same upstream report (Gitnuro #333) and cost nothing elsewhere.
         jvmArgs += listOf(
-            "--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED",
+            // AWT's non-reparenting switch is X11's: the flag and the package it opens are only
+            // added on a Linux host.
+            *if (onLinuxHost) arrayOf("--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED") else emptyArray(),
             "-Dsun.awt.noerasebackground=true",
             "-Dsun.java2d.pmoffscreen=false",
             // Memory. The JVM's defaults are sized for a server: a heap allowed a quarter of the
@@ -126,7 +207,12 @@ compose.desktop {
             "-XX:+UseStringDeduplication",
         )
         nativeDistributions {
-            targetFormats(TargetFormat.Deb, TargetFormat.AppImage)
+            // A Windows host makes the installer `.exe`; a Linux host the .deb and the AppImage.
+            // Asking for a format this host cannot build fails the build, so neither list is
+            // offered the other's formats.
+            targetFormats(
+                *(if (onWindowsHost) arrayOf(TargetFormat.Exe) else arrayOf(TargetFormat.Deb, TargetFormat.AppImage)),
+            )
             packageName = "Valen"
             // jpackage takes numbers only; the full version (a pre-release's too) is ValenBuild's.
             packageVersion = valenVersion.substringBefore('-')
@@ -136,10 +222,13 @@ compose.desktop {
             // fails with "No session bus: com/sun/security/auth/module/UnixSystem".
             // The Chrome launcher probes the DevTools port with java.net.http, which the
             // trimmed runtime leaves out too (NoClassDefFoundError: java/net/http/HttpClient).
-            modules("jdk.security.auth", "java.net.http")
+            // java.sql is the JVM's own reader of a browser's cookie store.
+            modules("jdk.security.auth", "java.net.http", "java.sql")
             vendor = "Valen"
             copyright = "© 2026 Valen contributors. GPL-3.0-only."
             licenseFile.set(rootProject.file("LICENSE"))
+            // The bundled playback engine, picked up by `compose.application.resources.dir`.
+            appResourcesRootDir.set(layout.buildDirectory.dir("appResources"))
             linux {
                 iconFile.set(project.file("src/main/resources/valen.png"))
                 // Without these the entry says Categories=Unknown and no menu shows it.
@@ -153,6 +242,26 @@ compose.desktop {
                 debPackageVersion = valenVersion.replace('-', '~')
                 shortcut = true
             }
+            windows {
+                iconFile.set(layout.buildDirectory.file("icons/valen.ico"))
+                menu = true
+                menuGroup = "Valen"
+                shortcut = true
+                dirChooser = true
+                // One identity for the installer: an upgrade replaces the installed copy instead
+                // of standing beside it. Must never change.
+                upgradeUuid = "0a9a5b64-2c4e-4f2b-9d8a-6f0f4d1c7a51"
+            }
         }
     }
 }
+
+// The icon and the browser have to exist before jpackage reads the package's inputs. Compose
+// gathers the application resources in `prepareAppResources`, so that is where the browser's
+// folder has to be ready — as one of its inputs, which both orders the tasks and makes a freshly
+// staged browser rebuild the package (a plain `dependsOn` left the old image in place).
+tasks.matching { it.name == "prepareAppResources" }.configureEach {
+    inputs.files(stageWindowsBrowser).withPropertyName("bundledBrowser")
+}
+tasks.matching { it.name == "createDistributable" || it.name == "packageExe" || it.name == "packageMsi" }
+    .configureEach { dependsOn(windowsIcon, stageWindowsBrowser) }

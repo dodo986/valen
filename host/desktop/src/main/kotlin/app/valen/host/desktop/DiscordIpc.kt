@@ -20,14 +20,15 @@ import java.nio.channels.SocketChannel
 import java.util.UUID
 
 /**
- * Discord's local RPC, the way its desktop client offers it on Linux: a Unix socket
- * (`$XDG_RUNTIME_DIR/discord-ipc-N`, or inside a Flatpak's or snap's own folder) that takes framed
- * JSON — a little-endian op code and length, then the text. Op 0 is the handshake (the
- * application id), op 1 a command (`SET_ACTIVITY`), 2 a close, 3/4 ping and pong.
+ * Discord's local RPC, the way its desktop client offers it: a Unix socket
+ * (`$XDG_RUNTIME_DIR/discord-ipc-N`, or inside a Flatpak's or snap's own folder) on Linux and a
+ * named pipe (`\\.\pipe\discord-ipc-N`) on Windows, that takes framed JSON — a little-endian op
+ * code and length, then the text. Op 0 is the handshake (the application id), op 1 a command
+ * (`SET_ACTIVITY`), 2 a close, 3/4 ping and pong.
  *
  * Nothing leaves the machine from here: Discord's own client sends the activity on.
  */
-class DiscordIpc private constructor(private val channel: SocketChannel) : AutoCloseable {
+class DiscordIpc private constructor(private val link: Link) : AutoCloseable {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val writing = Any()
@@ -88,7 +89,7 @@ class DiscordIpc private constructor(private val channel: SocketChannel) : AutoC
         val bytes = body.toString().toByteArray(Charsets.UTF_8)
         val frame = ByteBuffer.allocate(8 + bytes.size).order(ByteOrder.LITTLE_ENDIAN)
         frame.putInt(op).putInt(bytes.size).put(bytes).flip()
-        synchronized(writing) { while (frame.hasRemaining()) channel.write(frame) }
+        synchronized(writing) { while (frame.hasRemaining()) link.write(frame) }
     }
 
     private fun read(): Pair<Int, JsonObject> {
@@ -107,13 +108,35 @@ class DiscordIpc private constructor(private val channel: SocketChannel) : AutoC
 
     private fun fill(buffer: ByteBuffer) {
         while (buffer.hasRemaining()) {
-            if (channel.read(buffer) < 0) throw IOException("Discord closed the link")
+            if (link.read(buffer) < 0) throw IOException("Discord closed the link")
         }
     }
 
     override fun close() {
         runCatching { send(OP_CLOSE, JsonObject(emptyMap())) }
-        runCatching { channel.close() }
+        runCatching { link.close() }
+    }
+
+    /** The transport Discord speaks its frames over: a Unix socket, or a Windows named pipe. */
+    internal interface Link : AutoCloseable {
+        fun read(buffer: ByteBuffer): Int
+        fun write(buffer: ByteBuffer): Int
+    }
+
+    private class ChannelLink(private val channel: SocketChannel) : Link {
+        override fun read(buffer: ByteBuffer): Int = channel.read(buffer)
+        override fun write(buffer: ByteBuffer): Int = channel.write(buffer)
+        override fun close() {
+            runCatching { channel.close() }
+        }
+    }
+
+    private class PipeLink(private val pipe: Windows.NamedPipe) : Link {
+        override fun read(buffer: ByteBuffer): Int = pipe.read(buffer)
+        override fun write(buffer: ByteBuffer): Int = pipe.write(buffer)
+        override fun close() {
+            runCatching { pipe.close() }
+        }
     }
 
     /** Discord said no (an unknown application id, most often). Not worth retrying at once. */
@@ -135,7 +158,7 @@ class DiscordIpc private constructor(private val channel: SocketChannel) : AutoC
                 val channel = runCatching {
                     SocketChannel.open(StandardProtocolFamily.UNIX).also { it.connect(UnixDomainSocketAddress.of(path.toPath())) }
                 }.getOrNull() ?: continue
-                val ipc = DiscordIpc(channel)
+                val ipc = DiscordIpc(ChannelLink(channel))
                 try {
                     ipc.handshake(clientId)
                     return ipc
@@ -146,7 +169,32 @@ class DiscordIpc private constructor(private val channel: SocketChannel) : AutoC
                     runCatching { channel.close() }
                 }
             }
+            // Windows has no Unix sockets to try; Discord there listens on a named pipe.
+            if (Windows.isWindows) return openPipes(clientId) { refused }
             refused?.let { throw it }
+            return null
+        }
+
+        /**
+         * Windows: Discord listens on `\\.\pipe\discord-ipc-N`, and the JVM has no named-pipe
+         * channel, so the pipe is opened through Kernel32 (see [Windows.NamedPipe]).
+         */
+        private inline fun openPipes(clientId: String, refusedSoFar: () -> Refused?): DiscordIpc? {
+            var last: Refused? = null
+            for (index in 0..9) {
+                val pipe = Windows.NamedPipe.open("discord-ipc-$index") ?: continue
+                val ipc = DiscordIpc(PipeLink(pipe))
+                try {
+                    ipc.handshake(clientId)
+                    return ipc
+                } catch (e: Refused) {
+                    last = e
+                    runCatching { pipe.close() }
+                } catch (_: IOException) {
+                    runCatching { pipe.close() }
+                }
+            }
+            (last ?: refusedSoFar())?.let { throw it }
             return null
         }
 

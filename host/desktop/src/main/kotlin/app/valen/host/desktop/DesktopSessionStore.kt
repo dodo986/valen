@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.desktop
 
+import app.valen.core.PlatformDirs
 import app.valen.core.ProviderId
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -109,10 +110,6 @@ class DesktopSessionStore(
     companion object {
         private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
 
-        fun defaultFile(): Path {
-            val data = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
-                ?: (System.getProperty("user.home") + "/.local/share")
-            return Paths.get(data, "valen", "sessions.json")
-        }
+        fun defaultFile(): Path = PlatformDirs.data.resolve("sessions.json")
     }
 }

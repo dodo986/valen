@@ -31,7 +31,68 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The Windows installer has to be made on Windows (jpackage's .exe is a WiX bootstrapper), so it
+  # is built first and handed to the release job as an artifact.
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Version from the tag
+        shell: bash
+        run: |
+          v="${TAG#v}"
+          if ! [[ "$v" =~ ^[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}(-(alpha|beta|rc)(\.[0-9]{1,2})?)?$ ]]; then
+            echo "::error::$TAG is not vMAJOR.MINOR.PATCH[-alpha|beta|rc[.N]]"
+            exit 1
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: WiX toolset
+        shell: pwsh
+        run: |
+          # jpackage's Windows installer is made with WiX 3. Its binaries need no install and no
+          # .NET 3.5 (3.14 is a .NET 4 application), so the zip is used rather than an MSI.
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" `
+            -OutFile "$env:RUNNER_TEMP\wix.zip"
+          Expand-Archive "$env:RUNNER_TEMP\wix.zip" -DestinationPath "$env:RUNNER_TEMP\wix" -Force
+          "$env:RUNNER_TEMP\wix" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "WIX=$env:RUNNER_TEMP\wix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Installer
+        shell: pwsh
+        env:
+          LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
+          LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+        run: |
+          # The Windows host's own tests first: this job is the only place they run on Windows.
+          .\gradlew.bat --no-daemon -Pvalen.version=$env:VERSION :core:jvmTest :host:desktop:test
+          # The runner has Chrome, so the package carries its own playback engine.
+          ./scripts/windows-chrome.ps1
+          .\gradlew.bat --no-daemon -Pvalen.version=$env:VERSION :app-desktop:packageExe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: valen-windows-installer
+          path: app-desktop/build/compose/binaries/main/exe/*.exe
+          retention-days: 2
+          if-no-files-found: error
+
   release:
+    needs: windows
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -42,6 +103,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
+
+      - name: Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: valen-windows-installer
+          path: ${{ runner.temp }}/windows
 
       - name: Version from the tag
         run: |
@@ -121,7 +188,11 @@ jobs:
             VALEN_CHROME_BUNDLE_DIR="$RUNNER_TEMP/chrome/opt/google/chrome" scripts/appimage.sh
 
       - name: Release files and manifest
-        run: scripts/release-files.sh "$VERSION" "$CODE" "$RUNNER_TEMP/release"
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          # The Windows job's installer, under the name the manifest gives it.
+          cp "$RUNNER_TEMP/windows/"*.exe "$RUNNER_TEMP/release/Valen-$VERSION-x64.exe"
+          scripts/release-files.sh "$VERSION" "$CODE" "$RUNNER_TEMP/release"
 
       - name: Publish
         run: |

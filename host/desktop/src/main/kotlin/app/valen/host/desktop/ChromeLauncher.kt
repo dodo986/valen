@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.desktop
 
+import app.valen.core.PlatformDirs
+import app.valen.core.Programs
 import app.valen.host.cdp.CdpBrowser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -24,8 +26,9 @@ import java.util.concurrent.TimeUnit
 /**
  * One Chrome, launched by Valen itself with a private profile, for the CDP hosts of this host.
  *
- * The profile lives in `$XDG_DATA_HOME/valen/chrome` (default `~/.local/share/valen/chrome`), so
- * the user's sign-ins survive restarts and never touch the browser they use for everything else.
+ * The profile lives in Valen's data folder (`$XDG_DATA_HOME/valen/chrome` on Linux, default
+ * `~/.local/share/valen/chrome`; `%APPDATA%\Valen\chrome` on Windows), so the user's sign-ins
+ * survive restarts and never touch the browser they use for everything else.
  * A Chrome already listening on [port] is reused as it is (the user may have started it, or a
  * previous run left it open); only a Chrome this class started is stopped by [close]. The
  * exceptions are switching to a visible sign-in, or returning to headless mode once every page
@@ -65,6 +68,9 @@ class ChromeLauncher(
     val cdpUrl: String get() = "http://127.0.0.1:$port"
 
     @Volatile private var process: Process? = null
+
+    /** Windows only: the job object that ends the browser when Valen does. */
+    @Volatile private var job: Windows.KillOnCloseJob? = null
 
     /**
      * True while [start] is bringing a browser up. A browser that is being started is not a dead
@@ -133,7 +139,7 @@ class ChromeLauncher(
             lastError = "Chrome not found: install Chrome or Chromium, or set VALEN_CHROME_BIN"
             return false
         }
-        if (!Files.isExecutable(exe)) { lastError = "Chrome is not executable: $exe"; return false }
+        if (!Programs.isExecutable(exe)) { lastError = "Chrome is not executable: $exe"; return false }
         runCatching { Files.createDirectories(profileDir) }
             .onFailure { lastError = "Could not create ${profileDir}: ${it.message}"; return false }
         val log = profileDir.resolve("chrome.log")
@@ -168,13 +174,7 @@ class ChromeLauncher(
         }
         headless = wantHeadless
         launchCount++
-        process = runCatching {
-            ProcessBuilder(guarded(command))
-                .also { it.environment().remove("LD_PRELOAD") }
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
-                .redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()))
-                .start()
-        }.onFailure { lastError = "Could not start Chrome: ${it.message}" }.getOrNull() ?: return false
+        process = launch(command, log) ?: return false
         val ok = awaitReady()
         if (!ok) {
             // A Chrome that refused to run its sandbox (AppImage FUSE mounts or distros that
@@ -188,13 +188,7 @@ class ChromeLauncher(
             if (saidSandbox) {
                 process?.destroy()
                 runCatching { process?.waitFor() }
-                process = runCatching {
-                    ProcessBuilder(guarded(command + "--no-sandbox"))
-                        .also { it.environment().remove("LD_PRELOAD") }
-                        .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
-                        .redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()))
-                        .start()
-                }.getOrNull()
+                process = launch(command + "--no-sandbox", log)
                 if (awaitReady()) {
                     lastError = null
                     return true
@@ -209,15 +203,40 @@ class ChromeLauncher(
     }
 
     /**
+     * Starts the browser. Linux runs it under [guarded], a shell that ends it when Valen ends.
+     * Windows has no such shell and needs none: the process joins a job object that the kernel
+     * empties when Valen's handle to it goes away, so a crash cannot leave a headless browser
+     * playing with nothing left to stop it.
+     */
+    private fun launch(command: List<String>, log: Path): Process? = runCatching {
+        ProcessBuilder(if (Windows.isWindows) command else guarded(command))
+            .also { it.environment().remove("LD_PRELOAD") }
+            .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
+            .redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()))
+            .start()
+    }.onFailure { lastError = "Could not start Chrome: ${it.message}" }.getOrNull()?.also { started ->
+        if (Windows.isWindows) {
+            job?.close()
+            job = Windows.KillOnCloseJob.attach(started.pid())
+        }
+    }
+
+    /**
      * Whether the browser on [port] has no window; null when no browser process can be identified.
      *
      * Read from the process itself, not from `/json/version`: a headless engine is launched with an
      * ordinary user agent on purpose (the Web Player refuses a headless one), so the endpoint's
      * user agent says "Chrome", never "HeadlessChrome", and the old check always answered "visible".
      */
-    suspend fun isHeadless(): Boolean? = withContext(Dispatchers.IO) {
-        val line = browserCommandLine() ?: return@withContext null
-        flags(line).any { it == "--headless" || it.startsWith("--headless=") }
+    suspend fun isHeadless(): Boolean? {
+        // Windows has no `/proc` to read a browser's flags from. Valen starts the engine itself
+        // with its own profile, and knows what it started; a browser it did not start on this port
+        // cannot be identified, which is the same answer the Linux path gives for one it cannot read.
+        if (Windows.isWindows) return if (startedHere) headless else null
+        return withContext(Dispatchers.IO) {
+            val line = browserCommandLine() ?: return@withContext null
+            flags(line).any { it == "--headless" || it.startsWith("--headless=") }
+        }
     }
 
     /**
@@ -238,16 +257,24 @@ class ChromeLauncher(
      * Every live process belonging to the browser on this launcher's DevTools port - the browser and
      * its helpers - whichever process started it.
      */
-    private fun browserProcesses(): List<ProcessHandle> = runCatching {
-        ProcessHandle.allProcesses()
-            .filter { isBrowserOnPort(it, "--remote-debugging-port=$port") }
-            .toList()
-    }.getOrDefault(emptyList())
+    private fun browserProcesses(): List<ProcessHandle> {
+        if (Windows.isWindows) {
+            // Windows' browsers are the one process Valen started; its renderers and GPU process
+            // are its descendants and are taken down with it.
+            val started = process ?: return emptyList()
+            return runCatching { started.descendants().toList() }.getOrDefault(emptyList())
+        }
+        return runCatching {
+            ProcessHandle.allProcesses()
+                .filter { isBrowserOnPort(it, "--remote-debugging-port=$port") }
+                .toList()
+        }.getOrDefault(emptyList())
+    }
 
     private fun isBrowserOnPort(handle: ProcessHandle, flag: String): Boolean {
         val line = commandLineOf(handle)
         if (!flags(line).contains(flag)) return false
-        val exe = line.substringBefore(' ').substringAfterLast('/')
+        val exe = line.substringBefore(' ').substringAfterLast('/').substringAfterLast('\\')
         return BROWSER_EXECUTABLE.containsMatchIn(exe)
     }
 
@@ -280,6 +307,8 @@ class ChromeLauncher(
             addAll(browserProcesses())
         }.distinct()
         process = null
+        job?.close()
+        job = null
         if (targets.isEmpty()) return true
         // A signal immediately after login can beat Chromium's asynchronous cookie write.
         // Browser.close flushes the profile; signals remain the fallback for an unresponsive CDP.
@@ -305,16 +334,21 @@ class ChromeLauncher(
     /** The engine's own major version, for a plausible user agent. */
     internal fun userAgent(exe: Path): String? {
         cachedUserAgent?.let { return it }
-        val major = runCatching {
-            val p = ProcessBuilder(exe.toString(), "--version").redirectErrorStream(true).start()
-            val said = p.inputStream.bufferedReader().use { it.readText() }
-            p.waitFor(5, TimeUnit.SECONDS)
-            engineMajor(said)
-        }.getOrNull() ?: return null
+        val major = if (Windows.isWindows) {
+            Windows.engineMajor(exe)
+        } else {
+            runCatching {
+                val p = ProcessBuilder(exe.toString(), "--version").redirectErrorStream(true).start()
+                val said = p.inputStream.bufferedReader().use { it.readText() }
+                p.waitFor(5, TimeUnit.SECONDS)
+                engineMajor(said)
+            }.getOrNull()
+        } ?: return null
         // The whole line is cached, not just its tail: an `also` on the second half of the
         // concatenation cached "Chrome/… Safari/537.36" alone, so every launch after the first
         // announced itself with no Mozilla prefix and the Web Player refused it.
-        val agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+        val platform = if (Windows.isWindows) "Windows NT 10.0; Win64; x64" else "X11; Linux x86_64"
+        val agent = "Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/$major.0.0.0 Safari/537.36"
         cachedUserAgent = agent
         return agent
@@ -387,6 +421,8 @@ class ChromeLauncher(
             p.destroy()
             if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly()
         }
+        job?.close()
+        job = null
     }
 
     companion object {
@@ -438,6 +474,8 @@ class ChromeLauncher(
          */
         fun profileFor(browser: Path?): Path {
             System.getenv("VALEN_CHROME_PROFILE")?.takeIf { it.isNotBlank() }?.let { return Paths.get(it) }
+            // Windows has no snap or Flatpak: a browser there can always write to Valen's folder.
+            if (Windows.isWindows) return defaultProfileDir()
             val home = System.getProperty("user.home")
             when (val box = browser?.let { sandboxOf(it) }) {
                 is Sandbox.Snap -> return Paths.get(home, "snap", box.name, "common", "valen-chrome")
@@ -481,27 +519,29 @@ class ChromeLauncher(
             return null
         }
 
-        /** `$XDG_DATA_HOME/valen/chrome`, default `~/.local/share/valen/chrome`. */
+        /** Valen's data folder plus `chrome`: `$XDG_DATA_HOME/valen/chrome`, `%APPDATA%\Valen\chrome`. */
         fun defaultProfileDir(): Path {
             System.getenv("VALEN_CHROME_PROFILE")?.takeIf { it.isNotBlank() }?.let { return Paths.get(it) }
-            val dataHome = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
-                ?: (System.getProperty("user.home") + "/.local/share")
-            return Paths.get(dataHome, "valen", "chrome")
+            return PlatformDirs.data.resolve("chrome")
         }
 
         /**
          * `$VALEN_CHROME_BIN`, then the Chrome runtime bundled inside the packaged app
          * (`$VALEN_BUNDLED_CHROME` or beside `java.home`), then the project's
          * `.tools/chrome/opt/google/chrome/chrome`, then any Chromium-family browser this machine has.
+         *
+         * Windows answers from [Windows.browserCandidates]: the bundled engine, then Chrome, then
+         * Edge (which every Windows 10 and 11 machine has).
          */
         fun findBinary(): Path? {
             System.getenv("VALEN_CHROME_BIN")?.takeIf { it.isNotBlank() }?.let {
                 val p = Paths.get(it)
-                if (Files.isExecutable(p)) return p
+                if (Programs.isExecutable(p)) return p
             }
+            if (Windows.isWindows) return Windows.browserCandidates().firstOrNull()
             bundledBinary()?.let { return it }
             val local = projectRoot()?.resolve(".tools/chrome/opt/google/chrome/chrome")
-            if (local != null && Files.isExecutable(local)) return local
+            if (local != null && Programs.isExecutable(local)) return local
             return systemBinary()
         }
 
@@ -555,6 +595,9 @@ class ChromeLauncher(
 
         /** Every Chromium-family browser found, in the order of [systemBinary]'s search. */
         private fun chromiumCandidates(): List<Path> {
+            // Windows is answered by Windows.browserCandidates: asking a Windows browser its
+            // version with `--version` would open a window instead of printing one.
+            if (Windows.isWindows) return emptyList()
             val out = ArrayList<Path>()
             val seen = LinkedHashSet<Path>()
             val names = listOf(
@@ -588,14 +631,8 @@ class ChromeLauncher(
         }
 
         /** The executable [name] resolves to on `PATH`, if any. */
-        private fun onPath(name: String): Path? {
-            val dirs = System.getenv("PATH").orEmpty().split(':').filter { it.isNotBlank() }
-            return dirs.asSequence()
-                .map { runCatching { Paths.get(it, name) }.getOrNull() }
-                .filterNotNull()
-                .firstOrNull { Files.isExecutable(it) }
-                ?.let { runCatching { it.toAbsolutePath().normalize() }.getOrNull() }
-        }
+        private fun onPath(name: String): Path? =
+            Programs.onPath(name)?.let { runCatching { it.toAbsolutePath().normalize() }.getOrNull() }
 
         /**
          * Executables named by this machine's application entries. A browser installed under a name
@@ -603,6 +640,7 @@ class ChromeLauncher(
          * `.desktop` file, so this is the fallback that keeps the list from being a guess.
          */
         private fun desktopExecutables(): List<Path> {
+            if (Windows.isWindows) return emptyList()
             val dirs = buildList {
                 System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }?.let { add(Paths.get(it, "applications")) }
                 add(Paths.get(System.getProperty("user.home"), ".local/share/applications"))

@@ -26,6 +26,7 @@ import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLibrary
 import app.valen.core.PlaylistManager
 import app.valen.core.PlaylistStore
+import app.valen.core.PlatformDirs
 import app.valen.core.ProviderId
 import app.valen.core.SessionState
 import app.valen.core.ListeningStats
@@ -120,8 +121,12 @@ private fun windowRun(cli: Cli) {
             updater.follow(coordinator)
             val playlists = buildPlaylists(built, coordinator)
             presence.start(coordinator)
+            // MPRIS is a Linux bus name: Windows has no session bus, and SMTC is not this pass's
+            // work, so the service is only started where it can exist.
             val mpris = MprisService(coordinator, scope)
-            if (!mpris.start()) System.err.println("valen: MPRIS unavailable: ${mpris.lastError}")
+            if (!mpris.start() && !app.valen.core.PlatformDirs.isWindows) {
+                System.err.println("valen: MPRIS unavailable: ${mpris.lastError}")
+            }
 
             // Spotify is warmed in the background (its browser is headless); its tile reports the
             // outcome, so a placeholder reason is not worth a line at every start.
@@ -316,10 +321,7 @@ private fun buildPlaylists(providers: ProviderSet, coordinator: PlaybackCoordina
 }
 
 private fun playlistStore(): PlaylistStore {
-    val home = System.getProperty("user.home")
-    val data = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }?.let { Paths.get(it) }
-        ?: Paths.get(home, ".local", "share")
-    val file: Path = data.resolve("valen").resolve("playlists.json")
+    val file: Path = PlatformDirs.data.resolve("playlists.json")
     return PlaylistStore(
         read = { if (Files.exists(file)) Files.readString(file) else null },
         write = { text ->
@@ -330,17 +332,15 @@ private fun playlistStore(): PlaylistStore {
 }
 
 /**
- * Settings live where a Linux app keeps them: `$XDG_CONFIG_HOME/valen/settings.json`, default
- * `~/.config/valen/settings.json`.
+ * Settings live where the desktop keeps them: `$XDG_CONFIG_HOME/valen/settings.json` on Linux,
+ * `%APPDATA%\Valen\settings.json` on Windows (see [PlatformDirs]).
  */
 /**
- * The listening counted for the profile's stats: `$XDG_DATA_HOME/valen/listening.json`, default
- * `~/.local/share/valen/listening.json`, beside the playlists.
+ * The listening counted for the profile's stats: `listening.json` in Valen's data folder, beside
+ * the playlists.
  */
 private fun listeningStore(): ListeningStore {
-    val data = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }?.let { Paths.get(it) }
-        ?: Paths.get(System.getProperty("user.home"), ".local", "share")
-    val file: Path = data.resolve("valen").resolve("listening.json")
+    val file: Path = PlatformDirs.data.resolve("listening.json")
     return ListeningStore(
         read = { if (Files.exists(file)) Files.readString(file) else null },
         write = { text ->
@@ -351,10 +351,7 @@ private fun listeningStore(): ListeningStore {
 }
 
 private fun settingsStore(): SettingsStore {
-    val home = System.getProperty("user.home")
-    val config = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }?.let { Paths.get(it) }
-        ?: Paths.get(home, ".config")
-    val file: Path = config.resolve("valen").resolve("settings.json")
+    val file: Path = PlatformDirs.config.resolve("settings.json")
     return SettingsStore(
         read = { if (Files.exists(file)) Files.readString(file) else null },
         write = { text ->

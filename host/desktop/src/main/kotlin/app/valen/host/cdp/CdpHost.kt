@@ -411,6 +411,54 @@ object CdpBrowser {
                 .execute().use { json.parseToJsonElement(it.body.string()).jsonObject["id"]?.jsonPrimitive?.content }
         }.getOrNull()
     }
+
+    /** One cookie of the browser's jar: which site it is for, its name and its value. */
+    data class Cookie(val domain: String, val name: String, val value: String)
+
+    /**
+     * Every cookie the browser holds, values included.
+     *
+     * This is how a Windows sign-in gets its session: Chromium there seals cookie values with
+     * App-Bound Encryption, which no other program can open, but a browser Valen started itself
+     * can simply be asked — the cookie is right there in its jar, already decrypted.
+     */
+    suspend fun cookies(cdpUrl: String): List<Cookie> {
+        val version = withContext(Dispatchers.IO) {
+            http.newCall(Request.Builder().url("$cdpUrl/json/version").build()).execute().use { it.body.string() }
+        }
+        val ws = json.parseToJsonElement(version).jsonObject["webSocketDebuggerUrl"]!!.jsonPrimitive.content
+        val answer = CompletableDeferred<String>()
+        val socket = http.newWebSocket(Request.Builder().url(ws).build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send("""{"id":1,"method":"Storage.getCookies"}""") }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (runCatching { json.parseToJsonElement(text).jsonObject["id"]?.jsonPrimitive?.int == 1 }.getOrDefault(false)) {
+                    answer.complete(text)
+                }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { answer.completeExceptionally(t) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                answer.completeExceptionally(IOException("The browser closed the cookie connection"))
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                answer.completeExceptionally(IOException("The browser closed the cookie connection"))
+            }
+        })
+        try {
+            val text = withTimeout(10_000) { answer.await() }
+            val reply = json.parseToJsonElement(text).jsonObject
+            check(reply["error"] == null) { "The browser could not read its cookies" }
+            val cookies = reply["result"]?.jsonObject?.get("cookies")?.jsonArray
+                ?: error("The browser did not return its cookies")
+            return cookies.mapNotNull { c ->
+                val o = c.jsonObject
+                Cookie(
+                    domain = o["domain"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                    name = o["name"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                    value = o["value"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                )
+            }
+        } finally { socket.close(1000, null) }
+    }
 }
 
 /** A cookie for .youtube.com applies to music.youtube.com; a host-only cookie does not. */

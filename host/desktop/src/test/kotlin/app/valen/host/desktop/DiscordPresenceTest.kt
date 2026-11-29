@@ -12,6 +12,7 @@ import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -26,6 +27,10 @@ import kotlin.concurrent.thread
 class DiscordPresenceTest {
     @Test
     fun `the socket speaks Discord's frames, handshake first`(@TempDir dir: File) {
+        assumeTrue(
+            !System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true),
+            "a stand-in Discord listens on a Unix socket; Windows applications use a named pipe",
+        )
         val socket = File(dir, "discord-ipc-0")
         val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX).also { it.bind(UnixDomainSocketAddress.of(socket.toPath())) }
         val got = mutableListOf<Pair<Int, JsonObject>>()
@@ -66,9 +71,10 @@ class DiscordPresenceTest {
     @Test
     fun `discord's sockets are looked for in the runtime folder and the sandboxed builds`() {
         val all = DiscordIpc.sockets(mapOf("XDG_RUNTIME_DIR" to "/run/user/1000")).map { it.path }
-        assertTrue("/run/user/1000/discord-ipc-0" in all)
-        assertTrue("/run/user/1000/app/com.discordapp.Discord/discord-ipc-0" in all)
-        assertTrue("/run/user/1000/snap.discord/discord-ipc-3" in all)
+        // The separator is the platform's, so the expectations are built the same way.
+        assertTrue(File("/run/user/1000", "discord-ipc-0").path in all)
+        assertTrue(File("/run/user/1000/app/com.discordapp.Discord", "discord-ipc-0").path in all)
+        assertTrue(File("/run/user/1000/snap.discord", "discord-ipc-3").path in all)
         assertFalse(all.any { "//" in it })
     }
 

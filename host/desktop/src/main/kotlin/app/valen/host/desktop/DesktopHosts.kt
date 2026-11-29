@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.desktop
 
+import app.valen.core.PlatformDirs
 import app.valen.core.SignInPrompt
 import app.valen.host.cdp.CdpBrowser
 import app.valen.host.cdp.CdpHost
@@ -33,7 +34,31 @@ class DesktopHosts(
      */
     val generation = kotlinx.coroutines.flow.MutableStateFlow(0)
 
-    private val externalSignIn = ExternalSignIn(sessions, cookieReader, scope)
+    /**
+     * Windows: sign-in happens in Valen's own browser, because Chromium's App-Bound Encryption
+     * makes every other browser's cookie store unreadable there. The window is the same engine
+     * Spotify plays through, so the session lands where playback needs it.
+     *
+     * Declared before [externalSignIn], which takes it: a property initialised later is still
+     * `null` at the moment the sign-in is built.
+     */
+    private val ownBrowser = object : OwnBrowser {
+        override suspend fun start(): String? =
+            if (browserSession.ensure(visible = true)) null else (chrome.lastError ?: "the browser did not start")
+
+        override suspend fun open(url: String) {
+            CdpBrowser.openTab(cdpUrl, url)
+        }
+
+        override suspend fun cookies(): List<CdpBrowser.Cookie> = CdpBrowser.cookies(cdpUrl)
+    }
+
+    private val externalSignIn = ExternalSignIn(
+        sessions,
+        cookieReader,
+        scope,
+        own = if (PlatformDirs.isWindows) ownBrowser else null,
+    )
 
     /** Active external-browser sign-in prompt, observed by the UI shell. */
     val signInPrompt: StateFlow<SignInPrompt?> get() = externalSignIn.prompt

@@ -1,0 +1,11 @@
+# The repository is POSIX-first: a shell script with CRLF endings does not run, so text is stored
+# and checked out with LF. A Windows batch file is the exception ? cmd.exe wants its CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary

@@ -29,9 +29,12 @@ import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
 import app.valen.audio.YoutubeAudio
 import app.valen.core.Track
+import app.valen.core.PlatformDirs
 import app.valen.core.PlaylistLibrary
+import app.valen.core.Programs
 import app.valen.audio.DiskShelf
 import app.valen.host.desktop.DesktopHosts
+import app.valen.host.desktop.DesktopPauser
 import app.valen.providers.native.FfprobeTags
 import app.valen.providers.native.LocalProvider
 import java.util.concurrent.atomic.AtomicReference
@@ -97,10 +100,7 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
     })
     // Songs kept on disk for both native services: a song heard before, or the one up next,
     // plays from the file with no lookup and no network.
-    val cacheDir = java.io.File(
-        System.getenv("XDG_CACHE_HOME")?.takeIf { it.isNotBlank() } ?: (System.getProperty("user.home") + "/.cache"),
-        "valen/audio",
-    )
+    val cacheDir = PlatformDirs.cache.resolve("audio").toFile()
     val songs = DiskAudioCache(cacheDir, DiskAudioCache.budget(cacheDir, SONG_CACHE_BYTES))
     val builders = listOf(
         Builder(
@@ -120,7 +120,7 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
             ensureHost = { null },
             unavailable = "YouTube Music did not start",
             build = {
-                val playback = NativePlayback(FfplayPlayer(scope), scope, cache = songs) { id, quality -> youtube.resolve(id, quality) }
+                val playback = NativePlayback(sink(scope), scope, cache = songs) { id, quality -> youtube.resolve(id, quality) }
                 YtmusicNativeProvider(
                     hosts.ytMusicSignIn,
                     playback,
@@ -135,7 +135,7 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
             ensureHost = { null },
             unavailable = "SoundCloud did not start",
             build = {
-                val playback = NativePlayback(FfplayPlayer(scope), scope, cache = songs) { id, quality -> soundcloud.resolve(id, quality) }
+                val playback = NativePlayback(sink(scope), scope, cache = songs) { id, quality -> soundcloud.resolve(id, quality) }
                 SoundcloudNativeProvider(
                     hosts.soundCloudSignIn,
                     playback,
@@ -206,13 +206,10 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
 
     // The files on this device, and the songs the shelf keeps there for any service: both play
     // through one more native player, so a downloaded Spotify song plays offline and signed out.
-    val dataDir = java.io.File(
-        System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() } ?: (System.getProperty("user.home") + "/.local/share"),
-        "valen",
-    )
+    val dataDir = PlatformDirs.data.toFile()
     val shelf = runCatching {
         DiskShelf(
-            root = DiskShelf.defaultRoot(),
+            root = PlatformDirs.downloads.toFile(),
             indexFile = java.io.File(dataDir, "downloads.json"),
             scope = scope,
             sourceFor = { track ->
@@ -230,10 +227,10 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
     }.onFailure { System.err.println("valen: downloads unavailable: ${it.message}") }.getOrNull()
     val localSongs = AtomicReference<() -> List<Track>> { emptyList() }
     providers += LocalProvider(
-        playback = LocalProvider.playback(FfplayPlayer(scope), scope) { shelf?.fileFor(it) },
-        tags = FfprobeTags(java.io.File(cacheDir.parentFile, "covers")),
+        playback = LocalProvider.playback(sink(scope), scope) { shelf?.fileFor(it) },
+        tags = FfprobeTags(cacheDir.parentFile.resolve("covers")),
         known = { localSongs.get()() },
-        musicFolder = DiskShelf.defaultRoot().parentFile,
+        musicFolder = PlatformDirs.music.toFile(),
     )
 
     // Spotify's engine is headless, so warming it costs nothing on screen: the service is ready
@@ -243,6 +240,20 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
 
     return ProviderSet(providers, failures, shelf, localSongs)
 }
+
+/**
+ * The desktop's audio sink: one `ffplay` per stream, paused where it is. Windows has no
+ * `SIGSTOP`, so it is given a pauser that asks ntdll (see [DesktopPauser]); its effect rooms live
+ * in Valen's cache folder rather than the audio library's own default.
+ */
+private fun sink(scope: CoroutineScope): FfplayPlayer = FfplayPlayer(
+    scope,
+    // `Programs` knows the folders Windows puts ffplay in that a process's PATH may not name yet;
+    // the library's own lookup is the fallback.
+    binary = Programs.findString("ffplay", "VALEN_FFPLAY_BIN") ?: FfplayPlayer.findBinary(),
+    roomDir = PlatformDirs.cache.resolve("rooms"),
+    pauser = DesktopPauser.create(),
+)
 
 /** One adapter to build, and how to get its host back if the first attempt failed. */
 private class Builder(

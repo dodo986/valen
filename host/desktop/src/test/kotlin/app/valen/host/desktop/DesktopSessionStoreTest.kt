@@ -31,8 +31,12 @@ class DesktopSessionStoreTest {
             assertEquals("SAPISID=abc; SID=def", reloaded.youtubeCookies())
             assertEquals("sc-access-jwt" to "sc-refresh-token", reloaded.soundCloudTokens())
 
-            val perms = PosixFilePermissions.toString(Files.getPosixFilePermissions(file))
-            assertEquals("rw-------", perms, "session file must be readable/writable by owner only")
+            // The mode bits are POSIX's: Windows has no such attributes (its own answer is the
+            // ACL, which this store leaves to the platform).
+            if (!System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) {
+                val perms = PosixFilePermissions.toString(Files.getPosixFilePermissions(file))
+                assertEquals("rw-------", perms, "session file must be readable/writable by owner only")
+            }
 
             reloaded.clear(ProviderId.SOUNDCLOUD)
             assertNull(reloaded.soundCloudTokens())

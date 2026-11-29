@@ -4,6 +4,8 @@ package app.valen.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import app.valen.core.DesktopShell
+import app.valen.core.Programs
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,20 +27,14 @@ actual fun KeepScreenOn(on: Boolean) = Unit
 actual fun SystemBack(enabled: Boolean, onBack: () -> Unit) = Unit
 
 /**
- * `xdg-open`, as its own process. Never AWT's `Desktop`: on Linux it loads GTK into Valen, and
- * GTK's accessibility bridge aborts the JVM on this kind of machine (see the picture chooser).
+ * The desktop's own handler (`xdg-open` on Linux, the shell's protocol handler on Windows), as
+ * its own process. Never AWT's `Desktop`: on Linux it loads GTK into Valen, and GTK's
+ * accessibility bridge aborts the JVM on this kind of machine (see the picture chooser).
  */
 @Composable
 actual fun rememberFolderOpener(path: String): (() -> Unit)? = remember(path) { { openFolder(path) } }
 
-private fun openFolder(path: String): Boolean = runCatching {
-    ProcessBuilder("xdg-open", path)
-        .redirectErrorStream(true)
-        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-        .also { it.environment().remove("LD_LIBRARY_PATH"); it.environment().remove("LD_PRELOAD") }
-        .start()
-    true
-}.getOrDefault(false)
+private fun openFolder(path: String): Boolean = DesktopShell.open(path)
 
 /**
  * `zenity` or `kdialog` in its own process, off the UI thread, Swing's chooser without either; the
@@ -79,11 +75,10 @@ private fun chooseLocal(folder: Boolean): String? {
         listOf("kdialog", "--title", title) +
             (if (folder) listOf("--getexistingdirectory", start) else listOf("--getopenfilename", start, "Playlists ($patterns)")),
     )
-    val path = System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
     for (command in commands) {
-        val program = path.map { File(it, command.first()) }.firstOrNull { it.canExecute() } ?: continue
+        val program = Programs.find(command.first()) ?: continue
         val process = runCatching {
-            ProcessBuilder(listOf(program.path) + command.drop(1))
+            ProcessBuilder(listOf(program.toString()) + command.drop(1))
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .also { it.environment().remove("LD_LIBRARY_PATH"); it.environment().remove("LD_PRELOAD") }
                 .start()

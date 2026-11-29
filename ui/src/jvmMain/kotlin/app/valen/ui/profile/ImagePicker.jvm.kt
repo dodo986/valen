@@ -4,6 +4,7 @@ package app.valen.ui.profile
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import app.valen.core.PlatformDirs
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -118,8 +119,4 @@ private fun chooseWithSwing(title: String): File? {
     return picked
 }
 
-private fun profileFolder(): File {
-    val data = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
-        ?: (System.getProperty("user.home") + "/.local/share")
-    return File(data, "valen/profile")
-}
+private fun profileFolder(): File = PlatformDirs.data.resolve("profile").toFile()

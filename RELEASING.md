@@ -27,6 +27,14 @@ tag's version, writes `valen-release.json`, and publishes them together. The rel
 until every file is on it. A tag with `-alpha`/`-beta`/`-rc` becomes a pre-release, and only copies
 that take test builds are offered it.
 
+The Windows installer is built first, in its own job on a Windows runner (jpackage's `.exe` is made
+with the WiX toolset, so only Windows can make it), and handed to the release job as an artifact;
+the runner's own Chrome is copied into the package as Valen's playback engine. The release job
+waits for it, so a Windows build that breaks stops the release rather than shipping Windows users a
+release they cannot install. `scripts/release-files.sh` itself tolerates a missing installer, for a
+release made by hand: such a release simply has no `windows-exe` asset, and Windows copies then only
+say a release is out.
+
 The release body is what the apps show under **What changed**. Write it for a tag in
 `.github/release-notes/<version>.md` (for example `.github/release-notes/1.0.0-alpha.9.md`): the
 workflow uses that file when it exists, and GitHub's generated notes otherwise. It reads like the
@@ -62,8 +70,9 @@ it stopped.
 | --- | --- | --- |
 | AppImage | Itself | Downloaded, written beside the AppImage, then moved over it in one rename. The next start is the new version, or press **Restart** in Settings → About. |
 | `.deb` (`/opt/valen`) | System | Downloaded, then **Install** runs `pkexec apt-get install`, or the desktop's installer opens it. |
+| Windows installer (`%ProgramFiles%\Valen`) | System | Downloaded, then **Install** waits for Valen to exit (Windows holds the running `.exe` open) and runs the release's own `windows-exe` installer, which raises its UAC prompt. |
 | Android release app | System | Downloaded off metered networks. **Install** checks that the APK is Valen, newer, and signed by the same key, then hands it to `PackageInstaller`. On Android 12+ this asks nothing once Valen itself installed the app. |
-| Nix, source build, Android debug app | Tell | Only says a release is out, with a link to its page. |
+| Nix, source build, an unzipped Windows folder, Android debug app | Tell | Only says a release is out, with a link to its page. |
 
 ## The signing key (required)
 

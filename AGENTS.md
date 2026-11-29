@@ -53,6 +53,7 @@ Gradle call in a fresh shell.
 | Android emulator (see §5) | `source scripts/env.sh; ANDROID_AVD_HOME=$PWD/.tools/avd $ANDROID_HOME/emulator/emulator -avd valen-test -no-window -no-boot-anim -gpu host -no-snapshot` |
 | APK for development | `./gradlew :app-android:assembleDebug` (`app.valen.debug`; debuggable, slow — never judge lag on it) |
 | APK for a phone | `./gradlew :app-android:assembleRelease` → `app-android/build/outputs/apk/release/app-android-release.apk` (`app.valen`, R8, debug-signed) |
+| Windows installer | `powershell -File scripts/windows-chrome.ps1` then `./gradlew :app-desktop:packageExe` → `app-desktop/build/compose/binaries/main/exe/Valen-<version>.exe` (needs the WiX toolset) |
 | Deb | `./gradlew :app-desktop:packageDeb` (needs `dpkg-deb`, `fakeroot`) |
 | AppImage | `./gradlew :app-desktop:packageAppImage && ./scripts/appimage.sh` (needs `appimagetool`) |
 
@@ -602,6 +603,63 @@ Key invariants:
   A native provider whose next song cannot be resolved stops the previous stream before it publishes
   the failure: the old sink keeps ticking otherwise, and those ticks moved the failed song and could
   clear its reason.
+- **Windows is the same desktop host, not a new target.** `:ui`/`:core` already build for every JVM,
+  so nothing is forked: the platform differences live behind `PlatformDirs`, `Programs`,
+  `DesktopShell` (core) and `Windows`/`DesktopPauser` (host/desktop). What must stay true:
+  - **Folders.** `PlatformDirs` is the only place that knows them: `%APPDATA%\Valen` for settings,
+    sessions, playlists and the listening log, `%LOCALAPPDATA%\Valen` for the song cache, lyrics,
+    rooms, updates and the Chrome profile, and the shell's own `Music` folder (read from the
+    registry, because Windows lets it be moved) for downloads. The `XDG_*` variables still win on
+    Linux, and `%VALEN_*_HOME%`-style overrides are not invented: `VALEN_DOWNLOADS_DIR` and
+    `VALEN_CHROME_PROFILE` are the ones that exist.
+  - **Programs.** `Programs.find` is the only place that knows `PATH` is `;`-separated and that
+    Windows needs `PATHEXT`: `find("ffplay")` answers `ffplay.exe`. `Files.isExecutable` is not the
+    test — Windows decides by extension. It also looks where an installer puts things without
+    touching this process's `PATH` (winget's `Links` and `Packages\*\*\bin`, scoop's shims,
+    chocolatey's bin, `ffmpeg\bin` under Program Files): a program installed while Valen runs only
+    reaches a shell started afterwards, and a Valen started by an installer keeps the environment
+    it inherited. That is the difference between "songs just skip" and music.
+  - **The browser's lifetime.** Linux ends Chrome with a shell waiting on a pipe (`guarded`).
+    Windows cannot, so the browser joins a **job object** with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`:
+    Valen dying in any way closes the handle and the kernel takes the browser with it. Without it a
+    crash leaves a headless Chrome playing with nothing left to stop it — the bug the guardian was
+    written for.
+  - **Headless is known, never guessed.** Windows has no `/proc` to read a browser's flags from, so
+    `isHeadless()` answers from what Valen itself launched, and says "cannot be read" (null) for a
+    browser it did not start. It says nothing rather than guessing: a sign-in then reports that the
+    window state could not be read, which is the truth.
+  - **The engine's version comes from its install folder**, because Windows Chrome opens a window
+    instead of printing `--version` (`Application\157.0.8103.78\chrome.exe`, or the newest numbered
+    folder beside `Application\chrome.exe`). `Chrome/0.0.0.0` is what a wrong guess costs: the Web
+    Player answers "Unsupported browser" and no player ever loads. The user agent says
+    `Windows NT 10.0; Win64; x64` there.
+  - **Pause is not a signal.** There is no `SIGSTOP`, so `DesktopPauser` hands the sink a pauser
+    that calls ntdll's `NtSuspendProcess`/`NtResumeProcess`. Where that is unavailable the sink
+    closes the stream and reopens it at the same place — slower, never a lie.
+  - **A browser's cookies are DPAPI-sealed, so the sign-in happens in Valen's own browser.** Chrome's
+    key lives in the profile's `Local State` (`os_crypt.encrypted_key`), sealed for the signed-in
+    Windows user; values are AES-256-GCM under it. Chrome 127's App-Bound Encryption (`v20`) binds
+    the key to the browser's own process, so *no* other program can read a Chromium cookie store
+    there — whatever browser the person uses. Sign-in therefore moves into a browser Valen owns and
+    can simply ask (`CdpBrowser.cookies`): the login page opens in a window Valen opened, the
+    session is read from its jar, and it is saved to `DesktopSessionStore` so the probes stay
+    browser-free afterwards. `ExternalSignIn.own` is that path (`DesktopHosts.ownBrowser`), set on
+    Windows only; Linux keeps the external-browser flow. The DPAPI + `sqlite-jdbc` reader
+    (`WindowsCookies`, `BrowserCookieReader`) still serves Firefox on Windows, whose store is
+    plaintext, and every browser on Linux; the JVM's own SQLite reader is there because a Windows
+    machine has neither `sqlite3` nor `python3`.
+  - **Discord's RPC is a named pipe** (`\\.\pipe\discord-ipc-N`), opened through Kernel32: the JVM
+    has no named-pipe channel. The framing is byte for byte the same as the Unix socket's.
+  - **Packaging is one installer `.exe`** (`TargetFormat.Exe`, jpackage's WiX bootstrapper; a
+    Windows host builds it, a Linux host builds the `.deb`/AppImage, and neither is offered the
+    other's formats). The browser rides in as an application resource
+    (`compose.application.resources.dir`), staged by `scripts/windows-chrome.ps1` from an installed
+    Google Chrome — the build that carries Widevine, without which Spotify's DRM streams will not
+    play. Without it the package falls back to the machine's Chrome or Edge.
+  - **The MSI the updater installs is not Valen's own package format.** `UpdateRoute.System` on an
+    installed Windows copy runs the release's `windows-exe` installer after Valen has exited
+    (Windows holds the running `.exe` open): a PowerShell helper waits for the process, then starts
+    the installer, which raises its own UAC prompt.
 
 ---
 

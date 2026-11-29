@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
 import java.nio.file.Files
@@ -24,6 +25,18 @@ import java.util.concurrent.TimeUnit
  */
 class ChromeLauncherTest {
 
+    /**
+     * The stand-in browser is a `/bin/sh` script whose argv is read from `/proc`, and Windows has
+     * neither. There the launcher knows the browser it started (it starts the only one that can
+     * exist: a job object takes a leftover one down with Valen), so a foreign browser on the port
+     * is answered "its window state could not be read" rather than guessed at; that is the
+     * platform's behaviour, not a gap in these tests.
+     */
+    private fun assumePosix() = assumeTrue(
+        !System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true),
+        "a stand-in browser is started with /bin/sh and identified through /proc",
+    )
+
     @Test
     fun `only a valid target list without pages permits returning to headless mode`() {
         assertEquals(false, hasPageTargets("[]"))
@@ -36,6 +49,7 @@ class ChromeLauncherTest {
 
     @Test
     fun `a headless browser on the port is read as headless`() {
+        assumePosix()
         FakeBrowser(port = 39331, headless = true).use { fake ->
             assertEquals(true, awaitMode(ChromeLauncher(port = fake.port)), "headless")
         }
@@ -43,6 +57,7 @@ class ChromeLauncherTest {
 
     @Test
     fun `a browser with a window on the port is read as visible`() {
+        assumePosix()
         FakeBrowser(port = 39332, headless = false).use { fake ->
             assertEquals(false, awaitMode(ChromeLauncher(port = fake.port)), "visible")
         }
@@ -55,6 +70,7 @@ class ChromeLauncherTest {
 
     @Test
     fun `a sign-in can stop a headless browser it did not start`() {
+        assumePosix()
         FakeBrowser(port = 39334, headless = true).use { fake ->
             // Never start()ed: this is the browser an earlier Valen run left behind.
             val launcher = ChromeLauncher(port = fake.port)
@@ -73,6 +89,7 @@ class ChromeLauncherTest {
      */
     @Test
     fun `the full command line is read from proc, not just argv zero`() {
+        assumePosix()
         val exe = listOf("/bin/bash", "/usr/bin/bash", "/bin/sh").map { Paths.get(it) }
             .first { Files.isExecutable(it) }
         val process = ProcessBuilder(
@@ -111,6 +128,37 @@ class ChromeLauncherTest {
     }
 
     /**
+     * Windows Chrome ignores `--version`, so the engine's number is read from the versioned folder
+     * its installer uses (`Application\157.0.8103.78\chrome.exe`), or from the numbered folders
+     * beside a launcher at `Application\chrome.exe`. A wrong number here is what the Web Player
+     * answers "Unsupported browser" to.
+     */
+    @Test
+    fun `a Windows install's version folder is the engine's major version`() {
+        val root = Files.createTempDirectory("chrome-version")
+        try {
+            val versioned = root.resolve("157.0.8103.78/chrome.exe")
+            Files.createDirectories(versioned.parent)
+            Files.writeString(versioned, "")
+            assertEquals("157", Windows.versionInFolder(versioned), "the versioned folder")
+
+            val application = root.resolve("Application")
+            Files.createDirectories(application.resolve("156.0.7000.1"))
+            Files.createDirectories(application.resolve("158.0.9000.2"))
+            val launcher = application.resolve("chrome.exe")
+            Files.writeString(launcher, "")
+            assertEquals("158", Windows.versionInFolder(launcher), "the newest folder beside the launcher")
+
+            val plain = root.resolve("chrome-win64/chrome.exe")
+            Files.createDirectories(plain.parent)
+            Files.writeString(plain, "")
+            assertNull(Windows.versionInFolder(plain), "nothing in the path says a version")
+        } finally {
+            runCatching { root.toFile().deleteRecursively() }
+        }
+    }
+
+    /**
      * The cache holds the *whole* user agent. It used to hold only the half the concatenation
      * ended with, so the first launch announced a normal Chrome and every launch after it
      * announced `Chrome/157.0.0.0 Safari/537.36` with no Mozilla prefix, which the Web Player
@@ -118,26 +166,33 @@ class ChromeLauncherTest {
      */
     @Test
     fun `the cached user agent is the complete line on every call`() {
+        val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
         val dir = Files.createTempDirectory("chrome-ua")
-        val exe = dir.resolve("chrome")
+        // Windows Chrome ignores --version; the number comes from the versioned install folder.
+        val exe = if (windows) dir.resolve("157.0.8103.78/chrome.exe") else dir.resolve("chrome")
         try {
-            Files.writeString(exe, "#!/bin/sh\necho 'Chromium 157.0.8103.78'\n")
-            assertTrue(exe.toFile().setExecutable(true), "the stand-in browser is executable")
+            Files.createDirectories(exe.parent)
+            if (windows) {
+                Files.writeString(exe, "")
+            } else {
+                Files.writeString(exe, "#!/bin/sh\necho 'Chromium 157.0.8103.78'\n")
+                assertTrue(exe.toFile().setExecutable(true), "the stand-in browser is executable")
+            }
 
             val launcher = ChromeLauncher(port = 39336)
             val first = launcher.userAgent(exe)
             val second = launcher.userAgent(exe)
 
+            val platform = if (windows) "Windows NT 10.0; Win64; x64" else "X11; Linux x86_64"
             assertEquals(
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Mozilla/5.0 ($platform) AppleWebKit/537.36 (KHTML, like Gecko) " +
                     "Chrome/157.0.0.0 Safari/537.36",
                 first,
                 "the agent is complete",
             )
             assertEquals(first, second, "the cached agent is the same complete line, not its tail")
         } finally {
-            runCatching { Files.deleteIfExists(exe) }
-            runCatching { Files.deleteIfExists(dir) }
+            runCatching { dir.toFile().deleteRecursively() }
         }
     }
 
@@ -193,6 +248,7 @@ class ChromeLauncherTest {
 
     @Test
     fun `a browser under its guardian ends when Valen's end of the pipe closes`() {
+        assumePosix()
         // Valen dying (a crash, a kill) closes the guardian's stdin; the browser must go with it.
         val guardian = ProcessBuilder(guarded(listOf("sleep", "300"))).start()
         var child: ProcessHandle? = null
@@ -223,12 +279,14 @@ class ChromeLauncherTest {
 
     @Test
     fun `a guardian ends by itself when its browser exits`() {
+        assumePosix()
         val guardian = ProcessBuilder(guarded(listOf("sleep", "1"))).start()
         org.junit.jupiter.api.Assertions.assertTrue(guardian.waitFor(8, java.util.concurrent.TimeUnit.SECONDS))
     }
 
     @Test
     fun `a snap or Flatpak browser is told apart, and its profile goes where its sandbox can write`() {
+        assumePosix()
         val dir = Files.createTempDirectory("valen-sandbox")
         try {
             val ubuntuWrapper = dir.resolve("chromium-browser").also {

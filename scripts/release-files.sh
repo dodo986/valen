@@ -8,7 +8,9 @@
 #   scripts/release-files.sh VERSION CODE OUT_DIR
 #
 # Run after `:app-android:assembleRelease`, `:app-desktop:packageDeb` and scripts/appimage.sh, all
-# built with -Pvalen.version=VERSION. A file that is missing fails the script: a release that would
+# built with -Pvalen.version=VERSION, and after the Windows installer has been copied into OUT_DIR
+# (the release workflow's windows job makes it; a release without one simply has no windows-exe
+# asset). A file that is missing fails the script: a release that would
 # lack a platform's file is not made. With $VALEN_REPO set (owner/name) and `gh` signed in, the APK's
 # signer is also compared with the newest published release's: an APK signed with another key would
 # not install over the Valen people have, so it is never published.
@@ -61,11 +63,23 @@ entry() { # platform file [signer]
     '{platform: $p, name: $n, size: $s, sha256: $h} + (if $g == "" then {} else {signer: $g} end)'
 }
 
+# The Windows installer is built on a Windows host and handed over as an artifact: a release
+# built without one simply has no windows-exe asset (its updater then only says a release is out).
+windows_exe="Valen-$version-x64.exe"
+if [ ! -f "$out/$windows_exe" ] && [ -f "$out/Valen-$version.exe" ]; then
+  windows_exe="Valen-$version.exe"
+fi
+assets='[]'
+if [ -f "$out/$windows_exe" ]; then
+  assets=$(jq -n --argjson a "$assets" --argjson w "$(entry windows-exe "$windows_exe")" '$a + [$w]')
+fi
+
 jq -n --arg v "$version" --argjson c "$code" \
   --argjson a "$(entry linux-appimage "Valen-$version-x86_64.AppImage")" \
   --argjson b "$(entry linux-deb "Valen-$version-amd64.deb")" \
   --argjson d "$(entry android "Valen-$version.apk" "$signer")" \
-  '{version: $v, code: $c, assets: [$a, $b, $d]}' > "$out/valen-release.json"
+  --argjson w "$assets" \
+  '{version: $v, code: $c, assets: ([$a, $b, $d] + $w)}' > "$out/valen-release.json"
 
 echo "release files for $version ($code) in $out:"
 ls -l "$out"

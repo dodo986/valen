@@ -483,7 +483,10 @@ class DiskShelf(
             val lines = list.tracks.mapNotNull { t ->
                 val path = if (t.provider == ProviderId.LOCAL) t.id else songs[t.key]?.path ?: return@mapNotNull null
                 val f = File(path)
+                // Forward slashes: M3U8 is read by VLC, mpv and Windows' own players alike, and a
+                // path written on one system stays readable on another.
                 val rel = runCatching { f.relativeTo(dir).path }.getOrDefault(f.absolutePath)
+                    .replace(File.separatorChar, '/')
                 "#EXTINF:${t.durationMs / 1000},${t.artist} - ${t.title}\n$rel"
             }
             if (lines.isEmpty()) continue
@@ -608,23 +611,23 @@ class DiskShelf(
             return Base64.getEncoder().encodeToString(out.toByteArray())
         }
 
+        /**
+         * `$env`, else the first [name] on `PATH`. Windows is asked for the extension too: this
+         * library is also the phone's, so it cannot borrow the desktop's `Programs`, which lives in
+         * `core`'s JVM half and is not compiled into an APK.
+         */
         fun tool(name: String, env: String): String? {
             System.getenv(env)?.takeIf { it.isNotBlank() && File(it).canExecute() }?.let { return it }
-            return System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
-                .map { File(it, name) }.firstOrNull { it.canExecute() }?.absolutePath
-        }
-
-        /** `$XDG_MUSIC_DIR/Valen` (from `user-dirs.dirs`), else `~/Music/Valen`. */
-        fun defaultRoot(home: String = System.getProperty("user.home")): File {
-            System.getenv("VALEN_DOWNLOADS_DIR")?.takeIf { it.isNotBlank() }?.let { return File(it) }
-            val config = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() } ?: "$home/.config"
-            val music = runCatching {
-                File(config, "user-dirs.dirs").readLines()
-                    .firstOrNull { it.startsWith("XDG_MUSIC_DIR=") }
-                    ?.substringAfter('=')?.trim('"')
-                    ?.replace("\$HOME", home)
-            }.getOrNull()?.takeIf { it.isNotBlank() && it != home }
-            return File(music ?: "$home/Music", "Valen")
+            val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+            val names = if (windows && !name.endsWith(".exe")) listOf(name, "$name.exe") else listOf(name)
+            val dirs = System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
+            for (dir in dirs) {
+                for (candidate in names) {
+                    val file = File(dir, candidate)
+                    if (file.isFile && (windows || file.canExecute())) return file.absolutePath
+                }
+            }
+            return null
         }
     }
 }

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.desktop
 
+import app.valen.core.PlatformDirs
+import app.valen.core.Programs
 import app.valen.core.ProviderId
 import app.valen.host.cdp.cookieDomainMatches
 import kotlinx.coroutines.Dispatchers
@@ -33,10 +35,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 class BrowserCookieReader(
     private val home: Path = Paths.get(System.getProperty("user.home")),
-    private val configHome: Path = Paths.get(
-        System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
-            ?: (System.getProperty("user.home") + "/.config"),
-    ),
+    private val configHome: Path = PlatformDirs.config.parent,
     private val pathEnv: String = System.getenv("PATH").orEmpty(),
     private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
     private val secretLookup: (String) -> String? = ::lookupLinuxSecret,
@@ -65,6 +64,8 @@ class BrowserCookieReader(
         val kind: Kind,
         val cookieDb: Path,
         val appNames: List<String> = emptyList(),
+        /** Windows Chromium only: the profile's `Local State`, which holds the DPAPI-sealed key. */
+        val localState: Path? = null,
     ) {
         enum class Kind { GECKO, CHROMIUM }
     }
@@ -218,6 +219,7 @@ class BrowserCookieReader(
     }
 
     internal fun discoverProfiles(): List<BrowserProfile> {
+        if (PlatformDirs.isWindows) return discoverWindowsProfiles()
         val found = ArrayList<BrowserProfile>()
         val geckoRoots = listOf(
             "Firefox" to home.resolve(".mozilla/firefox"),
@@ -269,6 +271,65 @@ class BrowserCookieReader(
                     val db = dir.resolve(rel)
                     if (Files.isRegularFile(db)) {
                         found += BrowserProfile(label, BrowserProfile.Kind.CHROMIUM, db, apps)
+                    }
+                }
+            }
+        }
+        return found.distinctBy { it.cookieDb.toAbsolutePath().normalize() }
+            .sortedByDescending { latestMtime(it.cookieDb) }
+    }
+
+    /**
+     * Where Windows keeps a browser's cookies: Gecko under `%APPDATA%`, Chromium under
+     * `%LOCALAPPDATA%\<vendor>\User Data` (Opera under `%APPDATA%`), each profile's store in
+     * `Network\Cookies`, with the DPAPI-sealed key in the `Local State` beside it.
+     */
+    private fun discoverWindowsProfiles(): List<BrowserProfile> {
+        val found = ArrayList<BrowserProfile>()
+        val roaming = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }?.let { Paths.get(it) }
+        val local = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let { Paths.get(it) }
+        val geckoRoots = listOfNotNull(
+            roaming?.resolve("Mozilla/Firefox")?.let { "Firefox" to it },
+            roaming?.resolve("zen")?.let { "Zen" to it },
+            roaming?.resolve("librewolf")?.let { "LibreWolf" to it },
+            roaming?.resolve("Waterfox")?.let { "Waterfox" to it },
+            roaming?.resolve("Floorp")?.let { "Floorp" to it },
+            roaming?.resolve("Mullvad/MullvadBrowser")?.let { "Mullvad Browser" to it },
+        )
+        for ((label, root) in geckoRoots) {
+            if (!Files.isDirectory(root)) continue
+            for (dir in geckoProfileDirs(root)) {
+                val db = dir.resolve("cookies.sqlite")
+                if (Files.isRegularFile(db)) found += BrowserProfile(label, BrowserProfile.Kind.GECKO, db)
+            }
+        }
+        val chromiumRoots = listOfNotNull(
+            local?.resolve("Google/Chrome/User Data")?.let { Triple("Chrome", it, listOf("chrome")) },
+            local?.resolve("Google/Chrome Beta/User Data")?.let { Triple("Chrome Beta", it, listOf("chrome")) },
+            local?.resolve("Google/Chrome Dev/User Data")?.let { Triple("Chrome Dev", it, listOf("chrome")) },
+            local?.resolve("Chromium/User Data")?.let { Triple("Chromium", it, listOf("chromium", "chrome")) },
+            local?.resolve("Microsoft/Edge/User Data")?.let { Triple("Edge", it, listOf("microsoft-edge", "chrome")) },
+            local?.resolve("BraveSoftware/Brave-Browser/User Data")?.let { Triple("Brave", it, listOf("brave", "chrome")) },
+            local?.resolve("Vivaldi/User Data")?.let { Triple("Vivaldi", it, listOf("vivaldi", "chrome")) },
+            local?.resolve("Thorium/User Data")?.let { Triple("Thorium", it, listOf("thorium", "chrome")) },
+            roaming?.resolve("Opera Software/Opera Stable")?.let { Triple("Opera", it, listOf("opera", "chrome")) },
+            roaming?.resolve("Opera Software/Opera GX Stable")?.let { Triple("Opera GX", it, listOf("opera", "chrome")) },
+        )
+        for ((label, root, apps) in chromiumRoots) {
+            if (!Files.isDirectory(root)) continue
+            val localState = root.resolve("Local State").takeIf { Files.isRegularFile(it) }
+            // Opera keeps one profile in the root itself; the rest keep `Default` and `Profile N`.
+            val dirs = buildList {
+                add(root)
+                runCatching { Files.list(root).use { s -> s.toList() } }.getOrDefault(emptyList())
+                    .filter { Files.isDirectory(it) }
+                    .forEach { add(it) }
+            }
+            for (dir in dirs) {
+                for (rel in listOf("Network/Cookies", "Cookies")) {
+                    val db = dir.resolve(rel)
+                    if (Files.isRegularFile(db)) {
+                        found += BrowserProfile(label, BrowserProfile.Kind.CHROMIUM, db, apps, localState)
                     }
                 }
             }
@@ -354,7 +415,7 @@ class BrowserCookieReader(
             }
             when (profile.kind) {
                 BrowserProfile.Kind.GECKO -> ProfileReadOutcome(readGeckoDb(copied))
-                BrowserProfile.Kind.CHROMIUM -> readChromiumDb(copied, profile.appNames)
+                BrowserProfile.Kind.CHROMIUM -> readChromiumDb(copied, profile)
             }
         } catch (_: Exception) {
             ProfileReadOutcome(emptyList())
@@ -381,7 +442,8 @@ class BrowserCookieReader(
         }
     }
 
-    private fun readChromiumDb(db: Path, preferredApps: List<String>): ProfileReadOutcome {
+    private fun readChromiumDb(db: Path, profile: BrowserProfile): ProfileReadOutcome {
+        val preferredApps = profile.appNames
         val versionRow = queryHexRows(db, "SELECT hex(value) FROM meta WHERE key='version';").firstOrNull()?.firstOrNull()
         val dbVersion = versionRow?.let { hexToUtf8(it).toIntOrNull() } ?: 0
         val nowChromeUs = (nowSeconds() + 11644473600L) * 1_000_000L
@@ -394,6 +456,8 @@ class BrowserCookieReader(
         var loadedSecrets: List<String>? = null
         var winningSecret: String? = null
         var anyDecryptFailed = false
+        // Windows seals the profile's own key with DPAPI, once for every value in this store.
+        val windowsKey: ByteArray? by lazy { profile.localState?.let { WindowsCookies.key(it) } }
         val out = ArrayList<CookieEntry>(rows.size)
         for (cols in rows) {
             if (cols.size < 4) continue
@@ -404,8 +468,20 @@ class BrowserCookieReader(
                 plain
             } else {
                 val enc = hexToBytes(cols[3])
-                if (enc.isEmpty()) ""
-                else {
+                if (enc.isEmpty()) {
+                    ""
+                } else if (profile.localState != null) {
+                    val key = windowsKey
+                    if (key == null) {
+                        anyDecryptFailed = true
+                        ""
+                    } else {
+                        WindowsCookies.decrypt(enc, key, host) ?: run {
+                            anyDecryptFailed = true
+                            ""
+                        }
+                    }
+                } else {
                     val prefix = if (enc.size > 3) String(enc, 0, 3, StandardCharsets.US_ASCII) else ""
                     if (prefix == "v10") {
                         decryptChromiumValue(enc, host, dbVersion) { null }.orEmpty()
@@ -474,6 +550,22 @@ class BrowserCookieReader(
             """.trimIndent()
             val out = runExternal(listOf(python.toString(), "-c", script, db.toString(), sql))
             if (out != null) return parseTsv(out)
+        }
+        // This JVM's own reader. A Windows machine has neither `sqlite3` nor `python3`, and on a
+        // Linux one the two above are only a shortcut.
+        runCatching {
+            java.sql.DriverManager.getConnection("jdbc:sqlite:${db.toAbsolutePath()}")?.use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery(sql).use { result ->
+                        val columns = result.metaData.columnCount
+                        val rows = ArrayList<List<String>>()
+                        while (result.next()) {
+                            rows += (1..columns).map { result.getString(it) ?: "" }
+                        }
+                        return rows
+                    }
+                }
+            }
         }
         return emptyList()
     }
@@ -598,11 +690,7 @@ class BrowserCookieReader(
             return found.toList()
         }
 
-        internal fun findOnPath(name: String, pathEnv: String): Path? =
-            pathEnv.split(':').asSequence()
-                .filter { it.isNotBlank() }
-                .mapNotNull { runCatching { Paths.get(it, name) }.getOrNull() }
-                .firstOrNull { Files.isExecutable(it) }
+        internal fun findOnPath(name: String, pathEnv: String): Path? = Programs.onPath(name)
 
         /** Remove AppImage loader overrides so system tools load system shared libraries. */
         internal fun cleanAppImageEnv(env: MutableMap<String, String>) {

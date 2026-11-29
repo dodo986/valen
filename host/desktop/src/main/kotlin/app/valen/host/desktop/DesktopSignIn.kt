@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.desktop
 
+import app.valen.core.DesktopShell
 import app.valen.core.ProviderId
 import app.valen.core.ProviderSignIn
 import app.valen.core.SessionState
 import app.valen.core.SignInPrompt
+import app.valen.host.cdp.CdpBrowser
 import app.valen.host.cdp.CdpHost
 import app.valen.host.cdp.CdpPageHost
 import kotlinx.coroutines.CancellationException
@@ -60,11 +62,32 @@ interface SignInTabs {
 }
 
 /**
- * Coordinates external-browser sign-in (`xdg-open`) and cookie import (`BrowserCookieReader`,
- * `cookies.txt`, or pasted cookie string) into [DesktopSessionStore].
+ * Where a sign-in happens when the person's own browser cannot be read.
  *
- * Sign-in never opens an embedded or remote-debugged window; cookies are stored securely in
- * [sessions] and never logged.
+ * Chromium on Windows seals cookie values with App-Bound Encryption — a key only the browser
+ * process can unseal — so nothing outside it can read those cookies, whatever browser the person
+ * normally uses. The sign-in therefore moves into a browser Valen owns and can simply ask
+ * ([CdpBrowser.cookies]): the login page opens in a window Valen opened, and the session is read
+ * from its jar. Linux keeps the external-browser flow, where the stores are readable.
+ */
+interface OwnBrowser {
+    /** Brings a browser with a window up; null when it is there, otherwise why not. */
+    suspend fun start(): String?
+
+    /** Opens [url] in one of its tabs. */
+    suspend fun open(url: String)
+
+    /** Every cookie it holds. */
+    suspend fun cookies(): List<CdpBrowser.Cookie>
+}
+
+/**
+ * Coordinates sign-in and cookie import ([BrowserCookieReader], `cookies.txt`, or a pasted cookie
+ * string) into [DesktopSessionStore].
+ *
+ * On Linux the login page opens in the person's own browser and its cookie store is read. Where
+ * that is impossible ([own] is set, i.e. Windows), [own]'s browser is the one that opens it.
+ * Cookies are stored securely in [sessions] and never logged.
  */
 class ExternalSignIn(
     val sessions: DesktopSessionStore,
@@ -72,6 +95,7 @@ class ExternalSignIn(
     private val scope: CoroutineScope,
     private val openBrowser: suspend (String) -> Boolean = ::openExternalBrowser,
     private val pollMs: Long = 1_500L,
+    private val own: OwnBrowser? = null,
 ) {
     private val _prompt = MutableStateFlow<SignInPrompt?>(null)
     val prompt: StateFlow<SignInPrompt?> = _prompt.asStateFlow()
@@ -94,6 +118,11 @@ class ExternalSignIn(
     ) {
         cancel(activeProvider)
         activeProvider = provider
+
+        if (own != null) {
+            beginInOwnBrowser(provider, loginUrl, cookieHint, onImported, onCancelled)
+            return
+        }
 
         val existing = cookies.readFromBrowsers(provider)
         if (existing != null) {
@@ -200,6 +229,94 @@ class ExternalSignIn(
         onImported(imported)
     }
 
+    /**
+     * The sign-in Chromium on Windows makes impossible to read from outside: the login page opens
+     * in Valen's own browser, with a window, and the session is read from that browser's jar once
+     * it is there. Which browser the person uses for everything else does not matter — the
+     * password never touches Valen and nothing is decrypted.
+     */
+    private suspend fun beginInOwnBrowser(
+        provider: ProviderId,
+        loginUrl: String,
+        cookieHint: String,
+        onImported: suspend (BrowserCookieReader.ImportedSession) -> Unit,
+        onCancelled: () -> Unit,
+    ) {
+        val browser = own ?: return
+        val failure = browser.start()
+        val opened = failure == null && runCatching { browser.open(loginUrl) }.isSuccess
+        val watching = "Finish signing in in the window Valen opened. This closes by itself when you are done."
+        val down = "The sign-in window did not open."
+
+        fun updatePrompt(status: String = if (opened) watching else down, error: String? = null) {
+            if (activeProvider != provider) return
+            _prompt.value = SignInPrompt(
+                provider = provider,
+                loginUrl = loginUrl,
+                status = status,
+                // The window is Valen's own, so "a browser is there" is never in doubt.
+                hasBrowserProfile = opened,
+                cookieHint = cookieHint,
+                error = error ?: failure?.let { "Valen could not open its browser: $it" },
+                onOpenBrowser = { scope.launch { browser.open(loginUrl) } },
+                onCheckNow = {
+                    scope.launch {
+                        val found = readOwnCookies(provider)
+                        if (found != null) {
+                            finish(provider, found, onImported)
+                        } else {
+                            updatePrompt(
+                                error = "No ${provider.label} session in that window yet. Finish signing in there, " +
+                                    "or paste $cookieHint below.",
+                            )
+                        }
+                    }
+                },
+                onImportFile = { filePath ->
+                    scope.launch {
+                        val found = cookies.readFromFile(provider, java.nio.file.Paths.get(filePath))
+                        if (found != null) finish(provider, found, onImported)
+                        else updatePrompt(error = "That file does not contain a valid ${provider.label} session ($cookieHint).")
+                    }
+                },
+                onPasteCookie = { pasted ->
+                    scope.launch {
+                        val found = cookies.parseInput(provider, pasted)
+                        if (found != null) finish(provider, found, onImported)
+                        else updatePrompt(error = "Could not find $cookieHint in the pasted text.")
+                    }
+                },
+                onCancel = {
+                    cancel(provider)
+                    onCancelled()
+                },
+            )
+        }
+
+        updatePrompt()
+        if (!opened) return
+        pollJob = scope.launch {
+            while (isActive && activeProvider == provider) {
+                delay(pollMs)
+                val found = readOwnCookies(provider)
+                if (found != null) {
+                    finish(provider, found, onImported)
+                    break
+                }
+            }
+        }
+    }
+
+    /** The service's cookies as Valen's own browser holds them, as the importer's own shape. */
+    private suspend fun readOwnCookies(provider: ProviderId): BrowserCookieReader.ImportedSession? {
+        val browser = own ?: return null
+        val all = runCatching { browser.cookies() }.getOrNull() ?: return null
+        return cookies.extractSession(
+            provider,
+            all.map { BrowserCookieReader.CookieEntry(it.domain, it.name, it.value) },
+        )
+    }
+
     fun cancel(provider: ProviderId?) {
         if (provider != null && activeProvider != provider) return
         pollJob?.cancel()
@@ -213,27 +330,9 @@ class ExternalSignIn(
     }
 }
 
-/** Opens [url] in the user's default Linux desktop browser (`xdg-open` / `gio open`). */
+/** Opens [url] in the user's own browser (the desktop's handler: `xdg-open` / Windows' shell). */
 internal suspend fun openExternalBrowser(url: String): Boolean = withContext(Dispatchers.IO) {
-    val pathEnv = System.getenv("PATH").orEmpty()
-    val candidates = listOf(
-        listOf("xdg-open", url),
-        listOf("gio", "open", url),
-        listOf("sensible-browser", url),
-    )
-    for (cmd in candidates) {
-        val exe = BrowserCookieReader.findOnPath(cmd[0], pathEnv) ?: continue
-        val started = runCatching {
-            ProcessBuilder(listOf(exe.toString()) + cmd.drop(1))
-                .also { BrowserCookieReader.cleanAppImageEnv(it.environment()) }
-                .redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null")))
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
-        }.isSuccess
-        if (started) return@withContext true
-    }
-    false
+    DesktopShell.open(url)
 }
 
 /**

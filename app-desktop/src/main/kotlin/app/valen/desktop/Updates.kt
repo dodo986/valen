@@ -2,7 +2,10 @@
 package app.valen.desktop
 
 import app.valen.core.AppRelease
+import app.valen.core.PlatformDirs
+import app.valen.core.Programs
 import app.valen.core.UpdateRoute
+import app.valen.core.DesktopShell
 import app.valen.update.UpdateInstaller
 import java.io.File
 import java.nio.file.Files
@@ -14,28 +17,42 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.map
 
 /**
- * How this copy of Valen on Linux is updated, decided once from where it runs:
+ * How this copy of Valen is updated, decided once from where it runs:
  *
  * - **An AppImage** (`$APPIMAGE`): Valen replaces its own file. The new one is written beside it and
  *   moved over it in one step, so the file is always a whole AppImage; the running one keeps its
  *   mounted copy until it closes. Restart starts the new file once this process is gone.
  * - **The .deb** (`/opt/valen`): the package tool installs it (`pkexec apt-get`, which asks for the
  *   password in the desktop's own window), or the desktop's installer opens it.
+ * - **The Windows installer** (`%ProgramFiles%\Valen` or `%LOCALAPPDATA%\Programs\Valen`): Windows
+ *   holds a running program's own file open, so the installer cannot replace it while Valen runs.
+ *   A small helper waits for this process to end and then runs the installer, which raises its own
+ *   UAC prompt and starts the new Valen when it is done.
  * - **Nix** (anything under `/nix/store`) and **a build from source**: Valen only says a release is
  *   out. Nix copies are the flake's to update; replacing a store path is not Valen's to do.
  */
 internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller {
 
-    private val exe: Path? = runCatching { Files.readSymbolicLink(Paths.get("/proc/self/exe")) }.getOrNull()
+    private val exe: Path? = if (PlatformDirs.isWindows) windowsExe() else
+        runCatching { Files.readSymbolicLink(Paths.get("/proc/self/exe")) }.getOrNull()
+
     private val appImage: Path? = System.getenv("APPIMAGE")?.takeIf { it.isNotBlank() }
         ?.let { runCatching { Paths.get(it).toRealPath() }.getOrNull() }
         ?.takeIf { Files.isRegularFile(it) }
-    private val fromNix = listOfNotNull(exe, appImage).any { it.startsWith("/nix/store") } ||
-        System.getenv("APPDIR")?.startsWith("/nix/store") == true
-    private val fromDeb = exe?.startsWith("/opt/valen") == true
+
+    private val fromNix = !PlatformDirs.isWindows && (
+        listOfNotNull(exe, appImage).any { it.startsWith("/nix/store") } ||
+            System.getenv("APPDIR")?.startsWith("/nix/store") == true
+        )
+
+    private val fromDeb = !PlatformDirs.isWindows && exe?.startsWith("/opt/valen") == true
+
+    /** A copy the Windows installer put here, rather than a folder someone unzipped. */
+    private val fromInstaller = PlatformDirs.isWindows && exe != null && isInstalledWindowsPath(exe)
 
     override val route: UpdateRoute = when {
         fromNix -> UpdateRoute.Tell
+        fromInstaller -> UpdateRoute.System
         appImage != null -> UpdateRoute.Itself
         fromDeb -> UpdateRoute.System
         else -> UpdateRoute.Tell
@@ -43,7 +60,7 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
 
     override val platform: String? = when (route) {
         UpdateRoute.Itself -> "linux-appimage"
-        UpdateRoute.System -> "linux-deb"
+        UpdateRoute.System -> if (fromInstaller) "windows-exe" else "linux-deb"
         UpdateRoute.Tell -> null
     }
 
@@ -55,7 +72,7 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
 
     override suspend fun install(file: File, release: AppRelease): UpdateInstaller.Outcome = when (route) {
         UpdateRoute.Itself -> replaceAppImage(file)
-        UpdateRoute.System -> installDeb(file)
+        UpdateRoute.System -> if (fromInstaller) installWindows(file) else installDeb(file)
         UpdateRoute.Tell -> UpdateInstaller.Outcome.Failed("This copy is not updated by Valen")
     }
 
@@ -100,13 +117,42 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
             }
         }
         // No apt here: the desktop's own software installer opens the package.
-        return if (xdgOpen(file.absolutePath)) UpdateInstaller.Outcome.HandedOver
+        return if (openTarget(file.absolutePath)) UpdateInstaller.Outcome.HandedOver
         else UpdateInstaller.Outcome.Failed("Nothing here installs a .deb; it is in ${file.parent}")
     }
 
     /**
+     * The installer cannot run against a program that is still running: Windows keeps Valen's own
+     * .exe open, so the setup would sit on a "close the app" prompt behind a window that is going
+     * away. So a PowerShell helper waits for this process to end, then runs the installer. The
+     * installer raises its own UAC prompt and offers to start the new Valen, which is why nothing
+     * here tries to start it as well.
+     */
+    private fun installWindows(file: File): UpdateInstaller.Outcome {
+        val pid = ProcessHandle.current().pid()
+        val script = "Wait-Process -Id $pid -ErrorAction SilentlyContinue; " +
+            "Start-Process -FilePath '${psEscape(file.absolutePath)}' -Wait"
+        val started = runPowerShell(script)
+        return if (started) UpdateInstaller.Outcome.InPlace
+        else UpdateInstaller.Outcome.Failed("Windows could not start the installer; it is in ${file.parent}")
+    }
+
+    /** A hidden, non-interactive PowerShell that outlives this process. */
+    private fun runPowerShell(script: String): Boolean {
+        val powershell = Programs.onPath("powershell.exe")?.toString()
+            ?: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        return runCatching {
+            ProcessBuilder(powershell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
      * Starts the new version once this process has gone (one Valen at a time: the profile, the
-     * DevTools port and the MPRIS name are shared), then closes this one the usual way.
+     * DevTools port and the media session are shared), then closes this one the usual way.
      */
     override fun restart() {
         val start = when (route) {
@@ -114,6 +160,10 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
             UpdateRoute.System -> exe?.toString()
             UpdateRoute.Tell -> null
         } ?: return
+        if (PlatformDirs.isWindows) {
+            restartOnWindows(start)
+            return
+        }
         val pid = ProcessHandle.current().pid().toString()
         val wait = "while kill -0 \"$1\" 2>/dev/null; do sleep 0.3; done; exec \"$2\""
         val command = buildList {
@@ -137,29 +187,65 @@ internal class DesktopInstaller(private val quit: () -> Unit) : UpdateInstaller 
         quit()
     }
 
-    override fun open(url: String) {
-        if (url.startsWith("https://")) xdgOpen(url)
+    /** `Wait-Process`, then `Start-Process`: there is no `kill -0` and no shell to wait in. */
+    private fun restartOnWindows(start: String) {
+        val pid = ProcessHandle.current().pid()
+        val script = "Wait-Process -Id $pid -ErrorAction SilentlyContinue; " +
+            "Start-Process -FilePath '${psEscape(start)}'"
+        if (!runPowerShell(script)) {
+            System.err.println("valen: could not start the new version")
+            return
+        }
+        quit()
     }
 
-    private fun xdgOpen(target: String): Boolean = runCatching {
-        ProcessBuilder(onPath("xdg-open") ?: return false, target)
-            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-            .redirectError(ProcessBuilder.Redirect.DISCARD)
-            .start()
-        true
-    }.getOrDefault(false)
+    override fun open(url: String) {
+        if (url.startsWith("https://")) openTarget(url)
+    }
 
-    private fun onPath(name: String): String? =
-        System.getenv("PATH").orEmpty().split(':').filter { it.isNotBlank() }
-            .map { File(it, name) }.firstOrNull { it.canExecute() }?.absolutePath
+    /** The desktop's own "open this": `xdg-open` on Linux, the shell's handler on Windows. */
+    private fun openTarget(target: String): Boolean {
+        if (PlatformDirs.isWindows) return DesktopShell.open(target)
+        return runCatching {
+            ProcessBuilder(onPath("xdg-open") ?: return false, target)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun onPath(name: String): String? = Programs.findString(name)
+
+    private companion object {
+        /** The launcher `Valen.exe` this process runs, as Windows names it. */
+        fun windowsExe(): Path? {
+            val command = runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull()
+            if (!command.isNullOrBlank()) return runCatching { Paths.get(command).toAbsolutePath() }.getOrNull()
+            // `java.home` is `<app>\runtime`: the launcher is one level up.
+            return runCatching {
+                Paths.get(System.getProperty("java.home")).parent?.resolve("Valen.exe")
+            }.getOrNull()
+        }
+
+        /** Whether [exe] sits where the MSI puts it, rather than in a folder someone unzipped. */
+        fun isInstalledWindowsPath(exe: Path): Boolean {
+            val roots = listOfNotNull(
+                System.getenv("ProgramFiles"),
+                System.getenv("ProgramFiles(x86)"),
+                System.getenv("LOCALAPPDATA")?.let { "$it\\Programs" },
+            )
+            val path = exe.toString().lowercase()
+            return roots.any { path.startsWith(it.lowercase()) }
+        }
+
+        /** A single-quoted PowerShell literal. */
+        fun psEscape(text: String): String = text.replace("'", "''")
+    }
 }
 
-/** Where the desktop's updater keeps its state and downloads: `$XDG_CACHE_HOME/valen/updates`. */
-internal fun updatesFolder(): File {
-    val cache = System.getenv("XDG_CACHE_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
-        ?: File(System.getProperty("user.home"), ".cache")
-    return File(File(cache, "valen"), "updates")
-}
+/** Where the desktop's updater keeps its state and downloads: Valen's cache folder plus `updates`. */
+internal fun updatesFolder(): File = PlatformDirs.cache.resolve("updates").toFile()
 
 /** The desktop's updater and how it is joined to the app once the coordinator exists. */
 internal class DesktopUpdater(val updates: app.valen.update.GithubUpdater) {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.desktop
 
+import app.valen.core.ProviderId
 import app.valen.core.SessionState
 import app.valen.host.cdp.CdpHost
 import app.valen.host.cdp.CdpPageHost
@@ -8,12 +9,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
@@ -141,6 +145,61 @@ class DesktopSignInTest {
         var reloaded = false
         assertTrue(reloadDone(PageKind.PLAYER) { reloaded = true; true })
         assertFalse(reloaded, "the player page was reloaded for nothing")
+    }
+
+    /**
+     * Windows has no readable cookie store (Chromium's App-Bound Encryption), so the sign-in opens
+     * in Valen's own browser and the session is read from that browser's jar — whatever browser the
+     * person uses otherwise. The password never touches Valen, and nothing is decrypted.
+     */
+    @Test
+    fun `a sign-in in Valen's own browser reads the session from its jar`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dir = kotlin.io.path.createTempDirectory("valen-own-signin")
+        val store = DesktopSessionStore(dir.resolve("sessions.json"))
+        var opened: String? = null
+        var polls = 0
+        val own = object : OwnBrowser {
+            override suspend fun start(): String? = null
+            override suspend fun open(url: String) { opened = url }
+            override suspend fun cookies(): List<app.valen.host.cdp.CdpBrowser.Cookie> {
+                polls += 1
+                // The first look happens before the person has finished signing in.
+                return if (polls < 2) emptyList() else listOf(
+                    app.valen.host.cdp.CdpBrowser.Cookie(".spotify.com", "sp_dc", "the-session"),
+                )
+            }
+        }
+        val signIn = ExternalSignIn(
+            store,
+            BrowserCookieReader(),
+            scope,
+            openBrowser = { false },
+            pollMs = 40,
+            own = own,
+        )
+        var imported: BrowserCookieReader.ImportedSession? = null
+        try {
+            signIn.begin(
+                provider = ProviderId.SPOTIFY,
+                loginUrl = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
+                cookieHint = "sp_dc",
+                onImported = { imported = it },
+                onCancelled = {},
+            )
+            withTimeout(5_000) { while (imported == null) delay(20) }
+            assertEquals(
+                "the-session",
+                (imported as BrowserCookieReader.ImportedSession.Spotify).spDc,
+                "the session came out of the browser Valen opened",
+            )
+            assertTrue(opened?.startsWith("https://accounts.spotify.com/login") == true, "opened $opened")
+            assertNull(signIn.prompt.value, "the sheet closes itself once the session is there")
+        } finally {
+            signIn.close()
+            scope.cancel()
+            runCatching { dir.toFile().deleteRecursively() }
+        }
     }
 
     private fun withSignIn(browserStarting: Boolean, body: (TestSignIn) -> Unit) {
