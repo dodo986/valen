@@ -79,10 +79,12 @@ jobs:
           LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
         run: |
           # The Windows host's own tests first: this job is the only place they run on Windows.
-          .\gradlew.bat --no-daemon -Pvalen.version=$env:VERSION :core:jvmTest :host:desktop:test
+          # `-Pvalen.version=…` must be quoted: PowerShell splits it at the dot otherwise, and Gradle
+          # then looks for a task called `.version=…`.
+          .\gradlew.bat --no-daemon "-Pvalen.version=$env:VERSION" :core:jvmTest :host:desktop:test
           # The runner has Chrome, so the package carries its own playback engine.
           ./scripts/windows-chrome.ps1
-          .\gradlew.bat --no-daemon -Pvalen.version=$env:VERSION :app-desktop:packageExe
+          .\gradlew.bat --no-daemon "-Pvalen.version=$env:VERSION" :app-desktop:packageExe
 
       - uses: actions/upload-artifact@v4
         with:
