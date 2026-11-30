@@ -73,6 +73,28 @@ class LocalFilesTest {
     }
 
     @Test
+    fun `a windows path from the picker is a playlist on this device`() {
+        // The folder picker on Windows hands back a drive path, back-slash or forward-slash.
+        val folder = parsePlaylistLink("""C:\Users\me\Music\Songs""")
+        assertEquals(ProviderId.LOCAL, folder?.provider)
+        assertEquals("""C:\Users\me\Music\Songs""", folder?.playlistId)
+
+        val slashed = parsePlaylistLink("C:/Users/me/Music/list.m3u")
+        assertEquals(ProviderId.LOCAL, slashed?.provider)
+        assertEquals("C:/Users/me/Music/list.m3u", slashed?.playlistId)
+
+        // Explorer's "Copy as path" quotes the path.
+        assertEquals("C:/Users/me/Music", parsePlaylistLink("\"C:/Users/me/Music\"")?.playlistId)
+
+        // A share on another machine.
+        assertEquals(ProviderId.LOCAL, parsePlaylistLink("""\\nas\music\list.m3u""")?.provider)
+
+        // A Windows file address, as an exported playlist or a pasted link carries it.
+        assertEquals("C:/Users/me/list.m3u", parsePlaylistLink("file:///C:/Users/me/list.m3u")?.playlistId)
+        assertEquals("C:/Music/x y.mp3", entryPath("file:///C:/Music/x%20y.mp3", "C:/Music"))
+    }
+
+    @Test
     fun `local songs come first in the order and never take a place among the services`() {
         assertEquals(ProviderId.services, AppSettings().priority)
         assertTrue(ProviderId.LOCAL !in ProviderId.services)

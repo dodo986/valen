@@ -148,7 +148,14 @@ fun entryPath(entry: String, folder: String): String? {
         val rest = text.substring(7)
         // file:///home/… and file://localhost/home/…
         val path = if (rest.startsWith("/")) rest else "/" + rest.substringAfter('/')
-        return normalisePath(percentDecode(path))
+        val decoded = percentDecode(path)
+        // file:///C:/Music/x.mp3 is a Windows path wearing a URL's leading slash.
+        val windows = if (decoded.length > 2 && decoded[0] == '/' && decoded[1].isLetter() && decoded[2] == ':') {
+            decoded.substring(1)
+        } else {
+            decoded
+        }
+        return normalisePath(windows)
     }
     val slashes = text.replace('\\', '/')
     if (slashes.startsWith("/") || slashes.startsWith("~/")) return normalisePath(slashes)
@@ -199,12 +206,17 @@ fun isAudioPath(path: String): Boolean = path.substringAfterLast('.', "").lowerc
 
 /** Whether [text] looks like a place on this device rather than a web address. */
 fun looksLikeLocalPath(text: String): Boolean {
-    val t = text.trim()
-    return t.startsWith("/") || t.startsWith("~/") || t.startsWith("file://", ignoreCase = true)
+    val t = text.trim().removeSurrounding("\"")
+    return t.startsWith("/") || t.startsWith("~/") || t.startsWith("file://", ignoreCase = true) ||
+        WINDOWS_PATH.matches(t) || t.startsWith("\\\\")
 }
+
+/** `C:\…`, `C:/…` or bare `C:` — a folder picker on Windows hands back the first. */
+private val WINDOWS_PATH = Regex("^[A-Za-z]:([\\\\/].*)?$")
 
 /** A playlist (`m3u`, `pls`, …) or folder on this device, as an import link. */
 fun localPlaylistLink(path: String): PlaylistLink {
-    val clean = if (path.startsWith("file://", ignoreCase = true)) entryPath(path, "/") ?: path else path.trim()
+    val text = path.trim().removeSurrounding("\"")
+    val clean = if (text.startsWith("file://", ignoreCase = true)) entryPath(text, "/") ?: text else text
     return PlaylistLink(ProviderId.LOCAL, clean, clean)
 }

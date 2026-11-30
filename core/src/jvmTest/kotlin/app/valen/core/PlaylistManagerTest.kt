@@ -89,6 +89,21 @@ class PlaylistManagerTest {
     }
 
     @Test
+    fun `a folder chosen on windows is read as a playlist on this device`() = runBlocking {
+        val song = track(ProviderId.LOCAL, "C:/Users/me/Music/Songs/02 Two.mp3", "Two")
+        val local = FakeCatalog(ProviderId.LOCAL, answer = ReadPlaylist("Songs", listOf(song)))
+        val (manager, _) = manager(listOf(local))
+
+        // The picker hands back a drive path; it must reach the device's own reader, not be refused.
+        val result = manager.importLink("""C:\Users\me\Music\Songs""")
+
+        val playlist = (result as ImportResult.Imported).playlist
+        assertEquals(listOf("""C:\Users\me\Music\Songs"""), local.reads.map { it.url })
+        assertEquals(listOf(song), playlist.tracks)
+        assertTrue(playlist.source?.key?.startsWith("LOCAL:") == true)
+    }
+
+    @Test
     fun `importing the same list again refreshes one entry instead of adding a second`() = runBlocking {
         val catalog = FakeCatalog(ProviderId.SPOTIFY, answer = ReadPlaylist("Discovery", listOf(spotifyTrack)))
         val (manager, _) = manager(listOf(catalog))
