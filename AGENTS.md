@@ -483,6 +483,12 @@ Key invariants:
   keeps both as one kind), and each row carries the set's own page address, which
   `SoundcloudPlaylistCatalog.read` resolves for the page and for import; a set with no address is
   left out. A failed set search loses only its answer — it is never named as a missing artist page.
+- **A SoundCloud set is read whole, and a set with no cover shows its first song's.** The resolve
+  answer inlines only a set's first rows and sends the rest as bare ids (`{id, kind, policy}`), so
+  `SoundcloudAudio` fetches those ids (`/tracks?ids=`, 50 at a time) and keeps the set's order; a
+  row SoundCloud will not answer stays out and the read says it is short (`truncated`). A set's
+  `artwork_url` is often null: the first song's cover stands in (`playlist()` and listing rows
+  alike, one batch request per listing), which is what SoundCloud's own cards show.
 - **SoundCloud's account token expires daily; it is renewed, never resubmitted stale.**
   `oauth_token` is a JWT good for a day with an `oauth_refresh_token` beside it. `SoundcloudAudio`
   renews an expired or refused one at `secure.soundcloud.com/oauth/token` (with the runtime client
@@ -539,8 +545,11 @@ Key invariants:
   keeps songs added to it from services in `added`, like any sourced list. The desktop's file
   chooser is `zenity`/`kdialog` in its own process (`rememberLocalPicker`), and folders open with
   `xdg-open` (`rememberFolderOpener`) — never AWT's `Desktop` or `FileDialog` (GTK aborts the JVM,
-  §5). On Android the chooser is the system's Files picker after `READ_MEDIA_AUDIO`, and its
-  `content://` answer is turned back into a path (`ui/androidMain/PhoneFiles`); local ids stay paths.
+  §5). Windows has neither of those programs, so the chooser falls back to Swing's `JFileChooser`,
+  which hands back a drive path (`C:\…`) or a UNC share; `looksLikeLocalPath` (`core/LocalFiles.kt`)
+  must recognise both, or the import screen rejects the folder as "not a playlist link". On Android
+  the chooser is the system's Files picker after `READ_MEDIA_AUDIO`, and its `content://` answer is
+  turned back into a path (`ui/androidMain/PhoneFiles`); local ids stay paths.
 - **A downloaded song plays from its file under its own track.** `OfflineShelf.fileFor` is by
   `Track.key`; `PlaybackCoordinator.targetFor` hands a kept song to the `LOCAL` adapter (`active`
   is `LOCAL`, the snapshot still names Spotify/YouTube Music/SoundCloud), and `canPlayNow` is true
@@ -742,7 +751,12 @@ empty states, purple-blue gradients, emoji icons, placeholder copy, shadows.
   `FullScreenSheet` outside the `Wall`, so glass over it would blur the page underneath.
   The sound notebook (`ui/sound/`) is a page, not chrome: no glass in it.
   `drawGlassLight` paints its sheen over its whole draw scope: call it inside a clip to the shape
-  (unclipped, it washed the whole panel faintly while the menu opened).
+  (unclipped, it washed the whole panel faintly while the menu opened). The glass's effect chain
+  is built once per surface and a resize only moves its uniforms (rebuilding per frame compiled the
+  lens shader again on every frame of a menu's height spring), the light is drawn in its own layer
+  (a sweep/glint/orbit frame never re-runs the blur), and the backdrop is sampled at most every
+  `Glass.backdropStep` (33ms) while the page moves — behind a 30dp blur a slower sample reads the
+  same, and the first change and the last one of a motion always land.
 - **Profile** (`ui/profile/`): the 3D set is pre-rendered (`tools/tv/render_tv.py` →
   `composeResources/drawable/tv_{body,detail}_NN.webp` + `TvFrames.kt`); re-run the script and
   regenerate `TvFrames.kt` to change the model, never hand-edit the frames. Pictures are copied by

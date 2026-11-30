@@ -53,6 +53,16 @@
       the mapping and its order. Linux is untouched (the .deb has its own `~` version, the AppImage
       is named for the release). A machine that already updated between alphas keeps its older
       duplicate entry: the upgrade removes the one product it detects.
+- [x] Heavy animations no longer lag (2026-11-30). The glass was re-running its dearest work every
+      frame: the menu's height spring rebuilt the AGSL lens shader per frame (the effect was keyed by
+      size), the song sweep and the pointer glint redrew the blurred backdrop at the display's rate,
+      and every page pour or scroll re-blurred the backdrop behind every piece of chrome (a
+      full-screen `saveLayer` for the vibrancy, then blur, then lens — 60–120 times a second). Now
+      each surface's chain is built once and a resize only moves the lens's rect/radius uniforms;
+      vibrancy rides in the chain (no saveLayer) with the veil drawn plain over it; all glass light
+      (hairline, rim, sheen, glint, sweep, orbit) lives in its own layer; and the backdrop is sampled
+      at most every 33ms while it moves (`Glass.backdropStep`), with lone changes and the final frame
+      landing at once. `LensShader`, the fallbacks and every look are unchanged.
 - [ ] Protect Spotify playback from DMCA (still waiting for Spotify to open source).
 - [ ] Device sync: One profile across Android and desktop.
 - [ ] [NoteBurner](https://www.noteburner.com/en1/) as a playback source (said to have a HUGE database).

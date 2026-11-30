@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,10 +33,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.RenderEffect
@@ -46,7 +44,6 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -68,9 +65,12 @@ import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.ValenColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.time.Duration
+import kotlin.time.TimeSource
 
 /**
  * What liquid glass sees through: the pages, recorded once a frame into a layer that every glass
@@ -222,12 +222,7 @@ fun GlassSurface(
                 }
             }
             .clip(shape)
-            .then(if (clear) Modifier else Modifier.background(solid))
-            .drawWithContent {
-                drawContent()
-                val outline = shape.createOutline(size, layoutDirection, this)
-                drawGlassLight(outline, glint = if (glint > 0f) lastPointer else null, glintStrength = glint, sweep = sweep.value)
-            },
+            .then(if (clear) Modifier else Modifier.background(solid)),
     ) {
         if (clear) {
             GlassBackdrop(
@@ -238,19 +233,22 @@ fun GlassSurface(
             )
         }
         content()
-        if (orbitStrength > 0f) {
-            Spacer(
-                Modifier
-                    .matchParentSize()
-                    // Its own layer: a step of the orbit redraws this light, nothing under it.
-                    .graphicsLayer()
-                    .drawWithCache {
-                        val outline = shape.createOutline(size, layoutDirection, this)
-                        val measure = PathMeasure().apply { setPath(Path().apply { addOutline(outline) }, true) }
-                        onDrawBehind { drawOrbit(outline, measure, turn.floatValue, orbitStrength) }
-                    },
-            )
-        }
+        // The light sits in its own layer: a frame of the sweep, the pointer's glint or the orbit
+        // redraws only this, never the blurred page behind it or the content under it. Drawn in
+        // the Box's own pass it re-ran the whole blur at the display's rate for the sweep's 1.2 s.
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer()
+                .drawWithCache {
+                    val outline = shape.createOutline(size, layoutDirection, this)
+                    val measure = PathMeasure().apply { setPath(Path().apply { addOutline(outline) }, true) }
+                    onDrawBehind {
+                        drawGlassLight(outline, glint = if (glint > 0f) lastPointer else null, glintStrength = glint, sweep = sweep.value)
+                        if (orbitStrength > 0f) drawOrbit(outline, measure, turn.floatValue, orbitStrength)
+                    }
+                },
+        )
     }
 }
 
@@ -274,8 +272,19 @@ private fun BoxScope.GlassBackdrop(
     // The blur reaches about two radii, and the rim bends in from up to [bend] outside the shape.
     val bleed = (blur * 2f + bend).roundToInt()
     val cache = remember { EffectCache() }
-    val vivid = remember {
-        Paint().apply { colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(Glass.vibrancy) }) }
+    // The page is sampled at most every [Glass.backdropStep] while it moves: a pour or a scroll
+    // redraws the wall every frame, and following each one re-blurred the whole backdrop behind
+    // every piece of chrome at the display's full rate — the dearest thing a phone draws here.
+    // Behind this blur a slower sample reads the same; the first change and the last always land.
+    var seen by remember { mutableIntStateOf(backdrop.frame) }
+    LaunchedEffect(backdrop) {
+        var last = TimeSource.Monotonic.markNow() - Glass.backdropStep
+        snapshotFlow { backdrop.frame }.collect {
+            val wait = Glass.backdropStep - last.elapsedNow()
+            if (wait > Duration.ZERO) delay(wait)
+            seen = backdrop.frame
+            last = TimeSource.Monotonic.markNow()
+        }
     }
     Spacer(
         Modifier
@@ -294,18 +303,19 @@ private fun BoxScope.GlassBackdrop(
             .drawBehind {
                 val layer = backdrop.layer ?: return@drawBehind
                 @Suppress("UNUSED_VARIABLE")
-                val frame = backdrop.frame
+                val frame = seen
                 val shift = backdrop.origin - (position() - Offset(bleed.toFloat(), bleed.toFloat()))
-                drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size), vivid) }
                 translate(shift.x, shift.y) { drawLayer(layer) }
-                drawIntoCanvas { it.restore() }
-                drawRect(veil)
             },
     )
+    // The veil is a flat colour over the blurred page, drawn plain: through the lens it cost an
+    // offscreen pass per frame (a saveLayer for the vibrancy) that the effect chain now carries.
+    Spacer(Modifier.matchParentSize().drawBehind { drawRect(veil) })
 }
 
 /** The last glass effect, kept while the shape's size and rounding stay the same. */
 private class EffectCache {
+    private val lens = GlassBlur.effect()
     private var key: List<Float>? = null
     private var effect: RenderEffect? = null
 
@@ -313,7 +323,7 @@ private class EffectCache {
         val next = listOf(size.width, size.height, inset, radius, blur, depth, bend)
         if (next != key) {
             key = next
-            effect = GlassBlur.effect(
+            effect = lens?.apply(
                 width = size.width,
                 height = size.height,
                 inset = inset,
@@ -322,6 +332,7 @@ private class EffectCache {
                 depth = depth,
                 bend = bend,
                 dispersion = Glass.dispersion,
+                vibrancy = Glass.vibrancy,
             )
         }
         return effect
@@ -475,12 +486,19 @@ internal fun DrawScope.drawDroplet(
 
 /**
  * The platform half of liquid glass: whether this device can blur what is behind a layer, and
- * the blur-then-bend effect itself (null where only part of it, or none, is available).
+ * one blur-then-bend effect per glass surface. The effect is built once and its uniforms moved
+ * as the surface resizes — rebuilding it per frame (a menu's height spring) compiled the lens
+ * shader again on every frame of the animation.
  */
 internal expect object GlassBlur {
     val supported: Boolean
 
-    fun effect(
+    fun effect(): GlassEffect?
+}
+
+/** One glass surface's effect; [apply] is called again as its size or rounding changes. */
+internal interface GlassEffect {
+    fun apply(
         width: Float,
         height: Float,
         inset: Float,
@@ -489,6 +507,7 @@ internal expect object GlassBlur {
         depth: Float,
         bend: Float,
         dispersion: Float,
+        vibrancy: Float,
     ): RenderEffect?
 }
 

@@ -3,6 +3,7 @@ package app.valen.ui.components
 
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import org.jetbrains.skia.ColorFilter
 import org.jetbrains.skia.FilterTileMode
 import org.jetbrains.skia.ImageFilter
 import org.jetbrains.skia.RuntimeEffect
@@ -18,7 +19,19 @@ internal actual object GlassBlur {
             .getOrNull()
     }
 
-    actual fun effect(
+    actual fun effect(): GlassEffect? = SkiaGlassEffect(lens)
+}
+
+/** One surface's effect: the blur and the vibrancy filter are kept; only the lens is rebuilt on a resize. */
+private class SkiaGlassEffect(private val lens: RuntimeEffect?) : GlassEffect {
+    private var blurRadius = -1f
+    private var saturation = -1f
+    private var blurred: ImageFilter? = null
+    private var vivid: ColorFilter? = null
+    private var key: List<Float>? = null
+    private var compose: RenderEffect? = null
+
+    override fun apply(
         width: Float,
         height: Float,
         inset: Float,
@@ -27,15 +40,35 @@ internal actual object GlassBlur {
         depth: Float,
         bend: Float,
         dispersion: Float,
+        vibrancy: Float,
     ): RenderEffect? {
-        val blurred = ImageFilter.makeBlur(blur / 2f, blur / 2f, FilterTileMode.CLAMP)
-        val effect = lens ?: return blurred.asComposeRenderEffect()
+        if (blurred == null || blurRadius != blur) {
+            blurred = ImageFilter.makeBlur(blur / 2f, blur / 2f, FilterTileMode.CLAMP)
+            blurRadius = blur
+            key = null
+        }
+        if (vivid == null || saturation != vibrancy) {
+            val matrix = androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(vibrancy) }
+            vivid = ColorFilter.makeMatrix(org.jetbrains.skia.ColorMatrix(matrix.values))
+            saturation = vibrancy
+            key = null
+        }
+        val next = listOf(width, height, inset, corner, depth, bend, dispersion)
+        if (next == key && compose != null) return compose
+        key = next
+        val inner = ImageFilter.makeColorFilter(vivid!!, blurred!!, null)
+        val effect = lens
+        if (effect == null) {
+            compose = inner.asComposeRenderEffect()
+            return compose
+        }
         val builder = RuntimeShaderBuilder(effect)
         builder.uniform("rect", inset, inset, width - inset, height - inset)
         builder.uniform("radius", corner)
         builder.uniform("depth", depth)
         builder.uniform("bend", bend)
         builder.uniform("disperse", dispersion)
-        return ImageFilter.makeRuntimeShader(builder, "content", blurred).asComposeRenderEffect()
+        compose = ImageFilter.makeRuntimeShader(builder, "content", inner).asComposeRenderEffect()
+        return compose
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.time.Duration.Companion.milliseconds
 
 /** The 4pt grid, named by step rather than size so layouts read as rhythm. */
 object Space {
@@ -106,6 +107,14 @@ object Glass {
 
     /** Colours behind glass are this much more vivid, so a dull blur still reads as the cover. */
     const val vibrancy = 1.55f
+
+    /**
+     * While the page behind glass moves (a pour, a scroll), the glass samples it at most this
+     * often: following every frame re-blurred the whole backdrop behind every piece of chrome
+     * at the display's full rate. Behind this blur a 30 Hz sample reads the same; a lone change
+     * and the last one of a motion always land at once.
+     */
+    val backdropStep = 33.milliseconds
 }
 
 /**

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.components
 
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
@@ -15,7 +16,27 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 internal actual object GlassBlur {
     actual val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    actual fun effect(
+    actual fun effect(): GlassEffect? = if (supported) AndroidGlassEffect() else null
+}
+
+/**
+ * One surface's chain — vibrancy, blur, lens — built once. A resize only moves the lens's rect
+ * and radius uniforms: the RenderEffect keeps the RuntimeShader, so the next draw reads them.
+ * Rebuilding the chain per frame compiled the AGSL shader again on every frame of a menu's
+ * height spring, which is what made the page switch stutter.
+ */
+private class AndroidGlassEffect : GlassEffect {
+    private var blurRadius = -1f
+    private var saturation = -1f
+    private var lensKey: List<Float>? = null
+    private var blurred: android.graphics.RenderEffect? = null
+    private var vivid: android.graphics.RenderEffect? = null
+    private var shader: RuntimeShader? = null
+    private var lens: android.graphics.RenderEffect? = null
+    private var chain: android.graphics.RenderEffect? = null
+    private var compose: RenderEffect? = null
+
+    override fun apply(
         width: Float,
         height: Float,
         inset: Float,
@@ -24,16 +45,34 @@ internal actual object GlassBlur {
         depth: Float,
         bend: Float,
         dispersion: Float,
+        vibrancy: Float,
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        val blurred = android.graphics.RenderEffect.createBlurEffect(blur / 2f, blur / 2f, Shader.TileMode.CLAMP)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return blurred.asComposeRenderEffect()
-        return lensOver(blurred, width, height, inset, corner, depth, bend, dispersion).asComposeRenderEffect()
+        if (blurred == null || blurRadius != blur) {
+            blurred = android.graphics.RenderEffect.createBlurEffect(blur / 2f, blur / 2f, Shader.TileMode.CLAMP)
+            blurRadius = blur
+            chain = null
+        }
+        if (vivid == null || saturation != vibrancy) {
+            vivid = android.graphics.RenderEffect.createColorFilterEffect(
+                ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(vibrancy) }),
+            )
+            saturation = vibrancy
+            chain = null
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            if (chain == null) {
+                chain = android.graphics.RenderEffect.createChainEffect(blurred!!, vivid!!)
+                compose = null
+            }
+            if (compose == null) compose = chain!!.asComposeRenderEffect()
+            return compose
+        }
+        return lensOver(width, height, inset, corner, depth, bend, dispersion)
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun lensOver(
-        blurred: android.graphics.RenderEffect,
         width: Float,
         height: Float,
         inset: Float,
@@ -41,16 +80,28 @@ internal actual object GlassBlur {
         depth: Float,
         bend: Float,
         dispersion: Float,
-    ): android.graphics.RenderEffect {
-        val shader = RuntimeShader(LensShader)
-        shader.setFloatUniform("rect", inset, inset, width - inset, height - inset)
-        shader.setFloatUniform("radius", corner)
-        shader.setFloatUniform("depth", depth)
-        shader.setFloatUniform("bend", bend)
-        shader.setFloatUniform("disperse", dispersion)
-        return android.graphics.RenderEffect.createChainEffect(
-            android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
-            blurred,
-        )
+    ): RenderEffect {
+        val key = listOf(depth, bend, dispersion)
+        if (shader == null || lensKey != key) {
+            lensKey = key
+            shader = RuntimeShader(LensShader).apply {
+                setFloatUniform("depth", depth)
+                setFloatUniform("bend", bend)
+                setFloatUniform("disperse", dispersion)
+            }
+            lens = android.graphics.RenderEffect.createRuntimeShaderEffect(shader!!, "content")
+            chain = null
+        }
+        shader!!.setFloatUniform("rect", inset, inset, width - inset, height - inset)
+        shader!!.setFloatUniform("radius", corner)
+        if (chain == null) {
+            chain = android.graphics.RenderEffect.createChainEffect(
+                lens!!,
+                android.graphics.RenderEffect.createChainEffect(blurred!!, vivid!!),
+            )
+            compose = null
+        }
+        if (compose == null) compose = chain!!.asComposeRenderEffect()
+        return compose!!
     }
 }
