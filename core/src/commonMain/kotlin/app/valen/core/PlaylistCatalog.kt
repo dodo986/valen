@@ -42,6 +42,11 @@ interface PlaylistCatalog {
      * the list's own identity when the address was a short link.
      */
     suspend fun read(link: PlaylistLink): ReadPlaylist
+
+    /** Append in the original account. Never retry a write whose outcome is unknown. */
+    suspend fun addTrack(link: PlaylistLink, track: Track) {
+        throw UnsupportedOperationException("Adding songs to ${provider.label} is not available here")
+    }
 }
 
 /** One service's playlists: what it listed, or why it could not be asked. */

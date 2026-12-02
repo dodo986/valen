@@ -71,6 +71,11 @@ class YtmusicNativeProvider(
 
     override suspend fun read(link: PlaylistLink): ReadPlaylist = catalog.read(link)
 
+    override suspend fun addTrack(link: PlaylistLink, track: Track) {
+        check(session.value is SessionState.Connected) { "Sign in to ${id.label} to add songs" }
+        catalog.addTrack(link, track)
+    }
+
     override val session: StateFlow<SessionState> get() = signIn.state
 
     override val player: StateFlow<PlayerSnapshot?> get() = playback.snapshot

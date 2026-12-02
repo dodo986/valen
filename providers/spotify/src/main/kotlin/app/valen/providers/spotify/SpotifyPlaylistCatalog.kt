@@ -108,6 +108,14 @@ class SpotifyPlaylistCatalog(
         )
     }
 
+    override suspend fun addTrack(link: PlaylistLink, track: Track) {
+        require(link.provider == provider && track.provider == provider)
+        ready()
+        val id = link.playlistId?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("This Spotify playlist has no id")
+        api.playlists.addTracks("spotify:playlist:$id", listOf("spotify:track:${track.id}"))
+    }
+
     /** The same wait a search does: a search at startup often beats the Web Player's own start. */
     private suspend fun ready() {
         if (!awaitReady()) throw IllegalStateException("Spotify is still starting; try again in a moment")

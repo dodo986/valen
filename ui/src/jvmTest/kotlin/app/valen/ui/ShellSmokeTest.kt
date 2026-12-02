@@ -226,6 +226,70 @@ class ShellSmokeTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(180)
+    fun `home with loaded history shows its shelves at phone and desktop widths`() {
+        for ((width, height) in listOf(390 to 844, 1600 to 900, 2200 to 1200)) {
+            inApp(width, height) { coordinator, playlists ->
+                val songs = (1..24).map { n -> Track(ProviderId.YOUTUBE_MUSIC, "home-$n", "Paper $n", "Artist ${n % 6}") }
+                songs.forEach { coordinator.stats.count(it, 180_000, null) }
+                coordinator.stats.flush()
+                setContent { ValenApp(coordinator, playlists) }
+                settleUntil(10_000) {
+                    runCatching { onNodeWithText("On repeat").assertExists() }.isSuccess
+                }
+                onNodeWithText("Your artists").assertExists()
+                onNodeWithText("On repeat").assertExists()
+                settle(1_000)
+                val out = java.io.File("build/screens").also { it.mkdirs() }
+                javax.imageio.ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", java.io.File(out, "home-loaded-${width}x$height.png"))
+            }
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(240)
+    fun `adding from the song menu writes an account playlist and shows permission failures`() {
+        for ((width, height) in listOf(390 to 844, 1600 to 900, 2200 to 1200)) inApp(width, height) { coordinator, base ->
+            val link = app.valen.core.PlaylistLink(ProviderId.SPOTIFY, "fixture", "https://open.spotify.com/playlist/fixture")
+            var remote = emptyList<Track>()
+            var refused = true
+            val catalog = object : app.valen.core.PlaylistCatalog {
+                override val provider = ProviderId.SPOTIFY
+                override suspend fun playlists() = listOf(app.valen.core.PlaylistRef("Cloud fixture", link = link))
+                override suspend fun read(link: app.valen.core.PlaylistLink) = app.valen.core.ReadPlaylist("Cloud fixture", remote, link = link)
+                override suspend fun addTrack(link: app.valen.core.PlaylistLink, track: Track) {
+                    check(!refused) { "Forbidden" }
+                    remote = remote + track
+                }
+            }
+            val manager = PlaylistManager(base.library, listOf(catalog), { _, _, _ -> emptyList() }, { true }, connected = { true })
+            runBlocking {
+                coordinator.connect(ProviderId.SPOTIFY)
+                coordinator.play(Track(ProviderId.SPOTIFY, "fixture", "Paper stars", "Night Drive"))
+            }
+            setContent { ValenApp(coordinator, manager, "now-playing") }
+            settle(1_200)
+            onAllNodesWithContentDescription("More").onLast().performClick()
+            settle()
+            onNodeWithText("Add to playlist").performClick()
+            settle()
+            settleUntil { runCatching { onNodeWithContentDescription("Add to Cloud fixture").assertExists() }.isSuccess }
+            val out = java.io.File("build/screens").also { it.mkdirs() }
+            javax.imageio.ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", java.io.File(out, "playlist-add-${width}x$height.png"))
+            onNodeWithContentDescription("Add to Cloud fixture").performClick()
+            settleUntil { coordinator.notice.value?.contains("Could not confirm") == true }
+            assertTrue(remote.isEmpty())
+            assertTrue(base.library.playlists.value.isEmpty())
+            coordinator.clearNotice()
+            refused = false
+            onNodeWithContentDescription("Add to Cloud fixture").performClick()
+            settleUntil { remote.size == 1 && base.library.playlists.value.size == 1 }
+            assertEquals(remote, base.library.playlists.value.single().tracks)
+            assertTrue(coordinator.notice.value!!.contains("on Spotify"))
+        }
+    }
+
+    @Test
     @org.junit.jupiter.api.Timeout(240)
     fun `an artist's page puts the services together, and its album opens and goes back`() {
         val out = java.io.File("build/screens").also { it.mkdirs() }
@@ -305,7 +369,7 @@ class ShellSmokeTest {
     @org.junit.jupiter.api.Timeout(180)
     fun `the stage shows the song's words, a line plays from where it is pressed, and they hide again`() {
         val out = java.io.File("build/screens").also { it.mkdirs() }
-        for ((width, height) in listOf(1600 to 900, 390 to 844)) {
+        for ((width, height) in listOf(1600 to 900, 2200 to 1200, 390 to 844)) {
             inApp(width, height, lyrics = wordsForEverySong) { coordinator, playlists ->
                 runBlocking {
                     val songs = coordinator.unifiedSearch("warm up").tracks

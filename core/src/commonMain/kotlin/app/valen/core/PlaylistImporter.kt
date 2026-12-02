@@ -66,6 +66,8 @@ class PlaylistImporter(
     suspend fun import(
         source: ReadPlaylist,
         providers: List<ProviderId>,
+        /** Opening a live account list must not wait for cross-service searches. */
+        matchUnavailable: Boolean = true,
         onProgress: (ImportProgress) -> Unit = {},
     ): ImportedPlaylist {
         val total = source.tracks.size
@@ -78,7 +80,7 @@ class PlaylistImporter(
             if (canPlay(track) && track.key !in source.blocked) {
                 kept += track
             } else {
-                val match = find(track, providers)
+                val match = if (matchUnavailable) find(track, providers) else null
                 if (match != null) {
                     kept += match
                 } else {

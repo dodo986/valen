@@ -10,7 +10,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameMillis
 import app.valen.core.PlaybackCoordinator
-import app.valen.ui.theme.LocalReducedMotion
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.time.TimeSource
@@ -23,21 +24,23 @@ import kotlin.time.TimeSource
  * (a seek, a stall) is taken as it is.
  *
  * This is the one place outside the seek bars that asks for frames while a song plays, and only
- * while words with native or estimated timing are on screen: otherwise (and under reduced
- * motion) it follows the reports as they come.
+ * while words with native or estimated timing are on screen. Reduced motion softens the
+ * stage transitions, but must not quantize the sung sweep to the player's four reports a second.
  */
 @Composable
 internal fun rememberLyricsClock(coordinator: PlaybackCoordinator, playing: Boolean, smooth: Boolean): LongState {
-    val reduced = LocalReducedMotion.current
     val sound by coordinator.sound.collectAsState()
     val active by coordinator.active.collectAsState()
-    val snapshot by coordinator.snapshot.collectAsState()
+    // Position reports belong to the clock coroutine. Only buffering changes need composition.
+    val buffering by remember(coordinator) {
+        coordinator.snapshot.map { it?.isBuffering == true }.distinctUntilChanged()
+    }.collectAsState(initial = coordinator.snapshot.value?.isBuffering == true)
     // The speed the song really plays at: the effects' only on a service that applies them (Spotify
     // plays at 1× whatever the notebook says, and carrying its words at 1.25× ran them ahead).
     val rate = remember(sound, active) { coordinator.currentRate() }
     val clock = remember(coordinator) { mutableLongStateOf(coordinator.snapshot.value?.positionMs ?: 0L) }
     // A buffering player does not advance audio, so its lyric clock must not run ahead.
-    val frames = smooth && playing && snapshot?.isBuffering != true && !reduced
+    val frames = smooth && playing && !buffering
     LaunchedEffect(coordinator, playing, frames, rate) {
         val since = TimeSource.Monotonic.markNow()
         val initial = coordinator.snapshot.value?.positionMs ?: clock.longValue

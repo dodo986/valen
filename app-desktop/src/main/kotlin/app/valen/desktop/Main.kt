@@ -306,6 +306,7 @@ private fun buildPlaylists(providers: ProviderSet, coordinator: PlaybackCoordina
     return PlaylistManager(
         library = library,
         catalogs = providers.providers.filterIsInstance<PlaylistCatalog>(),
+        connected = { coordinator.sessions.value[it] is SessionState.Connected },
         search = { provider, query, limit ->
             coordinator.provider(provider)?.search(query, limit) ?: emptyList()
         },

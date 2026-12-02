@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -228,6 +229,9 @@ private fun DrawScope.sung(
         val top = g.bandTop(row, pad)
         val bottom = g.bandBottom(row, pad, size.height)
         val edge = g.edge(row, t, feather)
+        // All clipped runs on this row share the same paint. In particular, a held note
+        // must not allocate a gradient (and native shader) again for every letter.
+        val rowBrush = brush(sung, unsung, edge, feather, g.rtl)
         // The light at the sung edge, and the ink a short word takes as it begins: both behind the
         // letters, so the words stay whole.
         val at = g.wordAt(row, t)
@@ -239,7 +243,7 @@ private fun DrawScope.sung(
         wordInk(g, row, t, top, bottom, em, primary, alpha)
         val pieces = g.piecesOn(row)
         if (lift <= 0f || pieces.isEmpty()) {
-            clipRect(-pad, top, size.width + pad, bottom) { drawText(g.layout, brush(sung, unsung, edge, feather, g.rtl)) }
+            clipRect(-pad, top, size.width + pad, bottom) { drawText(g.layout, rowBrush) }
             continue
         }
         // Pieces in the order they stand on the row, left to right.
@@ -261,18 +265,18 @@ private fun DrawScope.sung(
                     val local = ((t - at) / (per * 2.6f).coerceIn(160f, 520f)).coerceIn(0f, 1f)
                     val strength = LyricEffects.crestGlow(local)
                     if (strength > 0.04f) {
-                        val box = g.layout.getBoundingBox(piece.global + c)
+                        val box = g.letterBox(piece.global + c)
                         crestGlow(box.left, box.right, top, bottom, em, primary, strength * alpha)
                     }
                 }
                 for (c in 0 until piece.count) {
-                    val box = g.layout.getBoundingBox(piece.global + c)
+                    val box = g.letterBox(piece.global + c)
                     val at = word.startMs + per * (piece.from + c)
                     val local = ((t - at) / (per * 2.6f).coerceIn(160f, 520f)).coerceIn(0f, 1f)
                     val crest = lift * 1.25f * sin(local * PI.toFloat())
                     val l = if (c == 0) left else box.left
                     val r = if (c == piece.count - 1) right else box.right
-                    clipRect(l, top, r, bottom) { translate(0f, -(up + crest)) { drawText(g.layout, brush(sung, unsung, edge, feather, g.rtl)) } }
+                    clipRect(l, top, r, bottom) { translate(0f, -(up + crest)) { drawText(g.layout, rowBrush) } }
                 }
                 k++
                 continue
@@ -289,7 +293,7 @@ private fun DrawScope.sung(
             }
             val last = ordered[end]
             val right = ordered.getOrNull(end + 1)?.let { (last.right + it.left) / 2f } ?: (size.width + pad)
-            clipRect(left, top, right, bottom) { translate(0f, -up) { drawText(g.layout, brush(sung, unsung, edge, feather, g.rtl)) } }
+            clipRect(left, top, right, bottom) { translate(0f, -up) { drawText(g.layout, rowBrush) } }
             k = end + 1
         }
     }
@@ -417,6 +421,12 @@ private class Geometry(
     val inks: Array<ScribbleInk?>,
 ) {
     val motionStarts = lyricMotionStarts(words)
+
+    // Android's paragraph bounding-box queries can measure character advances. Keep them
+    // across frames; a long held word previously queried each letter twice on every frame.
+    private val letterBoxes = arrayOfNulls<Rect>(layout.layoutInput.text.length)
+    fun letterBox(offset: Int): Rect = letterBoxes[offset]
+        ?: layout.getBoundingBox(offset).also { letterBoxes[offset] = it }
 
     /** The band of [row]: from halfway to the row above (or past the top) to halfway to the one below. */
     fun bandTop(row: Int, pad: Float): Float = if (row == 0) -pad else (rowBottom[row - 1] + rowTop[row]) / 2f

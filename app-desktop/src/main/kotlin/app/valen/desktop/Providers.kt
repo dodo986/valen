@@ -568,6 +568,9 @@ internal class RetryingProvider(
 
     override suspend fun read(link: PlaylistLink): ReadPlaylist = catalog().read(link)
 
+    // Resolve the current adapter, then send the mutation once. An uncertain write is not retried.
+    override suspend fun addTrack(link: PlaylistLink, track: Track) = catalog().addTrack(link, track)
+
     override suspend fun findArtists(query: String, limit: Int): List<ServiceArtist> = artists().findArtists(query, limit)
 
     override suspend fun artist(id: String): ArtistProfile = artists().artist(id)
