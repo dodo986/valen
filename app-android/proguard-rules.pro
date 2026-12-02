@@ -10,6 +10,7 @@
 
 # Valen, including the vendored Orpheon modules.
 -keep class app.valen.** { *; }
+-keep class app.myspoti.** { *; }
 
 # Methods a WebView page calls.
 -keepclassmembers class * {

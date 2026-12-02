@@ -346,10 +346,52 @@ object ValenRuntime {
         webPlayer = page
         val signIn = AndroidSignIn.spotify(page, scope)
         signIns[ProviderId.SPOTIFY] = signIn
-        val spotify = SpotifyProvider(page, signIn, scope, http, wake = { page.ensureLoaded() })
+        val spotifyDir = File(app.filesDir, "spotify")
+        val deviceIdFile = File(spotifyDir, "device-id")
+        val deviceId = runCatching { deviceIdFile.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: java.util.UUID.randomUUID().toString().also { id ->
+                runCatching {
+                    spotifyDir.mkdirs()
+                    deviceIdFile.writeText(id)
+                }
+            }
+        val tokenStore = object : app.myspoti.spotify.gql.ClientTokenStore {
+            private fun file(id: String) = File(spotifyDir, "client-token-" + id.filter { it.isLetterOrDigit() || it == '-' })
+            override fun load(deviceId: String): String? = runCatching { file(deviceId).readText() }.getOrNull()
+            override fun save(deviceId: String, text: String) {
+                val f = file(deviceId)
+                runCatching {
+                    f.parentFile?.mkdirs()
+                    val tmp = File(f.path + ".tmp")
+                    tmp.writeText(text)
+                    tmp.renameTo(f)
+                }
+            }
+        }
+        val spotify = SpotifyProvider(
+            host = page,
+            signIn = signIn,
+            scope = scope,
+            http = http,
+            wake = { page.ensureLoaded() },
+            userAgent = page.identity.userAgent,
+            deviceId = deviceId,
+            tokenStore = tokenStore,
+            waitForDevice = { page.awaitDeviceJoined() },
+        )
         // The vendored API injects the page script after each load; the host says when.
         page.onPageLoaded = { scope.launch { runCatching { spotify.api.onPageLoaded() } } }
         page.onPageStarting = { runCatching { spotify.api.onPageStarting() } }
+        page.onNetworkChanged = { http.connectionPool.evictAll() }
+        spotify.api.player.reloadHost = { page.reload() }
+        spotify.api.player.recoveryHeld = { page.licenseLimited() || page.loginRequired.value || !page.online.value }
+        spotify.api.player.playbackHeld = { page.licenseLimited() }
+        spotify.api.bridge.onCallUnready = { page.ensureLoaded() }
+        scope.launch {
+            page.licenseLimitedUntil.collect { until ->
+                if (until > android.os.SystemClock.elapsedRealtime()) runCatching { spotify.api.player.pause() }
+            }
+        }
         return spotify
     }
 

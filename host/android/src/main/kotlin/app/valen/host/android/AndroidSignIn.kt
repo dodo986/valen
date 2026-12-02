@@ -159,15 +159,41 @@ class AndroidSignIn private constructor(
          */
         fun spotify(host: WebPlayerHost, scope: CoroutineScope): AndroidSignIn {
             lateinit var signIn: AndroidSignIn
+            var spDcSeenAt = 0L
             signIn = AndroidSignIn(
                 provider = ProviderId.SPOTIFY,
                 scope = scope,
-                open = { AndroidSignInHub.show(spotifyRequest(host, signIn)) },
+                open = {
+                    spDcSeenAt = 0L
+                    AndroidSignInHub.show(spotifyRequest(host, signIn))
+                },
                 probe = {
                     val header = withContext(Dispatchers.Main.immediate) { host.cookies().getCookie(SPOTIFY_ORIGIN) }
-                    if (spotifyAccount(header)) SessionState.Connected(null) else SessionState.SignedOut
+                    val hasCookie = spotifyAccount(header)
+                    if (!hasCookie) {
+                        spDcSeenAt = 0L
+                        SessionState.SignedOut
+                    } else if (signIn.state.value !is SessionState.Connecting) {
+                        spDcSeenAt = 0L
+                        SessionState.Connected(null)
+                    } else {
+                        val now = System.currentTimeMillis()
+                        if (spDcSeenAt == 0L) spDcSeenAt = now
+                        val currentUrl = host.url.value
+                        if (SpotifySignInHandoff.readyToClose(hasCookie = true, currentUrl = currentUrl, nowMs = now, cookieSeenAtMs = spDcSeenAt)) {
+                            spDcSeenAt = 0L
+                            withContext(Dispatchers.Main.immediate) { host.flushCookies() }
+                            host.ensurePlayerAfterLogin()
+                            SessionState.Connected(null)
+                        } else {
+                            SessionState.Connecting
+                        }
+                    }
                 },
-                signOut = { host.logout() },
+                signOut = {
+                    spDcSeenAt = 0L
+                    host.logout()
+                },
             )
             return signIn
         }
@@ -303,5 +329,27 @@ class AndroidSignIn private constructor(
                 cancel = { done(false) },
             )
         }
+    }
+}
+
+/**
+ * Decides when an interactive Spotify sign-in may close and hand over to the Web Player:
+ * immediately once the WebView has left the login pages for `open.spotify.com`, or after
+ * [graceMs] if `sp_dc` is already written (e.g. by [LoginTransport]) while `accounts.spotify.com`
+ * is still finishing its redirect.
+ */
+internal object SpotifySignInHandoff {
+    const val DEFAULT_GRACE_MS = 3_000L
+
+    fun readyToClose(
+        hasCookie: Boolean,
+        currentUrl: String,
+        nowMs: Long,
+        cookieSeenAtMs: Long,
+        graceMs: Long = DEFAULT_GRACE_MS,
+    ): Boolean {
+        if (!hasCookie) return false
+        if (currentUrl.startsWith(WebPlayerHost.PLAYER_URL) && !LoginLoad.isLoginUrl(currentUrl)) return true
+        return cookieSeenAtMs > 0L && nowMs - cookieSeenAtMs >= graceMs
     }
 }

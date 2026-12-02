@@ -16,6 +16,8 @@ import app.myspoti.api.NowPlaying
 import app.myspoti.api.PlayerState
 import app.myspoti.spotify.SpotifyApi
 import app.myspoti.spotify.bridge.BridgeHost
+import app.myspoti.spotify.bridge.PageDevice
+import app.myspoti.spotify.gql.ClientTokenStore
 import app.valen.core.AudioQuality
 import app.valen.core.MusicProvider
 import app.valen.core.PlaylistCatalog
@@ -37,6 +39,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -61,12 +64,17 @@ class SpotifyProvider(
      * need, instead of at every start. A no-op where the page is always there.
      */
     private val wake: () -> Unit = {},
+    private val userAgent: String? = null,
+    private val deviceId: String? = null,
+    private val tokenStore: ClientTokenStore? = null,
+    private val waitForDevice: suspend () -> Boolean = { true },
+    private val playWaitMs: Long = PLAY_WAIT_MS,
 ) : MusicProvider, PlaylistCatalog, ArtistFollows, ArtistCatalog, LyricsCatalog {
 
     override val id: ProviderId = ProviderId.SPOTIFY
 
     /** The vendored API. Hosts call [SpotifyApi.onPageLoaded] after each page load and [SpotifyApi.onPageStarting] when a load starts. */
-    val api: SpotifyApi = SpotifyApi(host, scope, http)
+    val api: SpotifyApi = SpotifyApi(host, scope, http, userAgent = userAgent, deviceId = deviceId, tokenStore = tokenStore)
 
     private val catalog = SpotifyPlaylistCatalog(api, http) { awaitReady(BOOT_WAIT_MS) }
 
@@ -138,6 +146,9 @@ class SpotifyProvider(
     /** Set by [pause] and cleared by [play]/[resume]: a pause the user asked for is never a track end. */
     @Volatile private var pausedByUser = false
 
+    @Volatile private var playGen = 0L
+    private var retryLostJob: Job? = null
+
     override val player: StateFlow<PlayerSnapshot?> = api.player.state
         .map { it?.toSnapshot() }
         .stateIn(ownScope, SharingStarted.Eagerly, null)
@@ -147,10 +158,18 @@ class SpotifyProvider(
         ownScope.launch { watchSession() }
         // Spotify's own answer when it will not play: Orpheon's wording, shown as it is.
         ownScope.launch {
+            api.player.refused.collect { _events.emit(ProviderEvent.Failed("Spotify refused to play this")) }
+        }
+        ownScope.launch {
             api.player.refusedAll.collect { _events.emit(ProviderEvent.Failed("Spotify refused to play this")) }
         }
         ownScope.launch {
             api.player.licencesRefused.collect { _events.emit(ProviderEvent.Failed("Spotify refused to play this")) }
+        }
+        ownScope.launch {
+            api.player.drmMissing.filter { it }.collect {
+                _events.emit(ProviderEvent.Failed("This device cannot play Spotify's protected audio. Update Android System WebView and Chrome."))
+            }
         }
     }
 
@@ -167,9 +186,14 @@ class SpotifyProvider(
 
     override suspend fun play(track: Track, startMs: Long) {
         val uri = track.uri ?: "spotify:track:${track.id}"
+        val gen = ++playGen
+        retryLostJob?.cancel()
         // A page that was just reopened (its browser was closed and is being restarted) is not
         // ready for a play yet. Waiting here is better than losing the song the user asked for.
-        awaitReady(PLAY_WAIT_MS)
+        if (!awaitReady(playWaitMs)) {
+            throw IllegalStateException("Spotify is still starting; try again in a moment")
+        }
+        waitForDevice()
         // A hidden Web Player tab never loads the media the play asks for.
         runCatching { host.activate() }
         pausedByUser = false
@@ -180,11 +204,24 @@ class SpotifyProvider(
             api.player.setVolumeQuickly(volume.toDouble())
             volumeSetAt = System.currentTimeMillis()
         }
+        val sentAt = System.currentTimeMillis()
         // A track uri is a valid one-song context for the Web Player, which reuses its play call.
         api.player.play(uri, positionMs = startMs.takeIf { it > 0 })
+        retryLostJob = ownScope.launch {
+            val lost = withTimeoutOrNull(DEVICE_LOST_WAIT_MS) {
+                while (PageDevice.commandLostAt < sentAt) delay(100)
+                true
+            } ?: false
+            if (!lost || gen != playGen || pausedByUser) return@launch
+            waitForDevice()
+            if (gen != playGen || pausedByUser) return@launch
+            runCatching { api.player.play(uri, positionMs = startMs.takeIf { it > 0 }) }
+        }
     }
 
     override suspend fun pause() {
+        playGen++
+        retryLostJob?.cancel()
         pausedByUser = true
         api.player.pause()
     }
@@ -208,6 +245,7 @@ class SpotifyProvider(
     override suspend fun setQuality(quality: AudioQuality) {}
 
     override suspend fun close() {
+        retryLostJob?.cancel()
         // The vendored API has no close of its own: its work runs in the caller's scope. Stopping this
         // adapter's child scope ends the snapshot flow and both watchers.
         ownScope.cancel()
@@ -296,5 +334,7 @@ class SpotifyProvider(
         const val LOST_AFTER_MS = 10_000L
         /** A volume set this recent is not asked for again before a play. */
         const val VOLUME_FRESH_MS = 1_000L
+        /** How long after a play we watch for an asynchronous 404 DEVICE_NOT_FOUND from the relay. */
+        const val DEVICE_LOST_WAIT_MS = 6_000L
     }
 }

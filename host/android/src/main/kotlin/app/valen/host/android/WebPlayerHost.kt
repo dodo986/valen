@@ -8,9 +8,14 @@ package app.valen.host.android
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -28,12 +33,17 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.myspoti.spotify.bridge.BridgeHost
+import app.myspoti.spotify.bridge.PageAuth
+import app.myspoti.spotify.bridge.PageDevice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -85,6 +95,38 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** Fires when a Web Player page load starts: the old page and its bridge are gone. */
     var onPageStarting: (() -> Unit)? = null
 
+    /** Fires when the active network changes so direct API pools can drop stale sockets. */
+    var onNetworkChanged: (() -> Unit)? = null
+
+    private val _online = MutableStateFlow(true)
+    /** Whether the phone's default network currently reports internet capability. */
+    val online: StateFlow<Boolean> = _online
+
+    @Volatile private var heldLicenses = 0
+    private val license429 = ArrayDeque<Long>()
+    private var limitStreak = 0
+    private var lastLimitAt = 0L
+    private val _licenseLimitedUntil = MutableStateFlow(0L)
+    /** Elapsed-realtime end of the current audio licence hold, 0 or past when none. */
+    val licenseLimitedUntil: StateFlow<Long> = _licenseLimitedUntil
+
+    fun licenseLimited(): Boolean = SystemClock.elapsedRealtime() < _licenseLimitedUntil.value
+
+    private fun onLicenseLimited() = synchronized(license429) {
+        val now = SystemClock.elapsedRealtime()
+        license429.addLast(now)
+        while (license429.isNotEmpty() && now - license429.first() > LIMIT_WINDOW_MS) license429.removeFirst()
+        if (license429.size < LIMIT_COUNT || licenseLimited()) return@synchronized
+        if (now - lastLimitAt > LIMIT_FORGET_MS) limitStreak = 0
+        lastLimitAt = now
+        val hold = (LIMIT_HOLD_MS shl limitStreak.coerceAtMost(4)).coerceAtMost(LIMIT_HOLD_MAX_MS)
+        limitStreak++
+        license429.clear()
+        Log.w(LOG, "Spotify is limiting audio licences (429 x$LIMIT_COUNT in ${LIMIT_WINDOW_MS / 1000} s): playback held ${hold / 1000} s")
+        heldLicenses = 0
+        _licenseLimitedUntil.value = now + hold
+    }
+
     /**
      * WebView profiles (androidx.webkit MULTI_PROFILE): Spotify keeps its own cookies and Web storage
      * next to the other services' hidden pages. Without them the default profile is used.
@@ -103,18 +145,70 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     init {
         if (debuggable) runCatching { WebView.setWebContentsDebuggingEnabled(true) }
         if (Widevine.tooOld(Widevine.version)) {
-            android.util.Log.w(LOG, "Widevine ${Widevine.version}: Spotify may refuse audio licences on this device")
+            Log.w(LOG, "Widevine ${Widevine.version}: Spotify may refuse audio licences on this device")
+        }
+        watchNetwork()
+    }
+
+    private fun watchNetwork() {
+        val connectivity = appContext.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching {
+            _online.value = hasInternet(connectivity.getNetworkCapabilities(connectivity.activeNetwork))
+            connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                private var current: Network? = null
+
+                override fun onAvailable(network: Network) {
+                    val was = current
+                    current = network
+                    setOnline(true)
+                    if (was == null || was == network) return
+                    Log.i(LOG, "network changed: dropping idle relay and API connections")
+                    SpotifyRelay.resetConnections()
+                    onNetworkChanged?.invoke()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (network == current) setOnline(hasInternet(caps))
+                }
+
+                override fun onLost(network: Network) {
+                    if (network != current) return
+                    current = null
+                    setOnline(false)
+                }
+            })
+        }.onFailure {
+            _online.value = true
+            Log.d(LOG, "network changes not watched: ${it.message}")
         }
     }
+
+    private fun hasInternet(caps: NetworkCapabilities?): Boolean =
+        caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+
+    private fun setOnline(now: Boolean) {
+        if (_online.value == now) return
+        _online.value = now
+        Log.i(LOG, if (now) "network back: repairs resume" else "network lost: repairs held until back")
+        if (now) main.post {
+            if (!mainFrameFailed || !loadAsked || _loginRequired.value) return@post
+            pageFailures = 0
+            main.removeCallbacks(retryPlayerPage)
+            retryPlayerPage.run()
+        }
+    }
+
+    private lateinit var relay: SpotifyRelay
 
     /** The guarded fallback channel of the bridge's messages, when the WebView has no web message listener. */
     private var hostChannel: PlayerChannel? = null
 
-    /** Hands the page that starts its secret for the fallback channel. */
-    private fun armChannel(view: WebView, renew: Boolean) {
-        val channel = hostChannel ?: return
-        if (renew) channel.newPage()
-        view.evaluateJavascript(channel.shim(), null)
+    /** Hands the page that starts its secrets for the fallback channels. */
+    private fun armChannels(view: WebView, renew: Boolean) {
+        for (channel in listOfNotNull(hostChannel, relay.channel)) {
+            if (renew) channel.newPage()
+            view.evaluateJavascript(channel.shim(), null)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -147,13 +241,24 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         hostChannel = exposeChannel("MyspotiHost", PLAYER_ORIGIN) { json -> _messages.tryEmit(json) }
         // Spotify Connect's commands leave from the app, without the WebView's X-Requested-With:
         // carrying it they are answered 200 and never delivered, and nothing plays (SpotifyRelay).
-        SpotifyRelay(this) { identity.userAgent }.install()
+        relay = SpotifyRelay(this, identity).also {
+            it.onDeviceRegistered = {
+                drmAsked = true
+                main.removeCallbacks(drmWatch)
+            }
+            it.install()
+        }
         // Spotify patched in-app sign-ins the same way: the sign-in page's e-mail-code requests are
         // answered 200 and never delivered while the mark is on them. They leave from the app too
         // (LoginTransport, Revera's fix at c0b705c); the page and its session cookies stay the WebView's.
         LoginTransport(this) { cookies() }.install()
         webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
+                Log.i(LOG, "permission request: ${request.resources.joinToString()}")
+                if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID in request.resources) {
+                    drmAsked = true
+                    main.removeCallbacks(drmWatch)
+                }
                 val allowed = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
                 if (allowed.isNotEmpty()) request.grant(allowed.toTypedArray()) else request.deny()
             }
@@ -165,8 +270,14 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 // sign-in fix: the sign-in page was the phone's mobile Chrome, the player is not.
                 if (mobileLoginBrowser && android.net.Uri.parse(url).host == PLAYER_HOST) {
                     configurePlayerBrowser()
+                    setLoginLoad(LoginLoad.NONE)
+                    loadAsked = true
+                    pageStarts = 0
+                    main.removeCallbacks(drmWatch)
+                    main.removeCallbacks(loadTimeout)
                     view.stopLoading()
                     view.loadUrl(PLAYER_URL)
+                    watchLoad(PLAYER_URL, attempt = 1, LOAD_WATCH_MS)
                     return
                 }
                 // The load watchdog's evidence that something started. It was never counted, so
@@ -175,6 +286,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 pageStarts++
                 mainFrameFailed = false
                 _pageLoaded.value = false
+                main.removeCallbacks(drmWatch)
                 main.removeCallbacks(loadTimeout)
                 if (android.net.Uri.parse(url).host == PLAYER_HOST) main.postDelayed(loadTimeout, PAGE_LOAD_TIMEOUT_MS)
                 // The sign-in page was asked for and Spotify sent us elsewhere: there is no sign-in
@@ -184,8 +296,11 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 _url.value = url
                 _loginRequired.value = isLoginPage(url)
                 if (url.startsWith(PLAYER_URL)) {
+                    loadAsked = true
+                    drmAsked = false
                     onPageStarting?.invoke()
-                    armChannel(view, renew = true)
+                    armChannels(view, renew = true)
+                    relay.injectNow()
                 }
             }
 
@@ -203,6 +318,22 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                 val url = request.url.toString()
+                val path = request.url.path.orEmpty()
+                if (request.url.host?.contains("spotify") == true &&
+                    !(path.contains("widevine-license") && response.statusCode == 429) &&
+                    response.statusCode >= 400
+                ) {
+                    Log.w(LOG, "http ${response.statusCode} ${request.method} ${request.url.host}${path.take(80)}")
+                }
+                if (response.statusCode == 401 && request.url.host?.endsWith("spotify.com") == true && !isLoginPage(_url.value)) {
+                    PageAuth.unauthorized(
+                        "http ${request.method} ${path.take(80)}",
+                        licence = path.contains("widevine-license") || path.endsWith("/license_url"),
+                    )
+                }
+                if (path.contains("widevine-license") && response.statusCode == 429) {
+                    onLicenseLimited()
+                }
                 if (request.isForMainFrame && request.url.host == PLAYER_HOST && (response.statusCode >= 500 || response.statusCode == 429))
                     playerPageFailed("http ${response.statusCode}")
                 if (LoginLoad.isSpotifyAccounts(url) || (request.isForMainFrame && isLoginPage(url)))
@@ -218,7 +349,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 val url = error.url.orEmpty()
                 val signIn = _loginLoad.value != LoginLoad.NONE || isLoginPage(_url.value) || isLoginPage(url)
-                android.util.Log.w(LOG, "ssl error ${error.primaryError} on ${hostOf(url)}${if (signIn) " during a sign-in" else ""}")
+                Log.w(LOG, "ssl error ${error.primaryError} on ${hostOf(url)}${if (signIn) " during a sign-in" else ""}")
                 if (signIn) {
                     LoginDiagnostics.record("ssl", "primary-${error.primaryError}")
                     if (url.isEmpty() || url == _url.value || LoginLoad.isSpotifyAccounts(url) || isLoginPage(url)) {
@@ -236,10 +367,22 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
              * e-mail address and the code the person types are never logged.
              */
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                val url = request.url
-                if ("https".equals(url.scheme, true) && url.host == LoginTransport.ACCOUNTS_HOST) {
+                val uri = request.url
+                val url = uri.toString()
+                if (request.method == "POST" && licenseLimited() && url.contains(LICENSE_PATH)) {
+                    if (heldLicenses++ == 0) Log.w(LOG, "audio licence requests answered locally while Spotify is limiting")
+                    val left = ((_licenseLimitedUntil.value - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(1)
+                    val headers = mapOf(
+                        "Access-Control-Allow-Origin" to PLAYER_ORIGIN,
+                        "Access-Control-Allow-Credentials" to "true",
+                        "Access-Control-Expose-Headers" to "Retry-After",
+                        "Retry-After" to "$left",
+                    )
+                    return WebResourceResponse("application/octet-stream", "utf-8", 429, "Too Many Requests", headers, ByteArrayInputStream(ByteArray(0)))
+                }
+                if ("https".equals(uri.scheme, true) && uri.host == LoginTransport.ACCOUNTS_HOST) {
                     val step = signInSteps.incrementAndGet()
-                    android.util.Log.i(LOG, "sign-in step #$step ${request.method} ${url.host}${url.path ?: "/"}")
+                    Log.i(LOG, "sign-in step #$step ${request.method} ${uri.host}${uri.path ?: "/"}")
                 }
                 return null
             }
@@ -257,9 +400,13 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 }
                 if (url.startsWith(PLAYER_URL)) {
                     // Again, same secret: the page start's call may have run before the new document existed.
-                    armChannel(view, renew = false)
+                    armChannels(view, renew = false)
                     _pageLoaded.value = true
                     onPageLoaded?.invoke()
+                    if (!drmAsked) {
+                        main.removeCallbacks(drmWatch)
+                        main.postDelayed(drmWatch, DRM_WATCH_MS)
+                    }
                 }
             }
 
@@ -320,8 +467,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** Whether the page was shown full screen at the last [attach]. */
     private var lastVisible = false
 
-    /** Replaces the page after its renderer died; the page loads again. */
+    /** Replaces the page after its renderer died or failed to start DRM; the page loads again. */
     private fun rebuild() = main.post {
+        main.removeCallbacks(drmWatch)
         val wasLoaded = loadAsked
         val wasLogin = _loginRequired.value || _loginLoad.value != LoginLoad.NONE
         val box = container
@@ -347,6 +495,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     /** Main thread. */
     private fun loadNow(firstWatchMs: Long) {
+        if (mobileLoginBrowser) configurePlayerBrowser()
+        if (_loginLoad.value != LoginLoad.NONE) setLoginLoad(LoginLoad.NONE)
         pageStarts = 0
         loadAsked = true
         view.loadUrl(PLAYER_URL)
@@ -360,6 +510,31 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * that needs it (a Spotify search or play) asks for it here.
      */
     fun ensureLoaded() = main.post { if (wantsPlayer()) loadNow(LOAD_WATCH_MS) }
+
+    /**
+     * Ensures the desktop Web Player loads once sign-in succeeds (even if the sign-in screen
+     * closed before `accounts.spotify.com` finished redirecting to `open.spotify.com`).
+     */
+    fun ensurePlayerAfterLogin() = main.post {
+        flushCookies()
+        if (mobileLoginBrowser || !_url.value.startsWith(PLAYER_URL) || !loadAsked) {
+            loadNow(LOAD_WATCH_MS)
+        }
+    }
+
+    /**
+     * Waits for the page's playback device to join Spotify Connect after a page load so the
+     * first play command is not dropped with 404 DEVICE_NOT_FOUND.
+     */
+    suspend fun awaitDeviceJoined(timeoutMs: Long = DEVICE_JOIN_WAIT_MS): Boolean {
+        if (!relay.installed || PageDevice.joined.value) return true
+        val started = SystemClock.elapsedRealtime()
+        val joined = withTimeoutOrNull(timeoutMs) { PageDevice.joined.first { it } } != null
+        val elapsed = SystemClock.elapsedRealtime() - started
+        if (joined) Log.i(LOG, "page device joined after $elapsed ms")
+        else Log.w(LOG, "page device not joined after $timeoutMs ms: playing anyway")
+        return joined
+    }
 
     /** No player asked for yet, and no sign-in page on show (a failed one does not count). */
     private fun wantsPlayer(): Boolean =
@@ -385,13 +560,48 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         }, if (attempt == 1) firstWatchMs else LOAD_WATCH_MS * attempt)
     }
 
+    @Volatile private var drmAsked = false
+    private val drmRebuilds = ArrayDeque<Long>()
+
+    private fun newViewAllowed(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        while (drmRebuilds.isNotEmpty() && now - drmRebuilds.first() > DRM_REBUILD_WINDOW_MS) drmRebuilds.removeFirst()
+        if (drmRebuilds.size >= DRM_REBUILDS_MAX) return false
+        drmRebuilds.addLast(now)
+        return true
+    }
+
+    private val drmWatch: Runnable = Runnable {
+        if (drmAsked || !loadAsked || !_url.value.startsWith(PLAYER_URL) || isLoginPage(_url.value)) return@Runnable
+        if (!newViewAllowed()) {
+            Log.w(LOG, "player never started on this page (no DRM request); new WebViews used up for now")
+            return@Runnable
+        }
+        Log.w(LOG, "player never started on this page (no DRM request ${DRM_WATCH_MS / 1000} s after load): rebuilding WebView")
+        rebuild()
+    }
+
     /** The player's own URL, not the page's current one. */
-    fun reload() = main.post { view.loadUrl(PLAYER_URL) }
+    fun reload() = main.post {
+        if (mobileLoginBrowser) configurePlayerBrowser()
+        if (_loginLoad.value != LoginLoad.NONE) setLoginLoad(LoginLoad.NONE)
+        if (pageStarts > 0 && !drmAsked && _url.value.startsWith(PLAYER_URL) && newViewAllowed()) {
+            Log.w(LOG, "reload: player never started (no DRM request): rebuilding WebView")
+            rebuild()
+        } else {
+            loadAsked = true
+            view.loadUrl(PLAYER_URL)
+        }
+    }
 
     private var mainFrameFailed = false
     private var pageFailures = 0
     private val retryPlayerPage = Runnable {
         if (!loadAsked || _loginRequired.value) return@Runnable
+        if (!_online.value) {
+            Log.d(LOG, "player page: offline, loaded again when network is back")
+            return@Runnable
+        }
         view.stopLoading()
         view.loadUrl(PLAYER_URL)
     }
@@ -649,5 +859,15 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         private const val LOAD_WATCH_MS = 4_000L
         private const val REBUILD_WATCH_MS = 1_500L
         private const val LOAD_RETRIES = 4
+        private const val DRM_WATCH_MS = 10_000L
+        private const val DRM_REBUILDS_MAX = 2
+        private const val DRM_REBUILD_WINDOW_MS = 600_000L
+        private const val DEVICE_JOIN_WAIT_MS = 8_000L
+        private const val LICENSE_PATH = "/widevine-license/v1/audio/license"
+        private const val LIMIT_COUNT = 6
+        private const val LIMIT_WINDOW_MS = 10_000L
+        private const val LIMIT_HOLD_MS = 60_000L
+        private const val LIMIT_HOLD_MAX_MS = 600_000L
+        private const val LIMIT_FORGET_MS = 1_800_000L
     }
 }
