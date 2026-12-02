@@ -40,10 +40,12 @@ fun PlaylistCover(
     /** Only the opened playlist's header measures a cover; shelf tiles and rows do not. */
     measure: Boolean = false,
 ) {
+    val four = remember(playlist.id, playlist.artworkUrl, playlist.tracks) {
+        if (playlist.artworkUrl == null && playlist.isOwn) mosaicOf(playlist) else emptyList()
+    }
     when {
         playlist.isLiked -> LikedCover(size = size, shape = shape, modifier = modifier)
-        playlist.artworkUrl == null && playlist.isOwn && mosaicOf(playlist).size == 4 -> {
-            val four = mosaicOf(playlist)
+        four.size == 4 -> {
             Column(modifier = modifier.size(size).clip(shape).background(ValenColors.Skeleton)) {
                 for (row in 0..1) {
                     Row(Modifier.weight(1f)) {

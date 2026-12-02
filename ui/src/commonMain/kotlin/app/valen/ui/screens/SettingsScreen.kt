@@ -109,6 +109,8 @@ import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import app.valen.core.localEpochDay
 import app.valen.core.week
@@ -236,7 +238,7 @@ private fun WideSettings(
                 ) { part ->
                     // The open part tips away from the way the index moved, and the next tips in from
                     // the other side once it is half gone, as one slat turning over.
-                    val tip by transition.animateFloat(
+                    val tipState = transition.animateFloat(
                         transitionSpec = {
                             if (targetState == EnterExitState.Visible) {
                                 tween(Motion.SlatInMs, delayMillis = Motion.SlatOutMs / 2, easing = Motion.Enter)
@@ -258,6 +260,7 @@ private fun WideSettings(
                             key = "settings:" + part.name,
                             modifier = Modifier.fillMaxSize().graphicsLayer {
                                 if (!reduced) {
+                                    val tip = tipState.value
                                     rotationX = tip * (if (down.value) 1f else -1f) * Motion.SlatDegrees
                                     alpha = 1f - abs(tip)
                                     transformOrigin = TransformOrigin(0.5f, 0.25f)
@@ -306,15 +309,20 @@ private fun Index(
     }
     val lead = if (reduced) tween<Dp>(Motion.ReducedTweenMs) else Motion.liquidLead()
     val trail = if (reduced) tween<Dp>(Motion.ReducedTweenMs) else Motion.liquidTrail()
-    val top by animateDpAsState(target ?: 0.dp, if (down.value) trail else lead, label = "dropTop")
-    val bottom by animateDpAsState((target ?: 0.dp) + row, if (down.value) lead else trail, label = "dropBottom")
+    val topState = animateDpAsState(target ?: 0.dp, if (down.value) trail else lead, label = "dropTop")
+    val bottomState = animateDpAsState((target ?: 0.dp) + row, if (down.value) lead else trail, label = "dropBottom")
     Box(modifier = modifier) {
         if (target != null) {
             Box(
                 Modifier
-                    .offset(y = top)
                     .fillMaxWidth()
-                    .height((bottom - top).coerceAtLeast(row * 0.5f))
+                    .layout { measurable, constraints ->
+                        val topPx = topState.value.roundToPx()
+                        val botPx = bottomState.value.roundToPx()
+                        val h = (botPx - topPx).coerceAtLeast(row.roundToPx() / 2)
+                        val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                        layout(placeable.width, h) { placeable.place(0, topPx) }
+                    }
                     .clip(Radii.rowShape)
                     .background(ValenColors.Container),
             )

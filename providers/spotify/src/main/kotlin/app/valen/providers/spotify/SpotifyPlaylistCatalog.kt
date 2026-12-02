@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.providers.spotify
 
+import app.myspoti.api.LibraryFilter
+import app.myspoti.api.LibrarySort
+import app.myspoti.api.MediaKind
 import app.myspoti.api.Playlist as SpotifyPlaylist
 import app.myspoti.api.PlaylistSort
 import app.myspoti.api.best
@@ -38,7 +41,44 @@ class SpotifyPlaylistCatalog(
 
     override suspend fun playlists(): List<PlaylistRef> {
         ready()
-        return api.playlists.mine().map { it.toRef() }
+        val mine = api.playlists.mine()
+        val covers = if (mine.any { resolveSpotifyImageUrl(it.images.best(300)?.url) == null }) {
+            runCatching { libraryPlaylistCovers() }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+        return mine.map { it.toRef(covers[it.uri]) }
+    }
+
+    /**
+     * `RootlistAPI.getContents` leaves `images` empty on most user-created playlists; `libraryV3`
+     * returns the real CDN cover (custom upload or generated 4-track mosaic) for every playlist.
+     */
+    private suspend fun libraryPlaylistCovers(): Map<String, String> {
+        val covers = HashMap<String, String>()
+        val folders = ArrayDeque<String?>()
+        folders.add(null)
+        var pages = 0
+        while (folders.isNotEmpty() && pages < MAX_COVER_PAGES) {
+            val folderUri = folders.removeFirst()
+            var offset = 0
+            while (pages < MAX_COVER_PAGES) {
+                pages++
+                val page = api.library.items(LibraryFilter.PLAYLISTS, LibrarySort.RECENTS, folderUri, offset, COVER_PAGE_SIZE)
+                for (item in page.items) {
+                    if (item.kind == MediaKind.FOLDER) {
+                        folders.add(item.uri)
+                    } else {
+                        val url = resolveSpotifyImageUrl(item.images.best(300)?.url)
+                        if (url != null) covers[item.uri] = url
+                    }
+                }
+                val next = page.nextOffset ?: break
+                if (next <= offset) break
+                offset = next
+            }
+        }
+        return covers
     }
 
     override suspend fun read(link: PlaylistLink): ReadPlaylist {
@@ -58,7 +98,7 @@ class SpotifyPlaylistCatalog(
         return ReadPlaylist(
             name = playlist.name,
             tracks = tracks,
-            artworkUrl = playlist.images.best(300)?.url,
+            artworkUrl = resolveSpotifyImageUrl(playlist.images.best(300)?.url),
             note = when (skipped) {
                 0 -> null
                 1 -> "1 podcast episode in this playlist was skipped"
@@ -84,12 +124,12 @@ class SpotifyPlaylistCatalog(
             ?: throw IllegalStateException("That link does not lead to a Spotify playlist")
     }
 
-    private fun SpotifyPlaylist.toRef(): PlaylistRef {
+    private fun SpotifyPlaylist.toRef(fallbackArtworkUrl: String? = null): PlaylistRef {
         val id = uri.substringAfterLast(':')
         return PlaylistRef(
             name = name,
             trackCount = trackCount,
-            artworkUrl = images.best(300)?.url,
+            artworkUrl = resolveSpotifyImageUrl(images.best(300)?.url) ?: fallbackArtworkUrl,
             owner = owner,
             link = PlaylistLink(provider, id, "https://open.spotify.com/playlist/$id"),
         )
@@ -99,5 +139,27 @@ class SpotifyPlaylistCatalog(
         /** A plain desktop browser, so the short-link service answers with its redirect. */
         const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+        const val COVER_PAGE_SIZE = 100
+        const val MAX_COVER_PAGES = 10
+    }
+}
+
+/**
+ * Turns Spotify's internal `spotify:image:` and `spotify:mosaic:` URIs into HTTPS CDN URLs that
+ * Coil can fetch directly; passes normal `http(s)://` URLs through unchanged.
+ */
+internal fun resolveSpotifyImageUrl(raw: String?): String? {
+    val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return when {
+        value.startsWith("https://") || value.startsWith("http://") -> value
+        value.startsWith("spotify:image:") -> {
+            val id = value.removePrefix("spotify:image:").trim()
+            id.takeIf { it.isNotEmpty() }?.let { "https://i.scdn.co/image/$it" }
+        }
+        value.startsWith("spotify:mosaic:") -> {
+            val parts = value.removePrefix("spotify:mosaic:").split(':').filter { it.isNotBlank() }
+            if (parts.isEmpty()) null else "https://mosaic.scdn.co/300/${parts.joinToString("")}"
+        }
+        else -> null
     }
 }

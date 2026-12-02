@@ -47,6 +47,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.ValenColors
@@ -261,6 +262,23 @@ fun KineticText(
                 val flick = stroke?.let { PathMeasure().apply { setPath(it.flick, false) } }
                 val segment = Path()
                 val thick = 5.dp.toPx()
+                // Precompute each glyph's clip box once per layout instead of 40x per frame.
+                val glyphs = if (result != null) {
+                    val count = result.layoutInput.text.length
+                    ArrayList<KineticGlyph>(count).apply {
+                        for (i in 0 until count) {
+                            val box = result.getBoundingBox(i)
+                            if (box.width <= 0f) continue
+                            val line = result.getLineForOffset(i)
+                            val top = result.getLineTop(line)
+                            val bottom = result.getLineBottom(line)
+                            add(KineticGlyph(i, box.left, box.right, line, top, bottom))
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                val lineCount = result?.lineCount ?: 0
                 onDrawWithContent {
                     if (stroke != null && underline != null && marker.value > 0f) {
                         drawMarker(stroke, measure!!, flick!!, segment, marker.value, drip.value, underline, thick)
@@ -271,19 +289,34 @@ fun KineticText(
                         return@onDrawWithContent
                     }
                     val elapsed = t * span
-                    for (i in 0 until result.layoutInput.text.length) {
-                        val box = result.getBoundingBox(i)
-                        if (box.width <= 0f) continue
-                        val line = result.getLineForOffset(i)
-                        val top = result.getLineTop(line)
-                        val bottom = result.getLineBottom(line)
-                        val local = ((elapsed - i.coerceAtMost(KineticLetters) * Motion.KineticStaggerMs) / Motion.KineticMs)
-                            .coerceIn(0f, 1f)
-                        if (local <= 0f) continue
-                        val eased = Motion.Kinetic.transform(local)
-                        val lineHeight = bottom - top
-                        clipRect(box.left - 1f, top - lineHeight * 0.3f, box.right + 1f, bottom) {
-                            translate(0f, (1f - eased) * lineHeight) { this@onDrawWithContent.drawContent() }
+                    // Batch settled glyphs per line into one clipRect pass; only rising glyphs draw individually.
+                    for (l in 0 until lineCount) {
+                        var settledRight = Float.NEGATIVE_INFINITY
+                        var settledLeft = Float.POSITIVE_INFINITY
+                        var lineTop = 0f
+                        var lineBottom = 0f
+                        for (g in glyphs) {
+                            if (g.line != l) continue
+                            val local = ((elapsed - g.index.coerceAtMost(KineticLetters) * Motion.KineticStaggerMs) / Motion.KineticMs)
+                                .coerceIn(0f, 1f)
+                            if (local <= 0f) continue
+                            val lineHeight = g.bottom - g.top
+                            if (local >= 1f) {
+                                if (g.left < settledLeft) settledLeft = g.left
+                                if (g.right > settledRight) settledRight = g.right
+                                lineTop = g.top
+                                lineBottom = g.bottom
+                            } else {
+                                val eased = Motion.Kinetic.transform(local)
+                                clipRect(g.left - 1f, g.top - lineHeight * 0.3f, g.right + 1f, g.bottom) {
+                                    translate(0f, (1f - eased) * lineHeight) { this@onDrawWithContent.drawContent() }
+                                }
+                            }
+                        }
+                        if (settledRight > settledLeft) {
+                            clipRect(settledLeft - 1f, lineTop, settledRight + 1f, lineBottom) {
+                                this@onDrawWithContent.drawContent()
+                            }
                         }
                     }
                 }
@@ -293,6 +326,15 @@ fun KineticText(
 
 /** Past this many letters the rest of a title rises with the last of them. */
 private const val KineticLetters = 40
+
+private class KineticGlyph(
+    val index: Int,
+    val left: Float,
+    val right: Float,
+    val line: Int,
+    val top: Float,
+    val bottom: Float,
+)
 
 /**
  * The swipe of a marker behind a line of text, drawn on from left to right when [active] turns
@@ -412,12 +454,12 @@ private fun Density.markerStroke(seed: Int, width: Float, y: Float, wobble: Floa
  * area [width] x [height]: a wavering line with drips running ahead of it. Everything above the
  * edge, and inside the drips, is painted. Seeded, so one pour always runs the same way.
  */
-internal fun pourPath(width: Float, height: Float, progress: Float, seed: Int, density: Float, drips: Boolean = true): Path {
+internal fun pourPath(width: Float, height: Float, progress: Float, seed: Int, density: Float, drips: Boolean = true, out: Path = Path()): Path {
     val random = Random(seed)
     val dripMax = 150f * density
     val wave = 10f * density
     val base = -wave * 2f + (height + dripMax + wave * 3f) * progress
-    val path = Path()
+    val path = out.apply { reset() }
     path.moveTo(0f, -1f)
     path.lineTo(width, -1f)
     val steps = 32
@@ -483,10 +525,10 @@ private object GrainTile {
  */
 @Composable
 fun Modifier.pasted(seed: Int, source: MutableInteractionSource): Modifier {
-    val reduced = LocalReducedMotion.current
-    if (reduced) return this
-    val hovered by source.collectIsHoveredAsState()
+    if (LocalReducedMotion.current) return this
     val rest = remember(seed) { (Random(seed).nextFloat() * 2f - 1f) * Motion.PasteDegrees }
+    if (LocalChrome.current.compact) return graphicsLayer { rotationZ = rest }
+    val hovered by source.collectIsHoveredAsState()
     val turn = remember { Animatable(rest) }
     LaunchedEffect(hovered, rest) { turn.animateTo(if (hovered) 0f else rest, Motion.lean()) }
     return graphicsLayer { rotationZ = turn.value }

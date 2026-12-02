@@ -118,7 +118,7 @@ object Glass {
      * at the display's full rate. Behind this blur a 30 Hz sample reads the same; a lone change
      * and the last one of a motion always land at once.
      */
-    val backdropStep = 33.milliseconds
+    val backdropStep = 66.milliseconds
 }
 
 /**

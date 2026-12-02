@@ -474,6 +474,19 @@ object Motion {
     fun <T> liquidLead(): SpringSpec<T> = SpringSpec(stiffness = 900f, dampingRatio = 0.72f)
     fun <T> liquidTrail(): SpringSpec<T> = SpringSpec(stiffness = 240f, dampingRatio = 0.78f)
 
+    /** Liquid droplet waist pinch while travelling, and volume-preserving landing squash. */
+    const val DropletPinchMax = 0.15f
+    const val DropletBulgeX = 0.032f
+    const val DropletBulgeY = 0.048f
+
+    /** Gooey scroll physics for the sidebar playlist list. */
+    val GooeyScrollLag = 9.dp
+    const val GooeyScrollStretchY = 0.055f
+    const val GooeyScrollSquashX = 0.022f
+    val GooeyOverscrollMax = 26.dp
+    const val GooeySettleMs = 95L
+    const val SidebarScrollbarFadeMs = 900L
+
     /** Covers leaning toward the pointer and back, and the stage cover breathing with play/pause. */
     fun <T> lean(): SpringSpec<T> = SpringSpec(stiffness = 260f, dampingRatio = 0.72f)
 

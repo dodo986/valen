@@ -78,7 +78,7 @@ fun PlayerBar(
     isBuffering: Boolean,
     canSkipPrevious: Boolean,
     canSkipNext: Boolean,
-    positionMs: Long,
+    positionMs: () -> Long,
     durationMs: Long,
     volume: Float,
     tones: ArtworkTones,
@@ -180,7 +180,7 @@ fun PlayerBar(
             )
             if (showRail) {
                 Spacer(Modifier.width(Space.step3))
-                InlineSeek(
+                InlineSeekHost(
                     positionMs = positionMs,
                     durationMs = durationMs,
                     onSeek = onSeek,
@@ -233,6 +233,23 @@ fun PlayerBar(
     }
     }
     }
+}
+
+@Composable
+private fun InlineSeekHost(
+    positionMs: () -> Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    showTimes: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    InlineSeek(
+        positionMs = positionMs(),
+        durationMs = durationMs,
+        onSeek = onSeek,
+        showTimes = showTimes,
+        modifier = modifier,
+    )
 }
 
 @Composable

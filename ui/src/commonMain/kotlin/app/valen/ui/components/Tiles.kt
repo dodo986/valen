@@ -33,6 +33,7 @@ import app.valen.ui.menu.MenuOrigin
 import app.valen.ui.menu.MoreButton
 import app.valen.ui.menu.rememberSongMenuOpener
 import app.valen.ui.menu.songMenuOnRightClick
+import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
@@ -96,7 +97,8 @@ fun ShelfCard(
     modifier: Modifier = Modifier,
 ) {
     val source = rememberInteraction()
-    val hovered by source.collectIsHoveredAsState()
+    val compact = LocalChrome.current.compact
+    val hovered = if (compact) false else source.collectIsHoveredAsState().value
     val mark by animateFloatAsState(
         targetValue = if (hovered) 1f else 0f,
         animationSpec = Motion.press(),

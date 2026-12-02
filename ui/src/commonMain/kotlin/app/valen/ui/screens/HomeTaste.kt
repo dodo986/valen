@@ -71,6 +71,25 @@ class HomeFeed {
     /** What "For you" has already shown lately: a rebuild prefers songs it has not offered yet. */
     internal var shown: Set<String> = emptySet()
     var loading by mutableStateOf(false)
+
+    // Cached across Home visits so returning from another tab never rebuilds Taste on Frame 1.
+    private var tasteKey: Any? = null
+    private var cachedTaste: app.valen.core.Taste? = null
+    internal var cachedArtists: List<String> = emptyList()
+    internal var cachedRepeat: List<Track> = emptyList()
+
+    internal fun tasteFor(
+        key: Any,
+        coordinator: PlaybackCoordinator,
+    ): app.valen.core.Taste {
+        cachedTaste?.takeIf { tasteKey == key }?.let { return it }
+        val built = coordinator.taste()
+        tasteKey = key
+        cachedTaste = built
+        cachedArtists = built.topArtists(12)
+        cachedRepeat = built.onRepeat(12)
+        return built
+    }
 }
 
 val LocalHomeFeed = staticCompositionLocalOf { HomeFeed() }
@@ -93,7 +112,28 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
     val browser = LocalBrowser.current
     val settings by coordinator.settings.collectAsState()
     val log by coordinator.stats.log.collectAsState()
-    val taste = remember(log.plays, log.songs.size, log.skips, settings.favouriteArtists, settings.favouriteSongs) { coordinator.taste() }
+    val tasteKey = remember(
+        log.plays,
+        log.totalMs,
+        log.songs.size,
+        log.skips,
+        settings.favouriteArtists,
+        settings.favouriteSongs,
+        settings.dislikedArtists,
+        settings.hiddenTracks,
+    ) {
+        listOf(
+            log.plays,
+            log.totalMs,
+            log.songs.size,
+            log.skips,
+            settings.favouriteArtists,
+            settings.favouriteSongs,
+            settings.dislikedArtists,
+            settings.hiddenTracks,
+        )
+    }
+    val taste = remember(tasteKey) { feed.tasteFor(tasteKey, coordinator) }
     val seed = settings.favouriteArtists to settings.favouriteSongs.map { it.key }
 
     // Made again every few songs (and when the favourites change), so it follows what is played now.
@@ -142,7 +182,7 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
         Spacer(Modifier.height(Space.step8))
     }
 
-    val artists = taste.topArtists(12)
+    val artists = feed.cachedArtists
     if (artists.isNotEmpty()) {
         SectionHeader(title = "Your artists", modifier = Modifier.arrive(startIndex + 2, ItemArrival.Swing))
         Spacer(Modifier.height(Space.step2))
@@ -168,7 +208,7 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
         Spacer(Modifier.height(Space.step8))
     }
 
-    val repeat = taste.onRepeat(12)
+    val repeat = feed.cachedRepeat
     if (repeat.size >= 3) {
         SectionHeader(title = "On repeat", modifier = Modifier.arrive(startIndex + 4, ItemArrival.Swing))
         Spacer(Modifier.height(Space.step2))

@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -60,6 +61,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import app.valen.ui.theme.Glass
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
@@ -277,8 +279,8 @@ private fun BoxScope.GlassBackdrop(
     val bend = with(density) { Glass.refraction.toPx() }
     val depth = with(density) { Glass.rimDepth.toPx() }
     val cornerPx = corner?.let { with(density) { it.toPx() } }
-    // The blur reaches about two radii, and the rim bends in from up to [bend] outside the shape.
-    val bleed = (blur * 2f + bend).roundToInt()
+    // The blur sigma is blur / 2f; 2.5σ (~1.25 * blur) plus bend covers the blur tail and rim refraction.
+    val bleed = (blur * 1.25f + bend).roundToInt()
     val cache = remember { EffectCache() }
     // The page is sampled at most every [Glass.backdropStep] while it moves: a pour or a scroll
     // redraws the wall every frame, and following each one re-blurred the whole backdrop behind
@@ -290,7 +292,8 @@ private fun BoxScope.GlassBackdrop(
         snapshotFlow { backdrop.frame }.collect {
             val wait = Glass.backdropStep - last.elapsedNow()
             if (wait > Duration.ZERO) delay(wait)
-            seen = backdrop.frame
+            val latest = backdrop.frame
+            if (seen != latest) seen = latest
             last = TimeSource.Monotonic.markNow()
         }
     }
@@ -313,7 +316,9 @@ private fun BoxScope.GlassBackdrop(
                 @Suppress("UNUSED_VARIABLE")
                 val frame = seen
                 val shift = backdrop.origin - (position() - Offset(bleed.toFloat(), bleed.toFloat()))
-                translate(shift.x, shift.y) { drawLayer(layer) }
+                clipRect(0f, 0f, size.width, size.height) {
+                    translate(shift.x, shift.y) { drawLayer(layer) }
+                }
             },
     )
     // The veil is a flat colour over the blurred page, drawn plain: through the lens it cost an
@@ -446,50 +451,176 @@ private fun DrawScope.drawOrbit(outline: Outline, measure: PathMeasure, phase: F
 
 /**
  * The droplet that marks where you are inside a glass panel: a smaller, brighter lens with its
- * own rim light. [stretch] is how far it is drawn out along its path while moving (0 at rest).
+ * own rim light, curved dome sheen, internal caustic return, and directional meniscus glow.
+ * [stretch] draws it out along its path; [pinch] curves its side walls inward like surface tension;
+ * [bulge] gives a volume-preserving settle squash when landing; [leadBias] (-1..1) gathers liquid
+ * light toward the leading end; and [glint] highlights the rim under the pointer.
  */
 internal fun DrawScope.drawDroplet(
     rect: Rect,
     stretch: Float = 0f,
     vertical: Boolean = true,
     alpha: Float = 1f,
+    pinch: Float = 0f,
+    bulge: Float = 0f,
+    leadBias: Float = 0f,
+    glint: Offset? = null,
 ) {
-    if (alpha <= 0f || rect.width <= 0f || rect.height <= 0f) return
+    val clampedAlpha = alpha.coerceIn(0f, 1f)
+    if (clampedAlpha <= 0f || rect.width <= 0f || rect.height <= 0f) return
     val grow = 1f + stretch
     val thin = 1f - stretch * 0.22f
-    val w = if (vertical) rect.width * thin else rect.width * grow
-    val h = if (vertical) rect.height * grow else rect.height * thin
+    var w = if (vertical) rect.width * thin else rect.width * grow
+    var h = if (vertical) rect.height * grow else rect.height * thin
+    if (bulge != 0f) {
+        if (vertical) {
+            w *= (1f + Motion.DropletBulgeX * bulge)
+            h *= (1f - Motion.DropletBulgeY * bulge)
+        } else {
+            w *= (1f - Motion.DropletBulgeY * bulge)
+            h *= (1f + Motion.DropletBulgeX * bulge)
+        }
+    }
     val c = rect.center
     val r = Rect(c.x - w / 2f, c.y - h / 2f, c.x + w / 2f, c.y + h / 2f)
-    val radius = minOf(r.width, r.height) / 2f
-    val round = RoundRect(r, CornerRadius(radius, radius))
-    val path = Path().apply { addRoundRect(round) }
-    drawPath(path, ValenColors.GlassLens.copy(alpha = ValenColors.GlassLens.alpha * alpha))
+    val base = ValenColors.GlassLens
+    val fillBrush = Brush.verticalGradient(
+        0f to base.copy(alpha = (base.alpha * 0.92f * clampedAlpha).coerceAtMost(1f)),
+        0.5f to base.copy(alpha = (base.alpha * 1.08f * clampedAlpha).coerceAtMost(1f)),
+        1f to base.copy(alpha = (base.alpha * 0.88f * clampedAlpha).coerceAtMost(1f)),
+        startY = r.top,
+        endY = r.bottom,
+    )
+    val bias = leadBias.coerceIn(-1f, 1f)
+    val glowAlpha = ((0.14f + 0.14f * kotlin.math.abs(bias)) * clampedAlpha).coerceAtMost(1f)
+    val glowCenter = Offset(r.center.x, r.center.y + bias * (r.height * 0.32f))
+    val glowRadius = maxOf(r.width, r.height) * 0.62f
+    val glowBrush = Brush.radialGradient(
+        0f to ValenColors.Primary.copy(alpha = glowAlpha),
+        1f to Color.Transparent,
+        center = glowCenter,
+        radius = glowRadius.coerceAtLeast(1f),
+    )
+    val domeBrush = Brush.verticalGradient(
+        0f to ValenColors.GlassSheen.copy(alpha = (ValenColors.GlassSheen.alpha * 1.7f * clampedAlpha).coerceAtMost(1f)),
+        0.52f to Color.Transparent,
+        startY = r.top,
+        endY = r.bottom,
+    )
+    val causticBrush = Brush.verticalGradient(
+        0.78f to Color.Transparent,
+        1f to ValenColors.GlassSpecular.copy(alpha = 0.18f * clampedAlpha),
+        startY = r.top,
+        endY = r.bottom,
+    )
+    val rimBrush = Brush.verticalGradient(
+        0f to ValenColors.GlassSpecular.copy(alpha = 0.85f * clampedAlpha),
+        0.35f to ValenColors.GlassEdge.copy(alpha = 0.6f * clampedAlpha),
+        0.75f to ValenColors.GlassEdge.copy(alpha = 0.6f * clampedAlpha),
+        1f to ValenColors.GlassSpecular.copy(alpha = 0.38f * clampedAlpha),
+        startY = r.top,
+        endY = r.bottom,
+    )
+    val hair = 1.15.dp.toPx()
+
+    // Simple unpinched pills (BottomNav and resting/hovered pills) avoid Path allocation and clipPath.
+    if (!vertical || pinch < 0.005f) {
+        val radius = minOf(r.width, r.height) / 2f
+        val cr = CornerRadius(radius, radius)
+        drawRoundRect(fillBrush, r.topLeft, r.size, cr)
+        drawRoundRect(glowBrush, r.topLeft, r.size, cr)
+        drawRoundRect(domeBrush, r.topLeft, r.size, cr)
+        drawRoundRect(causticBrush, r.topLeft, r.size, cr)
+        drawRoundRect(rimBrush, r.topLeft, r.size, cr, style = Stroke(hair))
+        if (glint != null) {
+            val glintRadius = 72.dp.toPx()
+            drawRoundRect(
+                Brush.radialGradient(
+                    0f to ValenColors.GlassSpecular.copy(alpha = 0.72f * clampedAlpha),
+                    1f to Color.Transparent,
+                    center = glint,
+                    radius = glintRadius,
+                ),
+                topLeft = r.topLeft,
+                size = r.size,
+                cornerRadius = cr,
+                style = Stroke(1.6.dp.toPx()),
+            )
+        }
+        return
+    }
+
+    val path = liquidCapsulePath(r, vertical, pinch)
+    drawPath(path, fillBrush)
     clipPath(path) {
-        drawRect(
-            Brush.verticalGradient(
-                0f to ValenColors.GlassSheen.copy(alpha = ValenColors.GlassSheen.alpha * alpha * 1.4f),
-                0.6f to Color.Transparent,
-                startY = r.top,
-                endY = r.bottom,
+        drawRect(glowBrush, topLeft = r.topLeft, size = r.size)
+        drawRect(domeBrush, topLeft = r.topLeft, size = r.size)
+        drawRect(causticBrush, topLeft = r.topLeft, size = r.size)
+    }
+    drawPath(path, rimBrush, style = Stroke(hair))
+    if (glint != null) {
+        val glintRadius = 72.dp.toPx()
+        drawPath(
+            path,
+            Brush.radialGradient(
+                0f to ValenColors.GlassSpecular.copy(alpha = 0.72f * clampedAlpha),
+                1f to Color.Transparent,
+                center = glint,
+                radius = glintRadius,
             ),
-            topLeft = r.topLeft,
-            size = r.size,
+            style = Stroke(1.6.dp.toPx()),
         )
     }
-    val hair = 1.dp.toPx()
-    drawPath(
-        path,
-        Brush.verticalGradient(
-            0f to ValenColors.GlassSpecular.copy(alpha = 0.75f * alpha),
-            0.45f to Color.Transparent,
-            0.8f to Color.Transparent,
-            1f to ValenColors.GlassSpecular.copy(alpha = 0.3f * alpha),
-            startY = r.top,
-            endY = r.bottom,
-        ),
-        style = Stroke(hair),
-    )
+}
+
+private fun DrawScope.liquidCapsulePath(r: Rect, vertical: Boolean, pinch: Float): Path {
+    val p = pinch.coerceIn(0f, Motion.DropletPinchMax)
+    if (!vertical || p < 0.005f) {
+        val radius = minOf(r.width, r.height) / 2f
+        return Path().apply { addRoundRect(RoundRect(r, CornerRadius(radius, radius))) }
+    }
+    val t = (p / Motion.DropletPinchMax).coerceIn(0f, 1f)
+    val capR = minOf(r.width * 0.5f, lerp(r.height * 0.5f, minOf(r.height * 0.34f, 24.dp.toPx()), t))
+    val yTop = r.top + capR
+    val yBot = r.bottom - capR
+    val halfWall = (yBot - yTop) * 0.5f
+    val inset = minOf(r.width * 0.5f * p, 14.dp.toPx())
+    if (halfWall <= 0.5f || inset <= 0.25f) {
+        val radius = minOf(r.width, r.height) / 2f
+        return Path().apply { addRoundRect(RoundRect(r, CornerRadius(radius, radius))) }
+    }
+    val cy = r.center.y
+    val d = capR * 2f
+    return Path().apply {
+        moveTo(r.left + capR, r.top)
+        lineTo(r.right - capR, r.top)
+        arcTo(Rect(r.right - d, r.top, r.right, r.top + d), -90f, 90f, false)
+        cubicTo(
+            r.right, yTop + halfWall * 0.45f,
+            r.right - inset, cy - halfWall * 0.45f,
+            r.right - inset, cy,
+        )
+        cubicTo(
+            r.right - inset, cy + halfWall * 0.45f,
+            r.right, yBot - halfWall * 0.45f,
+            r.right, yBot,
+        )
+        arcTo(Rect(r.right - d, r.bottom - d, r.right, r.bottom), 0f, 90f, false)
+        lineTo(r.left + capR, r.bottom)
+        arcTo(Rect(r.left, r.bottom - d, r.left + d, r.bottom), 90f, 90f, false)
+        cubicTo(
+            r.left, yBot - halfWall * 0.45f,
+            r.left + inset, cy + halfWall * 0.45f,
+            r.left + inset, cy,
+        )
+        cubicTo(
+            r.left + inset, cy - halfWall * 0.45f,
+            r.left, yTop + halfWall * 0.45f,
+            r.left, yTop,
+        )
+        arcTo(Rect(r.left, r.top, r.left + d, r.top + d), 180f, 90f, false)
+        close()
+    }
 }
 
 /**

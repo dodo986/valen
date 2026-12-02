@@ -37,6 +37,7 @@ class PageMemory {
     /** Starts [key]'s page scrolled to [px] (the screenshot run's `VALEN_CAPTURE_SCROLL`). */
     fun startScrolled(key: String, px: Int) {
         scrolls[key] = ScrollState(px)
+        lists[key] = LazyListState(firstVisibleItemScrollOffset = px)
     }
 
     fun list(key: String): LazyListState = lists.getOrPut(key) { LazyListState() }

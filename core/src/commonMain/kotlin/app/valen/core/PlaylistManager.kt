@@ -96,15 +96,24 @@ class PlaylistManager(
                 error = null,
             )
         )
-        val choices = accountPlaylists(provider)
-        _accounts.value = _accounts.value + (
-            provider to AccountPlaylists(
-                provider = provider,
-                playlists = if (choices.error != null) current?.playlists.orEmpty() else choices.playlists,
-                loading = false,
-                error = choices.error,
+        try {
+            val choices = accountPlaylists(provider)
+            _accounts.value = _accounts.value + (
+                provider to AccountPlaylists(
+                    provider = provider,
+                    playlists = if (choices.error != null) current?.playlists.orEmpty() else choices.playlists,
+                    loading = false,
+                    error = choices.error,
+                )
             )
-        )
+        } catch (e: CancellationException) {
+            _accounts.value = if (current != null) {
+                _accounts.value + (provider to current.copy(loading = false))
+            } else {
+                _accounts.value - provider
+            }
+            throw e
+        }
     }
 
     /**

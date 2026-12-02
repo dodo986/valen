@@ -64,6 +64,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -147,8 +148,9 @@ fun PlaylistsScreen(
     val connected = remember(sessions) {
         sessions.filterValues { it is SessionState.Connected }.keys
     }
+    val scope = LocalAppScope.current
     LaunchedEffect(connected) {
-        manager.loadAccounts(connected)
+        scope.launch { manager.loadAccounts(connected) }
     }
 
     // Which list is open survives a trip to the player and back, like the scroll inside it.
@@ -156,7 +158,6 @@ fun PlaylistsScreen(
     var openRef by rememberPageValue<PlaylistRef?>("playlists.openRef", null)
     val open = all.firstOrNull { it.id == openId }
     val promoted = openRef?.let { ref -> all.firstOrNull { it.source?.key == ref.sourceKey } }
-    val scope = LocalAppScope.current
     when {
         open != null -> PlaylistDetail(
             coordinator = coordinator,
@@ -224,7 +225,8 @@ private fun PlaylistList(
     onCreate: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val compact = LocalChrome.current.compact
+    val chrome = LocalChrome.current
+    val compact = chrome.compact
     // A sleeve being named stays on the shelf across a trip elsewhere, like the scroll.
     var creating by rememberPageValue("playlists.creating", false)
     var query by rememberPageValue("playlists.query", "")
@@ -259,90 +261,172 @@ private fun PlaylistList(
             QuietButton(label = "Import", onClick = onImport, small = true)
         }
     }
-    ScrollPage(key = "playlists", modifier = modifier
-            .fillMaxSize()) {
-        ContentColumn {
-            PageTop()
-            PageTitle(title = "Playlists", trailing = if (compact) null else actions)
-            Spacer(Modifier.height(Space.step2))
-            Text(
-                text = "Lists you make, playlists from your signed-in accounts, and the ones you import. Their songs play from whichever service has them.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = ValenColors.Text2,
-                modifier = Modifier.widthIn(max = 560.dp),
-            )
-            if (compact) {
-                Spacer(Modifier.height(Space.step4))
-                actions()
-            }
-            if (totalCount >= 6 || query.isNotBlank()) {
-                Spacer(Modifier.height(Space.step6))
-                SearchField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = "Search playlists",
-                    onClear = { query = "" },
-                    modifier = Modifier.widthIn(max = 520.dp),
-                )
-            }
-            Spacer(Modifier.height(Space.step8))
-            if (playlists.isEmpty() && !creating && !hasAccountActivity) {
-                EmptyState(
-                    title = "No playlists yet",
-                    body = "Make one and add songs to it from anywhere, sign in to a service, or import a link or file.",
-                    actionLabel = "New playlist",
-                    onAction = { creating = true },
-                )
-            } else {
-                if (filteredLibrary.isNotEmpty() || creating) {
-                    PlaylistGrid(
-                        playlists = filteredLibrary,
-                        creating = creating,
-                        onCreate = { name ->
-                            creating = false
-                            onCreate(name)
-                        },
-                        onCancel = { creating = false },
-                        onOpen = onOpen,
-                    )
-                } else if (typed.isNotEmpty() && accountSections.all { it.filtered.isEmpty() && !it.loading }) {
+
+    val listState = rememberPageList("playlists")
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val gap = Space.step4
+        val contentWidth = (maxWidth - chrome.start - chrome.gutter * 2).coerceAtLeast(0.dp)
+        val columns = (contentWidth / 280.dp).toInt().coerceIn(2, 7)
+        val cardSize = ((contentWidth - gap * (columns - 1)) / columns).coerceAtLeast(80.dp)
+        val libraryCells: List<Playlist?> = remember(filteredLibrary, creating) {
+            (if (creating) listOf(null) else emptyList<Playlist?>()) + filteredLibrary
+        }
+        val libraryRows = remember(libraryCells, columns) { libraryCells.chunked(columns) }
+        val accountRows = remember(accountSections, columns) {
+            accountSections.associate { it.provider to it.filtered.chunked(columns) }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(key = "header") {
+                ContentColumn {
+                    PageTop()
+                    PageTitle(title = "Playlists", trailing = if (compact) null else actions)
+                    Spacer(Modifier.height(Space.step2))
                     Text(
-                        text = "No playlists match “$typed”.",
+                        text = "Lists you make, playlists from your signed-in accounts, and the ones you import. Their songs play from whichever service has them.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = ValenColors.Text3,
+                        color = ValenColors.Text2,
+                        modifier = Modifier.widthIn(max = 560.dp),
                     )
-                }
-                accountSections.forEach { section ->
-                    if (!section.loading && section.error == null && section.filtered.isEmpty()) return@forEach
+                    if (compact) {
+                        Spacer(Modifier.height(Space.step4))
+                        actions()
+                    }
+                    if (totalCount >= 6 || query.isNotBlank()) {
+                        Spacer(Modifier.height(Space.step6))
+                        SearchField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = "Search playlists",
+                            onClear = { query = "" },
+                            modifier = Modifier.widthIn(max = 520.dp),
+                        )
+                    }
                     Spacer(Modifier.height(Space.step8))
-                    SectionHeader(
-                        title = section.provider.label,
-                        trailing = {
-                            IconTap(
-                                icon = Icons.Rounded.Refresh,
-                                label = "Refresh ${section.provider.label} playlists",
-                                onClick = { onRefreshAccount(section.provider) },
-                                tint = ValenColors.Text2,
-                            )
-                        },
-                    )
-                    Spacer(Modifier.height(Space.step3))
-                    when {
-                        section.loading && section.filtered.isEmpty() -> SkeletonRows(count = 3)
-                        section.error != null && section.filtered.isEmpty() -> {
-                            InlineError(section.error)
-                            Spacer(Modifier.height(Space.step2))
-                            QuietButton(label = "Try again", small = true, onClick = { onRefreshAccount(section.provider) })
-                        }
-                        section.filtered.isNotEmpty() -> PlaylistRefGrid(
-                            refs = section.filtered,
-                            onOpen = onOpenRef,
+                }
+            }
+
+            if (playlists.isEmpty() && !creating && !hasAccountActivity) {
+                item(key = "empty") {
+                    ContentColumn {
+                        EmptyState(
+                            title = "No playlists yet",
+                            body = "Make one and add songs to it from anywhere, sign in to a service, or import a link or file.",
+                            actionLabel = "New playlist",
+                            onAction = { creating = true },
                         )
                     }
                 }
+            } else {
+                if (libraryRows.isNotEmpty()) {
+                    itemsIndexed(libraryRows, key = { r, _ -> "lib:$r" }) { r, row ->
+                        ContentColumn {
+                            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                                row.forEachIndexed { c, playlist ->
+                                    if (playlist == null) {
+                                        NewPlaylistCard(
+                                            size = cardSize,
+                                            onCreate = { name ->
+                                                creating = false
+                                                onCreate(name)
+                                            },
+                                            onCancel = { creating = false },
+                                        )
+                                    } else {
+                                        key(playlist.id) {
+                                            PlaylistCard(
+                                                modifier = Modifier.arrive(r * columns + c, ItemArrival.Slap),
+                                                playlist = playlist,
+                                                size = cardSize,
+                                                onClick = { onOpen(playlist) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(Space.step8))
+                        }
+                    }
+                } else if (typed.isNotEmpty() && accountSections.all { it.filtered.isEmpty() && !it.loading }) {
+                    item(key = "no-match") {
+                        ContentColumn {
+                            Text(
+                                text = "No playlists match “$typed”.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ValenColors.Text3,
+                            )
+                        }
+                    }
+                }
+
+                accountSections.forEach { section ->
+                    if (!section.loading && section.error == null && section.filtered.isEmpty()) return@forEach
+                    val pid = section.provider.name
+                    item(key = "sec:$pid:hdr") {
+                        ContentColumn {
+                            SectionHeader(
+                                title = section.provider.label,
+                                trailing = {
+                                    IconTap(
+                                        icon = Icons.Rounded.Refresh,
+                                        label = "Refresh ${section.provider.label} playlists",
+                                        onClick = { onRefreshAccount(section.provider) },
+                                        tint = ValenColors.Text2,
+                                    )
+                                },
+                            )
+                            Spacer(Modifier.height(Space.step3))
+                        }
+                    }
+                    when {
+                        section.loading && section.filtered.isEmpty() -> {
+                            item(key = "sec:$pid:skel") {
+                                ContentColumn {
+                                    SkeletonRows(count = 3)
+                                    Spacer(Modifier.height(Space.step8))
+                                }
+                            }
+                        }
+                        section.error != null && section.filtered.isEmpty() -> {
+                            item(key = "sec:$pid:err") {
+                                ContentColumn {
+                                    InlineError(section.error)
+                                    Spacer(Modifier.height(Space.step2))
+                                    QuietButton(label = "Try again", small = true, onClick = { onRefreshAccount(section.provider) })
+                                    Spacer(Modifier.height(Space.step8))
+                                }
+                            }
+                        }
+                        else -> {
+                            val rows = accountRows[section.provider].orEmpty()
+                            itemsIndexed(rows, key = { r, _ -> "acc:$pid:$r" }) { r, row ->
+                                ContentColumn {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                                        row.forEachIndexed { c, ref ->
+                                            key(ref.sourceKey) {
+                                                PlaylistCard(
+                                                    modifier = Modifier.arrive(r * columns + c, ItemArrival.Slap),
+                                                    ref = ref,
+                                                    size = cardSize,
+                                                    onClick = { onOpenRef(ref) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(Space.step8))
+                                }
+                            }
+                        }
+                    }
+                }
             }
+
+            item(key = "bottom") { PageBottom() }
         }
-        PageBottom()
+        PageScrollbar(listState, Modifier.align(Alignment.CenterEnd).pageScrollbar())
     }
 }
 
@@ -350,73 +434,6 @@ private fun PlaylistList(
 internal fun listMatches(ref: PlaylistRef, query: String): Boolean =
     ref.name.contains(query, ignoreCase = true) ||
         ref.owner?.contains(query, ignoreCase = true) == true
-
-/** Covers on shelves for live signed-in account playlists. */
-@Composable
-private fun PlaylistRefGrid(
-    refs: List<PlaylistRef>,
-    onOpen: (PlaylistRef) -> Unit,
-) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val gap = Space.step4
-        val columns = (maxWidth / 280.dp).toInt().coerceIn(2, 7)
-        val size = (maxWidth - gap * (columns - 1)) / columns
-        Column(verticalArrangement = Arrangement.spacedBy(Space.step8)) {
-            refs.chunked(columns).forEachIndexed { r, row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    row.forEachIndexed { c, ref ->
-                        key(ref.sourceKey) {
-                            PlaylistCard(
-                                modifier = Modifier.arrive(r * columns + c, ItemArrival.Slap),
-                                ref = ref,
-                                size = size,
-                                onClick = { onOpen(ref) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Covers on shelves: the grid earns a column for every 280dp the window gives it. */
-@Composable
-private fun PlaylistGrid(
-    playlists: List<Playlist>,
-    creating: Boolean,
-    onCreate: (String) -> Unit,
-    onCancel: () -> Unit,
-    onOpen: (Playlist) -> Unit,
-) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val gap = Space.step4
-        val columns = (maxWidth / 280.dp).toInt().coerceIn(2, 7)
-        val size = (maxWidth - gap * (columns - 1)) / columns
-        // The new sleeve takes the first place on the shelf while it is being named.
-        val cells: List<Playlist?> = (if (creating) listOf(null) else emptyList<Playlist?>()) + playlists
-        Column(verticalArrangement = Arrangement.spacedBy(Space.step8)) {
-            cells.chunked(columns).forEachIndexed { r, row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    row.forEachIndexed { c, playlist ->
-                        if (playlist == null) {
-                            NewPlaylistCard(size = size, onCreate = onCreate, onCancel = onCancel)
-                        } else {
-                            key(playlist.id) {
-                                PlaylistCard(
-                                    modifier = Modifier.arrive(r * columns + c, ItemArrival.Slap),
-                                    playlist = playlist,
-                                    size = size,
-                                    onClick = { onOpen(playlist) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 /**
  * A new list, made on the shelf itself: a blank sleeve in the container tone is slapped down and

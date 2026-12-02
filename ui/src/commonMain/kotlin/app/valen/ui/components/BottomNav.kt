@@ -45,9 +45,9 @@ import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Phone navigation: a capsule of liquid glass floating at the bottom, as wide as its places need
@@ -87,24 +87,46 @@ internal fun BottomNavRow(
     val reduced = LocalReducedMotion.current
     val left = remember { Animatable(0f) }
     val right = remember { Animatable(0f) }
+    var previousSelected by remember { mutableStateOf(selected) }
     val dropletAlpha by animateFloatAsState(
         targetValue = if (selected >= 0) 1f else 0f,
         animationSpec = if (reduced) Motion.fade() else Motion.standard(),
         label = "dropletAlpha",
     )
     LaunchedEffect(selected, reduced) {
-        snapshotFlow { bounds[selected] }.collectLatest { target ->
-            if (target == null) return@collectLatest
+        if (selected < 0) return@LaunchedEffect
+        val dirForward = if (selected != previousSelected && previousSelected >= 0) {
+            selected > previousSelected
+        } else {
+            null
+        }
+        previousSelected = selected
+        var leftJob: Job? = null
+        var rightJob: Job? = null
+        var targetLeft = Float.NaN
+        var targetRight = Float.NaN
+        snapshotFlow { bounds[selected] }.collect { target ->
+            if (target == null) return@collect
             val first = left.value == 0f && right.value == 0f
             if (first || reduced) {
+                leftJob?.cancel()
+                rightJob?.cancel()
+                targetLeft = target.left
+                targetRight = target.right
                 left.snapTo(target.left)
                 right.snapTo(target.right)
-                return@collectLatest
+                return@collect
             }
-            val forward = target.left > left.value
-            coroutineScope {
-                launch { left.animateTo(target.left, if (forward) Motion.liquidTrail() else Motion.liquidLead()) }
-                launch { right.animateTo(target.right, if (forward) Motion.liquidLead() else Motion.liquidTrail()) }
+            val forward = dirForward ?: (target.left > left.value)
+            if (targetLeft.isNaN() || abs(target.left - targetLeft) >= 0.5f) {
+                targetLeft = target.left
+                leftJob?.cancel()
+                leftJob = launch { left.animateTo(target.left, if (forward) Motion.liquidTrail() else Motion.liquidLead()) }
+            }
+            if (targetRight.isNaN() || abs(target.right - targetRight) >= 0.5f) {
+                targetRight = target.right
+                rightJob?.cancel()
+                rightJob = launch { right.animateTo(target.right, if (forward) Motion.liquidLead() else Motion.liquidTrail()) }
             }
         }
     }
@@ -131,7 +153,10 @@ internal fun BottomNavRow(
                 selected = index == selected,
                 onClick = { onNavigate(route) },
                 // In the row's own coordinates, which are the ones its droplet is drawn in.
-                modifier = Modifier.onGloballyPositioned { bounds[index] = it.boundsInParent() },
+                modifier = Modifier.onGloballyPositioned {
+                    val rect = it.boundsInParent()
+                    if (bounds[index] != rect) bounds[index] = rect
+                },
             )
         }
     }
@@ -194,8 +219,8 @@ private fun BottomNavItem(
         )
         AnimatedVisibility(
             visible = selected,
-            enter = if (reduced) fadeIn(Motion.fade()) else expandHorizontally(Motion.liquid()) + fadeIn(Motion.standard()),
-            exit = if (reduced) fadeOut(Motion.fade()) else shrinkHorizontally(Motion.exit()) + fadeOut(Motion.exit()),
+            enter = if (reduced) fadeIn(Motion.fade()) else expandHorizontally(Motion.chrome()) + fadeIn(Motion.standard()),
+            exit = if (reduced) fadeOut(Motion.fade()) else shrinkHorizontally(Motion.chrome()) + fadeOut(Motion.exit()),
         ) {
             Text(
                 text = route.label,

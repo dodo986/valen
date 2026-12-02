@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -101,6 +102,22 @@ fun Modifier.noteReach(): Modifier = pointerInput(Unit) {
     }
 }
 
+/** Reusable scratch paths and paints for one page arrival so draw frames do not allocate native objects. */
+internal class ArrivalBuffers {
+    val clip: Path = Path()
+    val lead: Path = Path()
+    val aux: Path = Path()
+    val layerPaint: Paint = Paint()
+    val srcInPaint: Paint = Paint().apply { blendMode = BlendMode.SrcIn }
+    val stripPaths: MutableList<Path> = ArrayList()
+    val stripClears: MutableList<Float> = ArrayList()
+    val edgeStarts: MutableList<Offset> = ArrayList()
+    val edgeEnds: MutableList<Offset> = ArrayList()
+    val edgeClears: MutableList<Float> = ArrayList()
+    val halftoneCentres: MutableList<Offset> = ArrayList()
+    val halftoneGrown: MutableList<Float> = ArrayList()
+}
+
 /**
  * Draws a page arriving by [arrival] at [progress] (0 nothing yet, 1 settled). The new page is
  * painted solid inside what has been revealed, and the tool's own mark (wet paint, spatter, a
@@ -115,6 +132,7 @@ internal fun ContentDrawScope.drawArrival(
     paint: Color,
     origin: Offset,
     reach: Offset? = null,
+    buffers: ArrivalBuffers = ArrivalBuffers(),
 ) {
     if (progress >= 1f) {
         drawContent()
@@ -130,8 +148,8 @@ internal fun ContentDrawScope.drawArrival(
     }
     when (arrival) {
         PageArrival.Pour -> {
-            drawPath(pourPath(w, h, (progress + Motion.PourLead).coerceAtMost(1f), seed, density), paint)
-            clipPath(pourPath(w, h, progress, seed, density, drips = false)) { page() }
+            drawPath(pourPath(w, h, (progress + Motion.PourLead).coerceAtMost(1f), seed, density, out = buffers.lead), paint)
+            clipPath(pourPath(w, h, progress, seed, density, drips = false, out = buffers.clip)) { page() }
         }
 
         PageArrival.Spray -> {
@@ -139,31 +157,33 @@ internal fun ContentDrawScope.drawArrival(
             val r = farthest(at, w, h) * 1.08f * progress
             // Spatter flies ahead of the can's edge: dots that land further out the faster it sprays.
             val random = Random(seed)
-            repeat(140) {
+            val spreadPx = 90.dp.toPx()
+            repeat(64) {
                 val angle = random.nextFloat() * TwoPi
-                val out = r + (random.nextFloat() * random.nextFloat()) * 90.dp.toPx()
-                val dot = (1.2f + random.nextFloat() * 4.5f) * density
+                val out = r + (random.nextFloat() * random.nextFloat()) * spreadPx
+                val dot = (1.4f + random.nextFloat() * 4.8f) * density
                 drawCircle(paint, radius = dot, center = Offset(at.x + cos(angle) * out, at.y + sin(angle) * out))
             }
             drawCircle(paint, radius = r + 10.dp.toPx(), center = at)
-            clipPath(Path().apply { addOval(Rect(at, r)) }) { page() }
+            val oval = buffers.clip.apply { reset(); addOval(Rect(at, r)) }
+            clipPath(oval) { page() }
         }
 
-        PageArrival.Splat -> drawSplat(reach ?: Offset((origin.x + w) / 2f, h * 0.4f), progress, seed, paint, page)
+        PageArrival.Splat -> drawSplat(reach ?: Offset((origin.x + w) / 2f, h * 0.4f), progress, seed, paint, buffers, page)
 
-        PageArrival.Roller, PageArrival.RollerBack -> drawRoller(arrival == PageArrival.RollerBack, progress, seed, paint, page)
+        PageArrival.Roller, PageArrival.RollerBack -> drawRoller(arrival == PageArrival.RollerBack, progress, seed, paint, buffers, page)
 
-        PageArrival.Tape -> drawTape(progress, seed, page)
+        PageArrival.Tape -> drawTape(progress, seed, buffers, page)
 
-        PageArrival.Unroll -> drawUnroll(progress, seed, page)
+        PageArrival.Unroll -> drawUnroll(progress, seed, buffers, page)
 
-        PageArrival.Halftone -> drawHalftone(reach, progress, seed, paint, page)
+        PageArrival.Halftone -> drawHalftone(reach, progress, seed, paint, buffers, page)
 
         PageArrival.Shutter -> {
             // A shop shutter rolling up: the new page shows from the bottom, the slats lead.
             val slats = 40.dp.toPx()
             val top = h - (h + slats) * progress
-            clipPath(Path().apply { addRect(Rect(0f, top + slats, w, h)) }) { page() }
+            clipRect(left = 0f, top = (top + slats).coerceIn(0f, h), right = w, bottom = h) { page() }
             val pitch = 7.dp.toPx()
             var y = top
             while (y < top + slats) {
@@ -180,8 +200,12 @@ internal fun ContentDrawScope.drawArrival(
             val open = ((progress - 0.25f) / 0.75f).coerceIn(0f, 1f)
             val lineW = w * Motion.Enter.transform(line)
             val openH = maxOf(2.dp.toPx(), h * Motion.Enter.transform(open))
-            val shown = Rect(w / 2f - lineW / 2f, h / 2f - openH / 2f, w / 2f + lineW / 2f, h / 2f + openH / 2f)
-            clipPath(Path().apply { addRect(shown) }) {
+            clipRect(
+                left = w / 2f - lineW / 2f,
+                top = h / 2f - openH / 2f,
+                right = w / 2f + lineW / 2f,
+                bottom = h / 2f + openH / 2f,
+            ) {
                 page()
                 drawRect(Color.White.copy(alpha = (1f - open) * 0.85f))
             }
@@ -204,14 +228,15 @@ internal fun ContentDrawScope.drawArrival(
  * A balloon of paint burst against the wall: a blot with fat lobes, thrown drops with tails pointing
  * back at it, and the page inside the blot's wet edge.
  */
-private fun ContentDrawScope.drawSplat(at: Offset, progress: Float, seed: Int, paint: Color, page: () -> Unit) {
+private fun ContentDrawScope.drawSplat(at: Offset, progress: Float, seed: Int, paint: Color, buffers: ArrivalBuffers, page: () -> Unit) {
     val random = Random(seed)
     val lobes = 6 + random.nextInt(4)
     val phase = random.nextFloat() * TwoPi
     val phase2 = random.nextFloat() * TwoPi
     // The lobes dip to 0.78 of the radius, so it reaches that much past the farthest corner.
     val r = farthest(at, size.width, size.height) * 1.34f * progress
-    fun blot(radius: Float): Path = Path().apply {
+    fun blot(radius: Float, out: Path): Path = out.apply {
+        reset()
         val steps = 120
         for (i in 0..steps) {
             val a = i * TwoPi / steps
@@ -231,8 +256,8 @@ private fun ContentDrawScope.drawSplat(at: Offset, progress: Float, seed: Int, p
         drawLine(paint, c - dir * (drop * 3.2f), c, strokeWidth = drop * 1.2f, cap = StrokeCap.Round)
         drawCircle(paint, drop, c)
     }
-    drawPath(blot(r + 12.dp.toPx()), paint)
-    clipPath(blot(r)) { page() }
+    drawPath(blot(r + 12.dp.toPx(), buffers.lead), paint)
+    clipPath(blot(r, buffers.clip)) { page() }
 }
 
 /**
@@ -240,7 +265,7 @@ private fun ContentDrawScope.drawSplat(at: Offset, progress: Float, seed: Int, p
  * across (Playlists left to right, the queue right to left) or, every other visit, down the wall
  * (the queue up it).
  */
-private fun ContentDrawScope.drawRoller(back: Boolean, progress: Float, seed: Int, paint: Color, page: () -> Unit) {
+private fun ContentDrawScope.drawRoller(back: Boolean, progress: Float, seed: Int, paint: Color, buffers: ArrivalBuffers, page: () -> Unit) {
     val down = seed % 2 == 1
     val w = size.width
     val h = size.height
@@ -253,7 +278,8 @@ private fun ContentDrawScope.drawRoller(back: Boolean, progress: Float, seed: In
     val front = if (back) along - edge else edge
     val wave = { c: Float -> sin(c / across * 11f + seed) * 4.dp.toPx() }
     val start = if (back) along else 0f
-    val covered = Path().apply {
+    val covered = buffers.clip.apply {
+        reset()
         val steps = 24
         at(start, 0f).let { moveTo(it.x, it.y) }
         for (i in 0..steps) {
@@ -279,7 +305,7 @@ private fun ContentDrawScope.drawRoller(back: Boolean, progress: Float, seed: In
  * page showing through them; once they are all down the tape clears off the page it holds. The
  * strips start from alternate sides, the first from either.
  */
-private fun ContentDrawScope.drawTape(progress: Float, seed: Int, page: () -> Unit) {
+private fun ContentDrawScope.drawTape(progress: Float, seed: Int, buffers: ArrivalBuffers, page: () -> Unit) {
     val w = size.width
     val h = size.height
     val random = Random(seed)
@@ -287,19 +313,25 @@ private fun ContentDrawScope.drawTape(progress: Float, seed: Int, page: () -> Un
     val overlap = 12.dp.toPx()
     val tooth = 6.dp.toPx()
     val n = ceil(h / strip).toInt().coerceAtLeast(1)
-    // Each strip takes [each] of the time to lay, the next starting a little after; all are down by
-    // [laid]. A strip's tape clears off the page over [clearing] once it is down, so the tape is a
-    // band running down the page just behind the strips being laid.
     val laid = 0.62f
     val each = 0.3f
     val clearing = 0.3f
     val step = if (n > 1) (laid - each) / (n - 1) else 0f
     val leftFirst = seed % 2 == 0
-    val shown = Path()
-    val strips = ArrayList<Pair<Path, Float>>(n)
-    val edges = ArrayList<Triple<Offset, Offset, Float>>(n * 2)
+    val shown = buffers.clip.apply { reset() }
+    val aux = buffers.aux
+    val stripPaths = buffers.stripPaths
+    val stripClears = buffers.stripClears
+    val edgeStarts = buffers.edgeStarts
+    val edgeEnds = buffers.edgeEnds
+    val edgeClears = buffers.edgeClears
+    while (stripPaths.size < n) stripPaths.add(Path())
+    stripClears.clear()
+    edgeStarts.clear()
+    edgeEnds.clear()
+    edgeClears.clear()
+    var activeStrips = 0
     for (i in 0 until n) {
-        // Drawn before anything is skipped, so each strip keeps its own slope from frame to frame.
         val slope = (random.nextFloat() - 0.5f) * 0.016f
         val laidOut = Motion.Enter.transform(((progress - i * step) / each).coerceIn(0f, 1f))
         if (laidOut <= 0f) continue
@@ -313,8 +345,9 @@ private fun ContentDrawScope.drawTape(progress: Float, seed: Int, page: () -> Un
         fun y(base: Float, x: Float) = base + slope * (x - w / 2f)
         val left = min(head, tail)
         val right = max(head, tail)
-        // Clockwise, every strip the same way round, so together they fill as one.
-        val path = Path().apply {
+        val target = if (clear > 0f) stripPaths[activeStrips++] else aux
+        target.apply {
+            reset()
             moveTo(left, y(top, left))
             lineTo(right, y(top, right))
             if (fromLeft) torn(right, y(top, right), y(bottom, right), -tooth) else lineTo(right, y(bottom, right))
@@ -322,16 +355,24 @@ private fun ContentDrawScope.drawTape(progress: Float, seed: Int, page: () -> Un
             if (!fromLeft) torn(left, y(bottom, left), y(top, left), tooth) else lineTo(left, y(top, left))
             close()
         }
-        shown.addPath(path)
+        shown.addPath(target)
         if (clear <= 0f) continue
-        strips += path to clear
-        edges += Triple(Offset(left, y(top + 1.dp.toPx(), left)), Offset(right, y(top + 1.dp.toPx(), right)), clear)
-        edges += Triple(Offset(left, y(bottom - 1.dp.toPx(), left)), Offset(right, y(bottom - 1.dp.toPx(), right)), clear)
+        stripClears.add(clear)
+        edgeStarts.add(Offset(left, y(top + 1.dp.toPx(), left)))
+        edgeEnds.add(Offset(right, y(top + 1.dp.toPx(), right)))
+        edgeClears.add(clear)
+        edgeStarts.add(Offset(left, y(bottom - 1.dp.toPx(), left)))
+        edgeEnds.add(Offset(right, y(bottom - 1.dp.toPx(), right)))
+        edgeClears.add(clear)
     }
     clipPath(shown) { page() }
     val tape = ValenColors.Tape
-    strips.forEach { (path, clear) -> drawPath(path, tape.copy(alpha = tape.alpha * 0.75f * clear)) }
-    edges.forEach { (a, b, clear) -> drawLine(tape.copy(alpha = min(1f, tape.alpha * 1.4f) * clear), a, b, strokeWidth = 1.dp.toPx()) }
+    for (i in 0 until activeStrips) {
+        drawPath(stripPaths[i], tape.copy(alpha = tape.alpha * 0.75f * stripClears[i]))
+    }
+    for (i in edgeStarts.indices) {
+        drawLine(tape.copy(alpha = min(1f, tape.alpha * 1.4f) * edgeClears[i]), edgeStarts[i], edgeEnds[i], strokeWidth = 1.dp.toPx())
+    }
 }
 
 /** The torn end of a strip of tape, from [fromY] to [toY] at [x]: teeth [bite] deep. */
@@ -349,7 +390,7 @@ private fun Path.torn(x: Float, fromY: Float, toY: Float, bite: Float) {
  * page flat above it, with the curl's shade just over the roll and the roll's shadow under it. It
  * hangs a little off level, one way or the other.
  */
-private fun ContentDrawScope.drawUnroll(progress: Float, seed: Int, page: () -> Unit) {
+private fun ContentDrawScope.drawUnroll(progress: Float, seed: Int, buffers: ArrivalBuffers, page: () -> Unit) {
     val w = size.width
     val h = size.height
     val random = Random(seed)
@@ -358,11 +399,12 @@ private fun ContentDrawScope.drawUnroll(progress: Float, seed: Int, page: () -> 
     val tilt = abs(slope) * w / 2f
     val edge = -roll - tilt + (h + roll * 2f + tilt * 2f) * progress
     fun y(x: Float) = edge + slope * (x - w / 2f)
-    clipPath(Path().apply { moveTo(0f, -1f); lineTo(w, -1f); lineTo(w, y(w)); lineTo(0f, y(0f)); close() }) { page() }
+    clipPath(buffers.clip.apply { reset(); moveTo(0f, -1f); lineTo(w, -1f); lineTo(w, y(w)); lineTo(0f, y(0f)); close() }) { page() }
     // Across the roll, square to its slant.
     val n = Offset(-slope, 1f) / sqrt(1f + slope * slope)
     val mid = Offset(w / 2f, edge)
-    fun band(from: Float, to: Float): Path = Path().apply {
+    fun band(from: Float, to: Float): Path = buffers.aux.apply {
+        reset()
         moveTo(0f, y(0f) + from)
         lineTo(w, y(w) + from)
         lineTo(w, y(w) + to)
@@ -393,7 +435,7 @@ private fun ContentDrawScope.drawUnroll(progress: Float, seed: Int, page: () -> 
  * A screen print: the page comes through a grid of dots that swell until they meet, a wave of them
  * from where you reached for it (or a corner), each dot's ink a little ahead of the print.
  */
-private fun ContentDrawScope.drawHalftone(reach: Offset?, progress: Float, seed: Int, paint: Color, page: () -> Unit) {
+private fun ContentDrawScope.drawHalftone(reach: Offset?, progress: Float, seed: Int, paint: Color, buffers: ArrivalBuffers, page: () -> Unit) {
     val w = size.width
     val h = size.height
     val pitch = 18.dp.toPx()
@@ -410,8 +452,8 @@ private fun ContentDrawScope.drawHalftone(reach: Offset?, progress: Float, seed:
     val random = Random(seed)
     val cols = (w / pitch).toInt() + 2
     val rows = (h / pitch).toInt() + 2
-    val centres = ArrayList<Offset>(cols * rows)
-    val grown = ArrayList<Float>(cols * rows)
+    val centres = buffers.halftoneCentres.apply { clear() }
+    val grown = buffers.halftoneGrown.apply { clear() }
     for (row in 0 until rows) {
         for (col in 0 until cols) {
             val c = Offset(col * pitch + (if (row % 2 == 1) pitch / 2f else 0f), row * pitch)
@@ -420,15 +462,18 @@ private fun ContentDrawScope.drawHalftone(reach: Offset?, progress: Float, seed:
             grown += ((progress - d * spread) / (1f - spread)).coerceIn(0f, 1f)
         }
     }
-    centres.forEachIndexed { i, c ->
+    for (i in centres.indices) {
         val ink = (grown[i] * 1.35f).coerceAtMost(1f)
-        if (ink > 0f) drawCircle(paint, full * ink, c)
+        if (ink > 0f) drawCircle(paint, full * ink, centres[i])
     }
     drawIntoCanvas { canvas ->
         val bounds = Rect(0f, 0f, w, h)
-        canvas.saveLayer(bounds, Paint())
-        centres.forEachIndexed { i, c -> if (grown[i] > 0f) drawCircle(Color.Black, full * grown[i], c) }
-        canvas.saveLayer(bounds, Paint().apply { blendMode = BlendMode.SrcIn })
+        canvas.saveLayer(bounds, buffers.layerPaint)
+        for (i in centres.indices) {
+            val g = grown[i]
+            if (g > 0f) drawCircle(Color.Black, full * g, centres[i])
+        }
+        canvas.saveLayer(bounds, buffers.srcInPaint)
         page()
         canvas.restore()
         canvas.restore()

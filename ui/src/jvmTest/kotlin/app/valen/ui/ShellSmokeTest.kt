@@ -693,7 +693,7 @@ class ShellSmokeTest {
 
             onNodeWithText("Playlists").performClick()
             settle()
-            onNodeWithText("Night drive").performClick()
+            onAllNodesWithText("Night drive").onFirst().performClick()
             settle()
             onNode(hasText("Download") and hasClickAction()).performClick()
             settle()
@@ -779,11 +779,12 @@ class ShellSmokeTest {
         settle()
         assertEquals(app.valen.core.RepeatMode.ONE, coordinator.settings.value.repeat)
 
-        onNodeWithText("Queue").performClick()
+        onNodeWithContentDescription("Queue").performClick()
         settle()
         onNodeWithText("Up next").assertExists()
 
-        onNodeWithText("Now Playing").performClick()
+        val playingTitle = coordinator.snapshot.value!!.track!!.title
+        onAllNodesWithText(playingTitle).onLast().performClick()
         settle()
         onNodeWithContentDescription("Close the player").performClick()
         settle()
@@ -931,7 +932,7 @@ class ShellSmokeTest {
         runBlocking { playlists.library.add("Long list", songs, artworkUrl = null) }
         setContent { ValenApp(coordinator, playlists, "playlists") }
         settle()
-        onNodeWithText("Long list").performClick()
+        onAllNodesWithText("Long list").onFirst().performClick()
         settle()
 
         onNodeWithText("Playlist order").assertExists()
@@ -984,7 +985,7 @@ class ShellSmokeTest {
 
         // Home leads with what the person keeps, not with setup.
         onNodeWithText("Your playlists").assertExists()
-        onNodeWithText("Night drive").performClick()
+        onAllNodesWithText("Night drive").onFirst().performClick()
         settle()
         // The card plays the list: the three songs become the queue, in the order they were kept.
         assertEquals(3, coordinator.queue.value.size)
@@ -992,7 +993,7 @@ class ShellSmokeTest {
 
         onNodeWithText("Playlists").performClick()
         settle()
-        onNodeWithText("Night drive").performClick()
+        onAllNodesWithText("Night drive").onFirst().performClick()
         settle()
         // Leaving the list and coming back finds it still open, not the shelf again.
         onNodeWithText("Home").performClick()
@@ -1192,7 +1193,7 @@ class ShellSmokeTest {
                     setContent { ValenApp(coordinator, playlists, "playlists") }
                     settle()
                     assertTrue(!palette.known(expected), "the shelf must not measure every cover")
-                    onNodeWithText(playlist.name).performClick()
+                    onAllNodesWithText(playlist.name).onFirst().performClick()
                     settleUntil(5_000) { palette.known(expected) }
                     assertTrue(palette.known(expected), "opening a playlist must measure its header cover")
                     assertTrue(palette.measured(expected)?.accent != palette.Fallback)
@@ -1296,7 +1297,7 @@ class ShellSmokeTest {
             runBlocking { coordinator.play(spotifySong, songs) }
             setContent { ValenApp(coordinator, playlists) }
             settle()
-            onNodeWithText("Now Playing").performClick()
+            onNodeWithText("Open player").performClick()
             settle()
             onNodeWithContentDescription("Sound").performClick()
             settle(900L)
@@ -1468,11 +1469,11 @@ class ShellSmokeTest {
                 // Open Playlists: the signed-in SoundCloud account's playlist appears without importing.
                 onNodeWithText("Playlists").performClick()
                 settle()
-                onNodeWithText("SoundCloud").assertExists()
-                onNodeWithText("Liked Mixtape").assertExists()
+                onAllNodesWithText("SoundCloud").onFirst().assertExists()
+                onAllNodesWithText("Liked Mixtape").onFirst().assertExists()
 
                 // Opening it reads and displays its songs; playing starts the queue without persisting to library.
-                onNodeWithText("Liked Mixtape").performClick()
+                onAllNodesWithText("Liked Mixtape").onFirst().performClick()
                 settle()
                 onNodeWithText("Cloud Song 1").assertExists()
                 onNodeWithText("Play").performClick()
@@ -1559,5 +1560,43 @@ class ShellSmokeTest {
             .performSemanticsAction(SemanticsActions.OnLongClick)
         settle()
         onNodeWithText("Sleep timer").assertExists()
+    }
+
+    @Test
+    fun `the sidebar lists playlists directly, opens them, toggles private mode and omits removed tabs`() = inApp(1600, 900) { coordinator, playlists ->
+        val songs = runBlocking { coordinator.unifiedSearch("warm up").tracks }
+        runBlocking {
+            playlists.library.toggleLiked(songs.first())
+            for (i in 1..7) {
+                playlists.library.add("Mix $i", songs.take(2), artworkUrl = null)
+            }
+        }
+        setContent { ValenApp(coordinator, playlists) }
+        settle()
+
+        onNodeWithText("Home").assertExists()
+        onNodeWithText("Search").assertExists()
+        onNodeWithText("Playlists").assertExists()
+        onNodeWithText("Profile").assertExists()
+        onNodeWithText("Settings").assertExists()
+        assertTrue(onAllNodesWithText("Now Playing").fetchSemanticsNodes().isEmpty())
+        assertTrue(onAllNodesWithText("Queue").fetchSemanticsNodes().isEmpty())
+        assertTrue(onAllNodesWithText("About").fetchSemanticsNodes().isEmpty())
+
+        onAllNodesWithText("Mix 1").onLast().performClick()
+        settle()
+        onNodeWithContentDescription("Back to playlists").assertExists()
+
+        onNodeWithText("Playlists").performClick()
+        settle()
+        assertTrue(onAllNodesWithContentDescription("Back to playlists").fetchSemanticsNodes().isEmpty())
+
+        onNodeWithContentDescription("Private mode off").performClick()
+        settle()
+        assertTrue(coordinator.settings.value.privateMode)
+        onNodeWithContentDescription("Private mode on").assertExists()
+        onNodeWithContentDescription("Private mode on").performClick()
+        settle()
+        assertEquals(false, coordinator.settings.value.privateMode)
     }
 }

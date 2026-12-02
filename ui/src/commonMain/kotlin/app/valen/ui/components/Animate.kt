@@ -21,6 +21,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import kotlinx.coroutines.delay
@@ -81,9 +82,8 @@ fun Modifier.rise(index: Int = 0): Modifier {
 /** A card under the pointer comes up toward it, and settles back with a spring when it leaves. */
 @Composable
 fun Modifier.hoverLift(source: MutableInteractionSource): Modifier {
-    val reduced = LocalReducedMotion.current
+    if (LocalReducedMotion.current || LocalChrome.current.compact) return this
     val hovered by source.collectIsHoveredAsState()
-    if (reduced) return this
     val scale by animateFloatAsState(
         targetValue = if (hovered) Motion.HoverScale else 1f,
         animationSpec = Motion.lean(),
@@ -101,8 +101,7 @@ fun Modifier.hoverLift(source: MutableInteractionSource): Modifier {
  */
 @Composable
 fun Modifier.tilt(): Modifier {
-    val reduced = LocalReducedMotion.current
-    if (reduced) return this
+    if (LocalReducedMotion.current || LocalChrome.current.compact) return this
     var target by remember { mutableStateOf(Offset.Zero) }
     val x by animateFloatAsState(target.x, Motion.lean(), label = "tiltX")
     val y by animateFloatAsState(target.y, Motion.lean(), label = "tiltY")

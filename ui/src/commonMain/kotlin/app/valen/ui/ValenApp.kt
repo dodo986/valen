@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.core.EffectSupport
 import app.valen.core.PlaybackCoordinator
+import app.valen.core.PlaylistRef
+import app.valen.core.ProviderId
+import app.valen.core.SessionState
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import app.valen.core.PlaylistManager
 import app.valen.ui.artwork.ArtworkPalette
@@ -71,6 +76,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.Offset
 import app.valen.ui.components.rememberPageEntrance
+import app.valen.ui.components.rememberPageValue
 import app.valen.ui.components.wallGrain
 import app.valen.ui.components.BottomIsland
 import app.valen.ui.components.FullScreenSheet
@@ -78,6 +84,7 @@ import app.valen.ui.components.NoticeToast
 import app.valen.ui.components.PlayerBar
 import app.valen.ui.components.PlayModes
 import app.valen.ui.components.PageMemory
+import app.valen.ui.components.SidebarPlaylist
 import app.valen.ui.menu.LocalSongMenu
 import app.valen.ui.artist.Browser
 import app.valen.ui.artist.BrowsePage
@@ -411,9 +418,11 @@ private fun WideApp(
         }
 
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
-        Sidebar(
+        WideSidebar(
             current = route,
             onNavigate = nav::open,
+            coordinator = coordinator,
+            playlists = playlists,
             profileName = settings.profileName,
             avatar = settings.avatar,
             privateMode = settings.privateMode,
@@ -442,7 +451,7 @@ private fun WideApp(
                 isBuffering = snapshot?.isBuffering == true,
                 canSkipPrevious = snapshot?.canSkip != false,
                 canSkipNext = snapshot?.canSkip != false,
-                positionMs = position.value,
+                positionMs = { position.value },
                 durationMs = snapshot?.durationMs ?: shown.durationMs,
                 volume = settings.volume,
                 tones = ArtworkPalette.tones(shown.artworkUrl),
@@ -699,7 +708,7 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
         // leaves (the same tool, the same curve, the same 620 ms), so two half-arrived pages never
         // sit painted over one another; one that had settled stays painted under the new paint.
         val arrived = remember { mutableStateOf(false) }
-        val pour by transition.animateFloat(
+        val pourState = transition.animateFloat(
             transitionSpec = { if (reduced) Motion.fade() else Motion.pour() },
             label = "pour",
         ) { state ->
@@ -710,30 +719,49 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
                 else -> 1f
             }
         }
-        LaunchedEffect(pour) { if (pour >= 1f) arrived.value = true }
+        // Observed via snapshotFlow instead of reading pourState.value in composition: reading an
+        // animated float in the AnimatedContent body recomposed BOTH the entering and exiting
+        // screens on every single frame of the 620 ms transition.
+        LaunchedEffect(transition) {
+            snapshotFlow { pourState.value >= 1f }.first { it }
+            arrived.value = true
+        }
         val entrance = rememberPageEntrance(shown)
         val paint = LocalPlayingTones.current.bright
         // The press that opened this page, if one did (a click or a tap, not a key): in the window.
         val reached = remember { Reach.recent() }
-        var at by remember { mutableStateOf(Offset.Zero) }
+        val at = remember { OffsetRef() }
+        val buffers = remember { app.valen.ui.components.ArrivalBuffers() }
         CompositionLocalProvider(LocalPageEntrance provides entrance) {
             val arrival = arrivalFor(shown)
             val chrome = LocalChrome.current
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .onGloballyPositioned { at = it.positionInRoot() }
-                    .arriving(arrival, active = !first && !reduced, seed = seed) { pour }
+                    .onGloballyPositioned { at.value = it.positionInRoot() }
+                    .arriving(arrival, active = !first && !reduced, seed = seed) { pourState.value }
                     .drawWithContent {
                         // The page's own spot is about where its title is, at the top of its column.
                         val origin = Offset(chrome.start.toPx() + chrome.gutter.toPx() + 60.dp.toPx(), 90.dp.toPx())
-                        drawArrival(arrival, pour, seed, paint, origin, reach = reached?.let { it - at })
+                        drawArrival(
+                            arrival = arrival,
+                            progress = pourState.value,
+                            seed = seed,
+                            paint = paint,
+                            origin = origin,
+                            reach = reached?.let { it - at.value },
+                            buffers = buffers,
+                        )
                     },
             ) {
                 content(shown)
             }
         }
     }
+}
+
+private class OffsetRef {
+    var value: Offset = Offset.Zero
 }
 
 /**
@@ -862,6 +890,84 @@ private fun Rising(
 private fun Notice(message: String?, confirmation: Boolean, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     // Glass poured out of a drop, like the song menu; see PouredNotice.
     app.valen.ui.components.PouredNotice(message = message, confirmation = confirmation, onDismiss = onDismiss, modifier = modifier)
+}
+
+@Composable
+private fun WideSidebar(
+    current: Route,
+    onNavigate: (Route) -> Unit,
+    coordinator: PlaybackCoordinator,
+    playlists: PlaylistManager,
+    profileName: String,
+    avatar: String?,
+    privateMode: Boolean,
+    onPrivateMode: (Boolean) -> Unit,
+    condensed: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val saved by playlists.library.playlists.collectAsState()
+    val sessions by coordinator.sessions.collectAsState()
+    val accounts by playlists.accounts.collectAsState()
+    val connected = remember(sessions) {
+        sessions.filterValues { it is SessionState.Connected }.keys
+    }
+    val appScope = LocalAppScope.current
+    LaunchedEffect(connected) {
+        appScope.launch { playlists.loadAccounts(connected) }
+    }
+    val savedKeys = remember(saved) { saved.mapNotNullTo(HashSet()) { it.source?.key } }
+    val accountRefs = remember(accounts, connected, savedKeys) {
+        ProviderId.services
+            .filter { it in connected }
+            .flatMap { accounts[it]?.playlists.orEmpty() }
+            .filterNot { it.sourceKey in savedKeys }
+    }
+    val items = remember(saved, accountRefs) {
+        saved.map { SidebarPlaylist.Saved(it) } + accountRefs.map { SidebarPlaylist.Account(it) }
+    }
+    var openId by rememberPageValue<String?>("playlists.open", null)
+    var openRef by rememberPageValue<PlaylistRef?>("playlists.openRef", null)
+    val activePlaylistKey = if (current == Route.Playlists) {
+        openId?.let { "saved:$it" } ?: openRef?.let { ref ->
+            saved.firstOrNull { it.source?.key == ref.sourceKey }?.let { "saved:${it.id}" }
+                ?: "account:${ref.sourceKey}"
+        }
+    } else {
+        null
+    }
+    Sidebar(
+        current = current,
+        onNavigate = { target ->
+            if (target == Route.Playlists && current == Route.Playlists) {
+                openId = null
+                openRef = null
+            } else {
+                onNavigate(target)
+            }
+        },
+        profileName = profileName,
+        avatar = avatar,
+        privateMode = privateMode,
+        onPrivateMode = onPrivateMode,
+        playlists = items,
+        activePlaylistKey = activePlaylistKey,
+        onOpenPlaylist = { item ->
+            when (item) {
+                is SidebarPlaylist.Saved -> {
+                    openId = item.playlist.id
+                    openRef = null
+                    onNavigate(Route.Playlists)
+                }
+                is SidebarPlaylist.Account -> {
+                    openId = null
+                    openRef = item.ref
+                    onNavigate(Route.Playlists)
+                }
+            }
+        },
+        condensed = condensed,
+        modifier = modifier,
+    )
 }
 
 @Composable

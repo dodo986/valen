@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.core
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -345,5 +348,36 @@ class PlaylistManagerTest {
         val opened = (manager.openAccountPlaylist(spotifyRef) as ImportResult.Imported).playlist
         assertEquals("Empty list", opened.name)
         assertTrue(opened.tracks.isEmpty())
+    }
+
+    @Test
+    fun `cancelling loadAccounts does not leave a provider stuck loading`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val spotify = object : PlaylistCatalog {
+            override val provider = ProviderId.SPOTIFY
+            override suspend fun playlists(): List<PlaylistRef> {
+                calls++
+                if (calls == 1) {
+                    started.complete(Unit)
+                    gate.await()
+                }
+                return listOf(spotifyRef)
+            }
+            override suspend fun read(link: PlaylistLink) = ReadPlaylist("Discovery", listOf(spotifyTrack))
+        }
+        val (manager, _) = manager(listOf(spotify))
+
+        val first = launch { manager.loadAccounts(setOf(ProviderId.SPOTIFY)) }
+        started.await()
+        assertTrue(manager.accounts.value[ProviderId.SPOTIFY]?.loading == true)
+        first.cancelAndJoin()
+        assertNull(manager.accounts.value[ProviderId.SPOTIFY])
+
+        // A follow-up loadAccounts (without force) must now actually fetch Spotify.
+        manager.loadAccounts(setOf(ProviderId.SPOTIFY))
+        assertEquals(2, calls)
+        assertEquals(listOf(spotifyRef), manager.accounts.value[ProviderId.SPOTIFY]?.playlists)
     }
 }
