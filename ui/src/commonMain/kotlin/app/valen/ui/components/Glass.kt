@@ -195,8 +195,16 @@ fun GlassSurface(
     }
     val orbitStrength by animateFloatAsState(if (circling) 1f else 0f, Motion.tint(), label = "orbitStrength")
 
-    val veil = if (tint == null) ValenColors.GlassVeil else tint.copy(alpha = 0.5f).compositeOver(ValenColors.GlassVeil)
-    val solid = if (tint == null) ValenColors.GlassFill else tint.copy(alpha = 0.62f).compositeOver(ValenColors.GlassFill)
+    val veil = if (tint == null || tint.alpha <= 0f) {
+        ValenColors.GlassVeil
+    } else {
+        tint.copy(alpha = tint.alpha * 0.5f).compositeOver(ValenColors.GlassVeil)
+    }
+    val solid = if (tint == null || tint.alpha <= 0f) {
+        ValenColors.GlassFill
+    } else {
+        tint.copy(alpha = tint.alpha * 0.62f).compositeOver(ValenColors.GlassFill)
+    }
 
     Box(
         modifier = modifier

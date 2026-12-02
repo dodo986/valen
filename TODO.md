@@ -67,7 +67,7 @@
 - [ ] Device sync: One profile across Android and desktop.
 - [ ] [NoteBurner](https://www.noteburner.com/en1/) as a playback source (said to have a HUGE database).
 - [ ] Supabase backend + online accounts (? maybe), optional for sure.
-- [ ] Fix the bottom island.
+- [x] Fix the bottom island. Unified phone `BottomIsland` (single 30dp liquid-glass shell blooming vertically from the 60dp tab row to 118dp with a 56dp player row, `LiquidHeart`, `LiquidWait`, directional swipe-to-skip peek, and 2dp running-paint seam) and upgraded desktop `PlayerBar` (`1120dp` max width, `LiquidHeart`/`Lyrics`/`Sound` quick-actions with 4dp marks, cover hover polish, and right-click song menu).
 - [ ] Floating lyrics like Mochy.
 - [ ] An anime mascot.
 - [x] Search bar for the playlist import page.

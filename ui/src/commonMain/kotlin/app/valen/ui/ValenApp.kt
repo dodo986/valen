@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.valen.core.EffectSupport
 import app.valen.core.PlaybackCoordinator
 import kotlinx.coroutines.flow.map
 import app.valen.core.PlaylistManager
@@ -71,9 +72,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.Offset
 import app.valen.ui.components.rememberPageEntrance
 import app.valen.ui.components.wallGrain
-import app.valen.ui.components.BottomNav
+import app.valen.ui.components.BottomIsland
 import app.valen.ui.components.FullScreenSheet
-import app.valen.ui.components.MiniPlayer
 import app.valen.ui.components.NoticeToast
 import app.valen.ui.components.PlayerBar
 import app.valen.ui.components.PlayModes
@@ -431,6 +431,11 @@ private fun WideApp(
                 .padding(start = chrome.start + gutter, end = gutter, bottom = Space.step4),
         ) {
             val shown = rememberLast(track) ?: return@Rising
+            val kept by playlists.library.playlists.collectAsState()
+            val sound by coordinator.sound.collectAsState()
+            val liked = kept.firstOrNull { it.isLiked }?.tracks?.any { it.key == shown.key } == true
+            val soundSupported = coordinator.effectSupport(shown) !is EffectSupport.None
+            val soundActive = soundSupported && sound.on && !sound.isFlat
             PlayerBar(
                 track = shown,
                 isPlaying = snapshot?.isPlaying == true,
@@ -449,6 +454,13 @@ private fun WideApp(
                 onVolume = { value -> scope.launch { coordinator.setVolume(value) } },
                 onQueue = { nav.open(Route.Queue) },
                 queueSize = { queueSize.value },
+                liked = liked,
+                onToggleLike = { scope.launch { playlists.library.toggleLiked(shown) } },
+                lyricsOn = settings.lyrics,
+                onLyrics = { coordinator.setLyricsShown(true); nav.open(Route.NowPlaying) },
+                soundActive = soundActive,
+                soundSupported = soundSupported,
+                onSound = { if (route == Route.Sound) nav.close(Route.Sound) else nav.open(Route.Sound) },
                 modes = PlayModes(
                     shuffle = settings.shuffle,
                     repeat = settings.repeat,
@@ -514,7 +526,7 @@ private fun PhoneApp(
     val track = snapshot?.track
 
     val bars = Layout.bottomNavHeight + Layout.chromeInset +
-        (if (track != null) Layout.miniPlayerHeight + Space.step2 else 0.dp)
+        (if (track != null) Layout.islandPlayerHeight + Layout.islandSeamHeight else 0.dp)
     val page = Chrome(start = 0.dp, bottom = bars, gutter = Layout.phoneGutter, compact = true)
     val backdrop = remember { Backdrop() }
     val sheet = Chrome(start = 0.dp, bottom = 0.dp, gutter = Layout.phoneGutter, compact = true)
@@ -552,32 +564,23 @@ private fun PhoneApp(
         }
 
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(Space.step2),
+        PhoneIsland(
+            current = nav.top,
+            onNavigate = nav::open,
+            coordinator = coordinator,
+            playlists = playlists,
+            track = track,
+            isPlaying = snapshot?.isPlaying == true,
+            isBuffering = snapshot?.isBuffering == true,
+            canSkipNext = snapshot?.canSkip != false,
+            canSkipPrevious = snapshot?.canSkip != false,
+            positionMs = { position.value },
+            durationMs = snapshot?.durationMs ?: track?.durationMs ?: 0L,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
                 .padding(horizontal = Layout.chromeInset)
                 .padding(bottom = Layout.chromeInset),
-        ) {
-            Rising(visible = track != null) {
-                val shown = rememberLast(track) ?: return@Rising
-                MiniPlayer(
-                    track = shown,
-                    isPlaying = snapshot?.isPlaying == true,
-                    canSkipNext = snapshot?.canSkip != false,
-                    positionMs = position.value,
-                    durationMs = snapshot?.durationMs ?: shown.durationMs,
-                    tones = ArtworkPalette.tones(shown.artworkUrl),
-                    onOpen = { nav.open(Route.NowPlaying) },
-                    onToggle = { scope.launch { coordinator.toggle() } },
-                    onNext = { scope.launch { coordinator.next() } },
-                    onPrevious = if (snapshot?.canSkip != false) ({ scope.launch { coordinator.previous() } }) else null,
-                )
-            }
-            BottomNav(current = nav.top, onNavigate = nav::open)
-        }
+        )
 
         Notice(
             message = notice,
@@ -859,6 +862,44 @@ private fun Rising(
 private fun Notice(message: String?, confirmation: Boolean, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     // Glass poured out of a drop, like the song menu; see PouredNotice.
     app.valen.ui.components.PouredNotice(message = message, confirmation = confirmation, onDismiss = onDismiss, modifier = modifier)
+}
+
+@Composable
+private fun PhoneIsland(
+    current: Route,
+    onNavigate: (Route) -> Unit,
+    coordinator: PlaybackCoordinator,
+    playlists: PlaylistManager,
+    track: app.valen.core.Track?,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    canSkipNext: Boolean,
+    canSkipPrevious: Boolean,
+    positionMs: () -> Long,
+    durationMs: Long,
+    modifier: Modifier = Modifier,
+) {
+    val scope = LocalAppScope.current
+    val kept by playlists.library.playlists.collectAsState()
+    val liked = track != null && kept.firstOrNull { it.isLiked }?.tracks?.any { it.key == track.key } == true
+    BottomIsland(
+        current = current,
+        onNavigate = onNavigate,
+        track = track,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        canSkipNext = canSkipNext,
+        liked = liked,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        tones = track?.let { ArtworkPalette.tones(it.artworkUrl) },
+        onOpen = { onNavigate(Route.NowPlaying) },
+        onToggle = { scope.launch { coordinator.toggle() } },
+        onNext = { scope.launch { coordinator.next() } },
+        onToggleLike = { track?.let { t -> scope.launch { playlists.library.toggleLiked(t) } } },
+        onPrevious = if (canSkipPrevious) ({ scope.launch { coordinator.previous() } }) else null,
+        modifier = modifier,
+    )
 }
 
 /** The last non-null [value]: what something keeps showing while it animates away. */

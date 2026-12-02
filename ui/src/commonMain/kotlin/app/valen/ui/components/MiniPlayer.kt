@@ -165,7 +165,7 @@ fun MiniPlayer(
  * The mini player's sideways pull: where the song is, how far the glass is drawn out, and what a
  * let-go does. A pull the queue cannot follow (no next song, no way back) barely gives.
  */
-private class MiniSwipe(
+internal class MiniSwipe(
     private val scope: CoroutineScope,
     private val reduced: Boolean,
     private val canNext: () -> Boolean,
@@ -183,6 +183,10 @@ private class MiniSwipe(
 
     /** How far it is pulled, 0 at rest to 1 at half its width. */
     fun reach(full: Float): Float = (abs(offset.value) / (full / 2f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+
+    /** Share of the skip commit threshold reached, 0 at rest to 1 at commit. */
+    fun commitProgress(full: Float): Float =
+        (abs(offset.value) / (full * Motion.SwipeCommit * 0.92f).coerceAtLeast(1f)).coerceIn(0f, 1.2f)
 
     fun start() {
         travel = offset.value
@@ -243,7 +247,7 @@ private class MiniSwipe(
 }
 
 @Composable
-private fun rememberSwipe(
+internal fun rememberSwipe(
     canNext: Boolean,
     canPrevious: Boolean,
     onNext: () -> Unit,

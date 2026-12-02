@@ -10,42 +10,53 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.ui.unit.lerp
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.Dp
-import app.valen.ui.theme.LocalReducedMotion
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import app.valen.core.Track
+import app.valen.ui.artwork.ArtworkTones
+import app.valen.ui.menu.LiquidHeart
 import app.valen.ui.menu.MenuOrigin
 import app.valen.ui.menu.MoreButton
-import app.valen.ui.menu.rememberSongMenuOpener
 import app.valen.ui.menu.songMenuOnRightClick
-import app.valen.ui.artwork.ArtworkTones
 import app.valen.ui.theme.Layout
+import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
@@ -53,11 +64,12 @@ import app.valen.ui.theme.ValenColors
 
 /**
  * The player on wide layouts: a capsule floating over the bottom of the content, warmed by the
- * cover of what is playing. One line: the song, the transport, the position, then queue and
- * volume, with shuffle and repeat either side of the transport. As the window narrows it gives up
- * volume first, then the times, then shuffle and repeat, then the rail.
+ * cover of what is playing. One line: the song, the transport, the position, then quick tools,
+ * queue, menu and volume, with shuffle and repeat either side of the transport. As the window
+ * narrows it gives up volume first, then shuffle and repeat, then tools, then heart, then times,
+ * then the rail.
  *
- * Cover and title open the stage.
+ * Cover and title open the stage; right click opens the song menu.
  */
 @Composable
 fun PlayerBar(
@@ -81,6 +93,13 @@ fun PlayerBar(
     modes: PlayModes? = null,
     /** How many songs the queue holds, read where it is drawn: a song dropped in is swallowed. */
     queueSize: () -> Int = { 0 },
+    liked: Boolean = false,
+    onToggleLike: (() -> Unit)? = null,
+    lyricsOn: Boolean = false,
+    onLyrics: (() -> Unit)? = null,
+    soundActive: Boolean = false,
+    soundSupported: Boolean = true,
+    onSound: (() -> Unit)? = null,
 ) {
     val tint by animateColorAsState(tones.chrome, Motion.tint(), label = "dockTint")
     val reduced = LocalReducedMotion.current
@@ -111,10 +130,14 @@ fun PlayerBar(
             .fillMaxHeight()
             .graphicsLayer { alpha = ((bloom.value - 0.45f) / 0.55f).coerceIn(0f, 1f) },
     ) {
-        val showVolume = maxWidth >= 860.dp
-        val showTimes = maxWidth >= 640.dp
-        val showRail = maxWidth >= 520.dp
-        val showModes = maxWidth >= 860.dp
+        val showVolume = maxWidth >= 980.dp
+        val showModes = maxWidth >= 880.dp
+        val showTools = maxWidth >= 740.dp
+        val showHeart = maxWidth >= 660.dp
+        val showTimes = maxWidth >= 620.dp
+        val showRail = maxWidth >= 500.dp
+        val songSource = rememberInteraction()
+        val songHovered by songSource.collectIsHoveredAsState()
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -125,11 +148,17 @@ fun PlayerBar(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .weight(1f)
-                    .tap(onClick = onOpen, shape = Radii.pillShape)
+                    .weight(1.1f)
+                    .songMenuOnRightClick(track, MenuOrigin.Player)
+                    .tap(onClick = onOpen, shape = Radii.pillShape, source = songSource)
                     .padding(end = Space.step3),
             ) {
-                PlayerCover(url = track.artworkUrl, size = 48.dp, playing = isPlaying)
+                PlayerCover(
+                    url = track.artworkUrl,
+                    size = 48.dp,
+                    playing = isPlaying,
+                    hovered = songHovered,
+                )
                 SongLines(
                     track = track,
                     detail = "${track.artist}  ·  ${track.provider.short}",
@@ -156,23 +185,89 @@ fun PlayerBar(
                     durationMs = durationMs,
                     onSeek = onSeek,
                     showTimes = showTimes,
-                    modifier = Modifier.weight(1.25f),
+                    modifier = Modifier.weight(1f),
                 )
             }
             Spacer(Modifier.width(Space.step2))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space.step1),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
+                if (showHeart && onToggleLike != null) {
+                    key(track.key) {
+                        LiquidHeart(liked = liked, onToggle = onToggleLike, iconSize = 20.dp)
+                    }
+                }
+                if (showTools) {
+                    if (onLyrics != null) {
+                        DockTool(
+                            icon = Icons.Rounded.Lyrics,
+                            label = "Lyrics",
+                            active = lyricsOn,
+                            tint = if (lyricsOn) ValenColors.Primary else ValenColors.Text2,
+                            onClick = onLyrics,
+                        )
+                    }
+                    if (onSound != null) {
+                        DockTool(
+                            icon = Icons.Rounded.GraphicEq,
+                            label = "Sound",
+                            active = soundActive,
+                            tint = when {
+                                !soundSupported -> ValenColors.Text3
+                                soundActive -> ValenColors.Primary
+                                else -> ValenColors.Text2
+                            },
+                            onClick = onSound,
+                        )
+                    }
+                }
                 QueueGlyph(count = queueSize(), song = track.key, onClick = onQueue)
                 MoreButton(track = track, origin = MenuOrigin.Player)
                 if (showVolume) {
-                    VolumeSlider(volume = volume, onVolume = onVolume, railWidth = 88.dp)
+                    Spacer(Modifier.width(Space.step2))
+                    VolumeSlider(volume = volume, onVolume = onVolume, railWidth = 80.dp)
                 }
             }
         }
     }
     }
+    }
+}
+
+@Composable
+private fun DockTool(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    tint: Color,
+    onClick: () -> Unit,
+    iconSize: Dp = 20.dp,
+) {
+    val reduced = LocalReducedMotion.current
+    val animatedTint by animateColorAsState(tint, Motion.tint(), label = "dockToolTint")
+    val dot by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = if (reduced) Motion.fade() else Motion.squish(),
+        label = "dockToolDot",
+    )
+    Box(contentAlignment = Alignment.Center) {
+        IconTap(icon = icon, label = label, onClick = onClick, tint = animatedTint, iconSize = iconSize)
+        if (dot > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset(y = (-4).dp)
+                    .size(4.dp)
+                    .graphicsLayer {
+                        val s = dot.coerceAtLeast(0f)
+                        scaleX = s
+                        scaleY = s
+                        alpha = s.coerceIn(0f, 1f)
+                    }
+                    .background(ValenColors.Primary, CircleShape),
+            )
+        }
     }
 }
 
@@ -222,12 +317,28 @@ internal fun SongLines(track: Track, detail: String, modifier: Modifier = Modifi
  * glance even with the transport out of view.
  */
 @Composable
-internal fun PlayerCover(url: String?, size: Dp, playing: Boolean, modifier: Modifier = Modifier) {
+internal fun PlayerCover(
+    url: String?,
+    size: Dp,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    hovered: Boolean = false,
+) {
     val reduced = LocalReducedMotion.current
     val sink by animateFloatAsState(
         targetValue = if (playing || reduced) 1f else 0.86f,
         animationSpec = Motion.lean(),
         label = "coverSink",
+    )
+    val lift by animateFloatAsState(
+        targetValue = if (hovered && !reduced) Motion.DockCoverHoverScale else 1f,
+        animationSpec = Motion.lean(),
+        label = "coverHoverScale",
+    )
+    val tilt by animateFloatAsState(
+        targetValue = if (hovered && !reduced) Motion.DockCoverHoverDegrees else 0f,
+        animationSpec = Motion.lean(),
+        label = "coverHoverTilt",
     )
     val arrive = remember(url) { Animatable(if (reduced) 1f else 0.6f) }
     LaunchedEffect(url) { if (!reduced) arrive.animateTo(1f, Motion.squish()) }
@@ -236,9 +347,10 @@ internal fun PlayerCover(url: String?, size: Dp, playing: Boolean, modifier: Mod
         size = size,
         measure = true,
         modifier = modifier.graphicsLayer {
-            val s = sink * arrive.value
+            val s = sink * arrive.value * lift
             scaleX = s
             scaleY = s
+            rotationZ = tilt
         },
     )
 }

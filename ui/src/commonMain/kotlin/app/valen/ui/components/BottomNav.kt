@@ -4,6 +4,7 @@ package app.valen.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,13 +24,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
@@ -41,6 +46,7 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
@@ -58,20 +64,42 @@ fun BottomNav(
     onNavigate: (Route) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    GlassSurface(
+        shape = Radii.pillShape,
+        modifier = modifier.height(Layout.bottomNavHeight),
+    ) {
+        BottomNavRow(current = current, onNavigate = onNavigate)
+    }
+}
+
+/**
+ * The phone tab row and its stretching container droplet, shared by [BottomNav] and [BottomIsland].
+ */
+@Composable
+internal fun BottomNavRow(
+    current: Route,
+    onNavigate: (Route) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val items = listOf(Route.Home, Route.Search, Route.Playlists, Route.NowPlaying)
     val selected = items.indexOfFirst { it == current || (it == Route.NowPlaying && current == Route.Queue) }
     val bounds = remember { mutableStateMapOf<Int, Rect>() }
     val reduced = LocalReducedMotion.current
     val left = remember { Animatable(0f) }
     val right = remember { Animatable(0f) }
+    val dropletAlpha by animateFloatAsState(
+        targetValue = if (selected >= 0) 1f else 0f,
+        animationSpec = if (reduced) Motion.fade() else Motion.standard(),
+        label = "dropletAlpha",
+    )
     LaunchedEffect(selected, reduced) {
-        snapshotFlow { bounds[selected] }.collect { target ->
-            if (target == null) return@collect
+        snapshotFlow { bounds[selected] }.collectLatest { target ->
+            if (target == null) return@collectLatest
             val first = left.value == 0f && right.value == 0f
             if (first || reduced) {
                 left.snapTo(target.left)
                 right.snapTo(target.right)
-                return@collect
+                return@collectLatest
             }
             val forward = target.left > left.value
             coroutineScope {
@@ -80,30 +108,31 @@ fun BottomNav(
             }
         }
     }
-    GlassSurface(
-        shape = Radii.pillShape,
-        modifier = modifier.height(Layout.bottomNavHeight),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(Layout.bottomNavHeight)
+            .padding(Space.step2)
+            .drawBehind {
+                if (dropletAlpha > 0.005f && right.value > left.value) {
+                    drawDroplet(
+                        Rect(left.value, 0f, right.value, size.height),
+                        vertical = false,
+                        alpha = dropletAlpha,
+                    )
+                }
+            },
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.step1),
-            modifier = Modifier
-                .padding(Space.step2)
-                .drawBehind {
-                    if (selected >= 0 && right.value > left.value) {
-                        drawDroplet(Rect(left.value, 0f, right.value, size.height), vertical = false)
-                    }
-                },
-        ) {
-            items.forEachIndexed { index, route ->
-                BottomNavItem(
-                    route = route,
-                    selected = index == selected,
-                    onClick = { onNavigate(route) },
-                    // In the row's own coordinates, which are the ones its droplet is drawn in.
-                    modifier = Modifier.onGloballyPositioned { bounds[index] = it.boundsInParent() },
-                )
-            }
+        items.forEachIndexed { index, route ->
+            BottomNavItem(
+                route = route,
+                selected = index == selected,
+                onClick = { onNavigate(route) },
+                // In the row's own coordinates, which are the ones its droplet is drawn in.
+                modifier = Modifier.onGloballyPositioned { bounds[index] = it.boundsInParent() },
+            )
         }
     }
 }
@@ -122,13 +151,25 @@ private fun BottomNavItem(
         animationSpec = Motion.standard(),
         label = "tabInk",
     )
+    val iconPop = remember { Animatable(1f) }
+    var wasSelected by remember { mutableStateOf(selected) }
+    LaunchedEffect(selected, reduced) {
+        val justSelected = selected && !wasSelected
+        wasSelected = selected
+        if (justSelected && !reduced) {
+            iconPop.snapTo(0.84f)
+            iconPop.animateTo(1f, Motion.squish())
+        } else if (reduced) {
+            iconPop.snapTo(1f)
+        }
+    }
     val source = rememberInteraction()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .fillMaxHeight()
-            .widthIn(min = 64.dp)
+            .widthIn(min = 52.dp)
             .pressScale(source)
             .tap(
                 onClick = onClick,
@@ -137,13 +178,19 @@ private fun BottomNavItem(
                 role = Role.Tab,
                 source = source,
             )
-            .padding(horizontal = Space.step4),
+            .padding(horizontal = Space.step3),
     ) {
         Icon(
             imageVector = route.icon,
             contentDescription = if (selected) null else route.label,
             tint = ink,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier
+                .size(24.dp)
+                .graphicsLayer {
+                    val s = iconPop.value
+                    scaleX = s
+                    scaleY = s
+                },
         )
         AnimatedVisibility(
             visible = selected,

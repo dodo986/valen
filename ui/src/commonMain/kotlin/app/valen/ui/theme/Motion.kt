@@ -401,6 +401,16 @@ object Motion {
     const val SwipeCommit = 0.26f
     const val SwipeStretch = 0.07f
 
+    /** Vertical squash share while pulling the taller unified island sideways. */
+    const val IslandSwipeSquash = 0.32f
+
+    /** Subtle lift and tilt on the desktop dock cover while hovering the song block. */
+    const val DockCoverHoverScale = 1.05f
+    const val DockCoverHoverDegrees = -2.2f
+
+    /** Seam paint softens slightly while playback is paused. */
+    const val SeamPausedAlpha = 0.62f
+
     /** A flick this fast (dp a second) skips however short it was. */
     const val SwipeFlingDp = 900f
 

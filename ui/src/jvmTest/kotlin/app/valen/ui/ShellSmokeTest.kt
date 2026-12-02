@@ -1132,10 +1132,10 @@ class ShellSmokeTest {
         onAllNodesWithContentDescription("More").onLast().performClick()
         settle()
         onNodeWithText("Start radio").assertExists()
-        onNodeWithContentDescription("Like").performClick()
+        onAllNodesWithContentDescription("Like").onLast().performClick()
         settle()
         assertTrue(playlists.library.isLiked(playing))
-        onNodeWithContentDescription("Liked").assertExists()
+        onAllNodesWithContentDescription("Liked").onLast().assertExists()
 
         onNodeWithText("Add to playlist").performClick()
         settle()
@@ -1491,5 +1491,73 @@ class ShellSmokeTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `the desktop dock toggles like, sound notebook and lyrics stage`() = inApp(1600, 900, lyrics = wordsForEverySong) { coordinator, playlists ->
+        val songs = runBlocking { coordinator.unifiedSearch("warm up").tracks }
+        val playing = songs.first { it.provider == ProviderId.YOUTUBE_MUSIC }
+        runBlocking { coordinator.play(playing, songs) }
+        setContent { ValenApp(coordinator, playlists) }
+        settleUntil { coordinator.snapshot.value?.track?.key == playing.key }
+        settle()
+
+        onNodeWithContentDescription("Like").performClick()
+        settle()
+        assertTrue(playlists.library.isLiked(playing))
+        onNodeWithContentDescription("Liked").assertExists()
+
+        onNodeWithContentDescription("Sound").performClick()
+        settle(900L)
+        onNodeWithText("Presets").assertExists()
+        onNodeWithContentDescription("Sound").performClick()
+        settle(900L)
+        onNodeWithText("Presets").assertDoesNotExist()
+
+        onNodeWithContentDescription("Lyrics").performClick()
+        settle(900L)
+        assertTrue(coordinator.settings.value.lyrics)
+        onNodeWithContentDescription("Close the player").assertExists()
+    }
+
+    @Test
+    fun `the phone bottom island blooms with playback, likes, navigates and opens the stage`() = inApp(390, 844) { coordinator, playlists ->
+        setContent { ValenApp(coordinator, playlists) }
+        settle()
+
+        onNodeWithText("Home").assertExists()
+        onNodeWithContentDescription("Search").assertExists()
+        onNodeWithContentDescription("Playlists").assertExists()
+        onNodeWithContentDescription("Now Playing").assertExists()
+        assertTrue(onAllNodesWithContentDescription("Like").fetchSemanticsNodes().isEmpty())
+
+        val songs = runBlocking { coordinator.unifiedSearch("warm up").tracks }
+        runBlocking { coordinator.play(songs[0], songs) }
+        settleUntil { coordinator.snapshot.value?.track?.key == songs[0].key }
+        settle(1_000L)
+
+        onAllNodesWithText(songs[0].title, useUnmergedTree = true).onFirst().assertExists()
+        onNodeWithContentDescription("Like").assertExists()
+        onNodeWithContentDescription("Pause").assertExists()
+        onNodeWithContentDescription("Next").assertExists()
+
+        onNodeWithContentDescription("Like").performClick()
+        settle()
+        assertTrue(playlists.library.isLiked(songs[0]))
+
+        onNodeWithContentDescription("Search").performClick()
+        settle()
+        onNodeWithContentDescription("Liked").assertExists()
+
+        onAllNodesWithText(songs[0].title, useUnmergedTree = true).onFirst().performClick()
+        settle()
+        onNodeWithContentDescription("Close the player").assertExists()
+        onNodeWithContentDescription("Close the player").performClick()
+        settle()
+
+        onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).onLast()
+            .performSemanticsAction(SemanticsActions.OnLongClick)
+        settle()
+        onNodeWithText("Sleep timer").assertExists()
     }
 }

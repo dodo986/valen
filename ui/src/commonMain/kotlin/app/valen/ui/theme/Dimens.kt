@@ -71,9 +71,13 @@ object Layout {
     val sidebarWidth = 236.dp
     val railWidth = 68.dp
     val dockHeight = 72.dp
-    val dockMaxWidth = 1000.dp
+    val dockMaxWidth = 1120.dp
     val miniPlayerHeight = 64.dp
     val bottomNavHeight = 60.dp
+    val islandCorner = 30.dp
+    val islandMaxWidth = 440.dp
+    val islandPlayerHeight = 56.dp
+    val islandSeamHeight = 2.dp
 
     /**
      * "Your week" is a poster: designed at this width and scaled as a whole to fill the phone, or
