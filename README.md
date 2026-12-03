@@ -4,6 +4,8 @@
 
 ![linux + android · kotlin · compose multiplatform · spotify · youtube music · soundcloud · gpl-3.0](docs/readme/badges.svg)
 
+[JOIN THE DISCORD](https://discord.gg/cEhFcZrGNc)
+
 <p align="center">
   <em>One player for Linux, Windows and Android — Spotify, YouTube Music, and SoundCloud in a single app.</em>
 </p>
