@@ -13,18 +13,22 @@ class PlaylistWriteTest {
     private val song = Track(ProviderId.SPOTIFY, "one", "Paper stars", "Night Drive", durationMs = 180_000)
     private val copy = song.copy(provider = ProviderId.YOUTUBE_MUSIC, id = "copy")
     private val link = PlaylistLink(ProviderId.YOUTUBE_MUSIC, "PLone", "https://music.youtube.com/playlist?list=PLone")
-    private class Catalog : PlaylistCatalog {
-        override val provider = ProviderId.YOUTUBE_MUSIC
+    private class Catalog(override val provider: ProviderId = ProviderId.YOUTUBE_MUSIC) : PlaylistCatalog {
         var songs = listOf<Track>()
+        var reads = 0
         var writes = 0
         var fail = false
+        var failMessage = "Forbidden"
         var beforeWrite: suspend () -> Unit = {}
         override suspend fun playlists() = emptyList<PlaylistRef>()
-        override suspend fun read(link: PlaylistLink) = ReadPlaylist("Cloud", songs, link = link)
+        override suspend fun read(link: PlaylistLink): ReadPlaylist {
+            reads++
+            return ReadPlaylist("Cloud", songs, link = link)
+        }
         override suspend fun addTrack(link: PlaylistLink, track: Track) {
             writes++
             beforeWrite()
-            check(!fail) { "Forbidden" }
+            check(!fail) { failMessage }
             songs = songs + track
         }
     }
@@ -143,5 +147,39 @@ class PlaylistWriteTest {
         entered.await()
         job.cancelAndJoin()
         assertTrue(library.get(list.id)!!.tracks.isEmpty())
+    }
+
+    @Test fun `adding to a live account ref reads the playlist only once`() = runBlocking {
+        val library = library()
+        val catalog = Catalog()
+        val manager = manager(library, catalog)
+        val result = manager.addTrack(PlaylistRef("Cloud", link = link), song)
+        assertTrue(result is PlaylistAddResult.Added)
+        assertEquals(1, catalog.reads)
+        assertEquals(1, catalog.writes)
+        assertEquals(listOf(copy), library.playlists.value.single().tracks)
+    }
+
+    @Test fun `saved SoundCloud playlists skip redundant full reads before addTrack`() = runBlocking {
+        val library = library()
+        val scLink = PlaylistLink(ProviderId.SOUNDCLOUD, "12", "https://soundcloud.com/test/sets/test")
+        val scTrack = Track(ProviderId.SOUNDCLOUD, "2", "Paper stars", "Night Drive", durationMs = 180_000)
+        val list = library.add("Cloud", emptyList(), PlaylistSource(scLink.provider, scLink.playlistId, scLink.url))
+        val catalog = Catalog(ProviderId.SOUNDCLOUD)
+        val manager = PlaylistManager(library, listOf(catalog), { _, _, _ -> emptyList() }, { true }, connected = { true })
+        assertTrue(manager.addTrack(list, scTrack) is PlaylistAddResult.Added)
+        assertEquals(0, catalog.reads)
+        assertEquals(1, catalog.writes)
+    }
+
+    @Test fun `specific provider error explanations are surfaced instead of generic failure`() = runBlocking {
+        val library = library()
+        val list = cloud(library)
+        val catalog = Catalog().apply {
+            fail = true
+            failMessage = "Only the owner can edit this SoundCloud playlist"
+        }
+        val result = manager(library, catalog).addTrack(list, song) as PlaylistAddResult.Failed
+        assertEquals("Only the owner can edit this SoundCloud playlist", result.reason)
     }
 }

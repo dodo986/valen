@@ -13,7 +13,11 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 internal actual object LyricsBlur {
     actual val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    private val blurred = LinkedHashMap<Float, RenderEffect>(RADII, 0.75f, true)
+    // High-density screens use more than 64 quarter-pixel radii. Evict the least-recently-used
+    // entry once full so later radii do not permanently miss and recreate RenderEffects.
+    private val blurred = object : LinkedHashMap<Float, RenderEffect>((RADII * 4 / 3) + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Float, RenderEffect>?): Boolean = size > RADII
+    }
 
     actual fun effect(radiusPx: Float): RenderEffect? {
         if (!supported) return null
@@ -21,9 +25,6 @@ internal actual object LyricsBlur {
         val made = android.graphics.RenderEffect
             .createBlurEffect(radiusPx / 2f, radiusPx / 2f, Shader.TileMode.CLAMP)
             .asComposeRenderEffect()
-        // High-density screens use more than 64 quarter-pixel radii. A cache that simply
-        // stops accepting entries permanently recreates every later radius on each transition.
-        if (blurred.size >= RADII) blurred.remove(blurred.keys.first())
         blurred[radiusPx] = made
         return made
     }

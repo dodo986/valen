@@ -240,39 +240,112 @@ class PlaylistManager(
             ?: playlist.source?.key?.let { key -> library.playlists.value.firstOrNull { it.source?.key == key } }
             ?: cachedAccountPlaylist(playlist.id)
             ?: return@withLock PlaylistAddResult.Failed("That playlist is no longer available")
-        if (!current.takesSongs) return@withLock PlaylistAddResult.Failed("This playlist cannot take songs")
-        val wasSaved = library.get(current.id) != null
-        val provider = current.source?.provider?.takeIf { it != ProviderId.LOCAL }
-        try {
-            var added = track
-            if (provider != null) {
-                if (!connected(provider)) return@withLock PlaylistAddResult.Failed("Sign in to ${provider.label} to add songs")
-                val catalog = catalogs[provider]
-                    ?: return@withLock PlaylistAddResult.Failed("Adding songs to ${provider.label} is not available here")
-                val link = current.source.link()
-                    ?: return@withLock PlaylistAddResult.Failed("This playlist has no source address")
+        addTrackLocked(current, track)
+    }
+
+    /**
+     * Adds [track] to an unsaved live account playlist [ref] using a single remote read instead of
+     * opening and reading it twice. If a library copy already exists, delegates to [addTrack].
+     */
+    suspend fun addTrack(ref: PlaylistRef, track: Track): PlaylistAddResult {
+        library.playlists.value.firstOrNull { it.source?.key == ref.sourceKey }?.let {
+            return addTrack(it, track)
+        }
+        return additions.withLock {
+            library.playlists.value.firstOrNull { it.source?.key == ref.sourceKey }?.let {
+                // Re-check inside the lock in case another call saved it; release not needed since
+                // we can handle the saved copy below without re-entering.
+                return@withLock addTrackLocked(it, track)
+            }
+            val provider = ref.provider
+            if (!connected(provider)) return@withLock PlaylistAddResult.Failed("Sign in to ${provider.label} to add songs")
+            val catalog = catalogs[provider]
+                ?: return@withLock PlaylistAddResult.Failed("Adding songs to ${provider.label} is not available here")
+            try {
+                var added = track
                 if (track.provider != provider) {
                     added = TrackMatcher.best(track, search(provider, TrackMatcher.query(track), 20).filter { it.provider == provider })
                         ?: return@withLock PlaylistAddResult.Failed("No matching recording was found on ${provider.label}; the song was not added")
                 }
-                // A fresh read makes a repeated tap or a retry after a lost response idempotent.
-                val original = catalog.read(link)
-                if (original.tracks.none { it.key == added.key }) catalog.addTrack(original.link ?: link, added)
+                val original = catalog.read(ref.link)
+                val targetLink = original.link ?: ref.link
+                if (original.tracks.none { it.key == added.key }) catalog.addTrack(targetLink, added)
+                val imported = PlaylistImporter(search, playable).import(
+                    original, priority(), matchUnavailable = false,
+                )
+                val resolved = original.link?.playlistId?.takeIf { it.isNotBlank() } ?: ref.link.playlistId
+                val address = original.link?.url ?: ref.link.url
+                val source = PlaylistSource(provider = provider, playlistId = resolved, url = address)
+                val built = Playlist(
+                    id = "account:${ref.sourceKey}",
+                    name = imported.name.ifBlank { ref.name },
+                    tracks = imported.tracks,
+                    source = source,
+                    artworkUrl = imported.artworkUrl ?: ref.artworkUrl,
+                    unmatched = imported.unmatched,
+                    note = imported.notes.firstOrNull(),
+                )
+                val saved = ensureSaved(built)
+                library.addTracks(saved.id, listOf(added))
+                PlaylistAddResult.Added(library.get(saved.id) ?: saved, provider)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                PlaylistAddResult.Failed(addFailureReason(provider, e))
             }
-            // Removing a local playlist while its network request runs must not resurrect it.
-            if (wasSaved && library.get(current.id) == null) return@withLock PlaylistAddResult.Failed(
+        }
+    }
+
+    private suspend fun addTrackLocked(playlist: Playlist, track: Track): PlaylistAddResult {
+        if (!playlist.takesSongs) return PlaylistAddResult.Failed("This playlist cannot take songs")
+        val wasSaved = library.get(playlist.id) != null
+        val provider = playlist.source?.provider?.takeIf { it != ProviderId.LOCAL }
+        return try {
+            var added = track
+            if (provider != null) {
+                if (!connected(provider)) return PlaylistAddResult.Failed("Sign in to ${provider.label} to add songs")
+                val catalog = catalogs[provider]
+                    ?: return PlaylistAddResult.Failed("Adding songs to ${provider.label} is not available here")
+                val link = playlist.source.link()
+                    ?: return PlaylistAddResult.Failed("This playlist has no source address")
+                if (track.provider != provider) {
+                    added = TrackMatcher.best(track, search(provider, TrackMatcher.query(track), 20).filter { it.provider == provider })
+                        ?: return PlaylistAddResult.Failed("No matching recording was found on ${provider.label}; the song was not added")
+                }
+                if (provider == ProviderId.SOUNDCLOUD && !link.playlistId.isNullOrBlank()) {
+                    catalog.addTrack(link, added)
+                } else {
+                    val original = catalog.read(link)
+                    if (original.tracks.none { it.key == added.key }) catalog.addTrack(original.link ?: link, added)
+                }
+            }
+            if (wasSaved && library.get(playlist.id) == null) return PlaylistAddResult.Failed(
                 "The song is on ${provider?.label ?: "the source"}, but the local playlist was removed while adding it",
             )
-            val saved = ensureSaved(current)
+            val saved = ensureSaved(playlist)
             library.addTracks(saved.id, listOf(added))
             PlaylistAddResult.Added(library.get(saved.id) ?: saved, provider)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            PlaylistAddResult.Failed(if (provider != null) {
-                "Could not confirm the addition on ${provider.label}. Check your sign-in, connection and playlist edit permission, then try again."
-            } else e.message ?: "Could not add the song")
+            PlaylistAddResult.Failed(addFailureReason(provider, e))
         }
+    }
+
+    private fun addFailureReason(provider: ProviderId?, error: Exception): String {
+        if (provider == null) return error.message ?: "Could not add the song"
+        val message = error.message?.trim()
+        if (error is UnsupportedOperationException) {
+            return message?.takeIf { it.isNotEmpty() } ?: "Adding songs to ${provider.label} is not available here"
+        }
+        // Surface specific user-facing explanations (owner checks, incomplete SoundCloud lists,
+        // startup waits, edit permission refusals) instead of hiding them behind a generic failure.
+        if ((error is IllegalStateException || error is IllegalArgumentException) &&
+            !message.isNullOrEmpty() && message.contains(' ')
+        ) {
+            return message
+        }
+        return "Could not confirm the addition on ${provider.label}. Check your sign-in, connection and playlist edit permission, then try again."
     }
 
     /** Reads a stored playlist's source again, keeping its place and id in the library. */

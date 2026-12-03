@@ -499,10 +499,7 @@ internal fun AddToPlaylistPage(
                                 adding = ref.sourceKey
                                 scope.launch {
                                     try {
-                                        when (val opened = playlists.openAccountPlaylist(ref)) {
-                                            is app.valen.core.ImportResult.Imported -> coordinator.reportPlaylistAddition(playlists.addTrack(opened.playlist, track))
-                                            is app.valen.core.ImportResult.Failed -> coordinator.reportPlaylistAddition(app.valen.core.PlaylistAddResult.Failed(opened.reason))
-                                        }
+                                        coordinator.reportPlaylistAddition(playlists.addTrack(ref, track))
                                     } finally { adding = null }
                                 }
                             }

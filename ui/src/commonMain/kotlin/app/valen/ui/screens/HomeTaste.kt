@@ -57,12 +57,12 @@ import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
-import androidx.compose.runtime.produceState
 import app.valen.core.ListeningLog
 import app.valen.core.AppSettings
 import app.valen.core.Taste
@@ -74,6 +74,14 @@ import app.valen.core.Taste
  */
 @Stable
 class HomeFeed {
+    private data class PreparedTaste(
+        val key: Any,
+        val taste: Taste,
+        val artists: List<String>,
+        val artistArtwork: Map<String, String?>,
+        val repeat: List<Track>,
+    )
+
     var forYou by mutableStateOf<List<Track>>(emptyList())
     internal var madeFrom: Any? = null
     internal var madeAt = 0L
@@ -82,30 +90,35 @@ class HomeFeed {
     internal var shown: Set<String> = emptySet()
     var loading by mutableStateOf(false)
 
-    // Cached across Home visits so returning from another tab never rebuilds Taste on Frame 1.
-    private var tasteKey: Any? = null
-    private var cachedTaste: app.valen.core.Taste? = null
-    internal var cachedArtists: List<String> = emptyList()
-    internal var cachedRepeat: List<Track> = emptyList()
+    // Cached across Home visits as one atomic snapshot so returning from another tab never
+    // rebuilds Taste on Frame 1 and concurrent updates cannot tear fields apart.
+    private var prepared by mutableStateOf<PreparedTaste?>(null)
+    private val tasteLock = Mutex()
 
-    internal var artistArtwork: Map<String, String?> = emptyMap()
+    internal val cachedArtists: List<String> get() = prepared?.artists.orEmpty()
+    internal val cachedRepeat: List<Track> get() = prepared?.repeat.orEmpty()
+    internal val artistArtwork: Map<String, String?> get() = prepared?.artistArtwork.orEmpty()
 
     internal suspend fun tasteFor(key: Any, log: ListeningLog, settings: AppSettings): Taste {
-        cachedTaste?.takeIf { tasteKey == key }?.let { return it }
-        val result = withContext(Dispatchers.Default) {
-            val built = Taste(log, settings.favouriteArtists, settings.favouriteSongs,
-                settings.dislikedArtists, settings.hiddenTracks)
-            val artists = built.topArtists(12)
-            Triple(built, artists, artists.associateWith { log.artworkFor(it) }) to built.onRepeat(12)
+        prepared?.takeIf { it.key == key }?.let { return it.taste }
+        return tasteLock.withLock {
+            prepared?.takeIf { it.key == key }?.let { return@withLock it.taste }
+            val next = withContext(Dispatchers.Default) {
+                val built = Taste(log, settings.favouriteArtists, settings.favouriteSongs,
+                    settings.dislikedArtists, settings.hiddenTracks)
+                val artists = built.topArtists(12)
+                PreparedTaste(
+                    key = key,
+                    taste = built,
+                    artists = artists,
+                    artistArtwork = artists.associateWith { log.artworkFor(it) },
+                    repeat = built.onRepeat(12),
+                )
+            }
+            prepared = next
+            next.taste
         }
-        tasteKey = key
-        cachedTaste = result.first.first
-        cachedArtists = result.first.second
-        artistArtwork = result.first.third
-        cachedRepeat = result.second
-        return result.first.first
     }
-
 }
 
 val LocalHomeFeed = staticCompositionLocalOf { HomeFeed() }
@@ -156,31 +169,33 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
             settings.hiddenTracks,
         )
     }
-    val prepared by produceState<Pair<Any, Taste>?>(null, tasteKey) {
-        value = tasteKey to feed.tasteFor(tasteKey, log, settings)
+    LaunchedEffect(tasteKey) {
+        feed.tasteFor(tasteKey, log, settings)
     }
     val seed = settings.favouriteArtists to settings.favouriteSongs.map { it.key }
 
     // Made again every few songs (and when the favourites change), so it follows what is played now.
     LaunchedEffect(seed, log.plays / RemakeAfterPlays) {
-        val readyTaste = androidx.compose.runtime.snapshotFlow { prepared }
-            .first { it?.first == tasteKey }!!.second
+        val readyTaste = feed.tasteFor(tasteKey, log, settings)
         val now = System.currentTimeMillis()
         val fresh = now - feed.madeAt < StaleMs && log.plays - feed.madeAtPlays < RemakeAfterPlays
         if (feed.madeFrom == seed && fresh && feed.forYou.isNotEmpty()) return@LaunchedEffect
         if (feed.cachedArtists.isEmpty()) return@LaunchedEffect
         feed.loading = true
-        val made = runCatching {
-            coordinator.mixer().build(
-                SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 20, discovery = 0.65f),
-                readyTaste,
-                avoid = feed.shown,
-            )
-        }.getOrElse { error ->
-            if (error is CancellationException) throw error
-            emptyList()
+        val made = try {
+            runCatching {
+                coordinator.mixer().build(
+                    SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 20, discovery = 0.65f),
+                    readyTaste,
+                    avoid = feed.shown,
+                )
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+        } finally {
+            feed.loading = false
         }
-        feed.loading = false
         if (made.isNotEmpty()) {
             feed.forYou = made
             feed.shown = (feed.shown + made.map { it.key }).toList().takeLast(120).toSet()
