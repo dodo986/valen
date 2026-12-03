@@ -235,8 +235,9 @@ Key invariants:
 - **Every list but Liked songs takes songs** (`Playlist.takesSongs`). A list read from a service or
   a mix (`isSourced`) keeps what was added and removed here in `added`/`removed`, and a rename in
   `renamed`: `PlaylistLibrary.add` (refresh and remake both go through it) lays them back over the
-  source's songs. Nothing is written to the service. "Liked songs" is the fixed id `liked`, made on
-  the first like, gone with its last song.
+  source's songs. User-initiated song additions to a service playlist go through
+  `PlaylistManager.addTrack`, which confirms the remote write first. Removals and renames stay local.
+  "Liked songs" is the fixed id `liked`, made on the first like, gone with its last song.
 - **Sound effects are one value** (`core/Sound.kt`, `SoundEffects`, in `AppSettings.sound`), applied
   by the player that plays: FFmpeg on the desktop (`libs/audio/FfmpegEffects`: an `ffplay -af`
   graph; ffplay takes filters at start-up only, so a change restarts the stream where it is after
@@ -258,7 +259,10 @@ Key invariants:
   register as it composes, above `MainActivity`'s callbacks; `MainActivity` re-adds the sign-in's
   own back on top each time a sign-in opens, so back closes the sign-in page first.
 - **Playlists are Valen's, like the queue.** `core/Playlists.kt` owns them and persists
-  `$XDG_DATA_HOME/valen/playlists.json`; nothing is written back to a service account. An imported
+  `$XDG_DATA_HOME/valen/playlists.json`. Adding a song to a sourced service playlist also writes it
+  to the original via `PlaylistCatalog.addTrack`; sign-in and edit permission are required, and
+  cross-service songs are matched to the destination catalogue first. No automatic upload of old
+  local edits, remote removal, rename or creation is implied. An imported
   song already on a playable service is kept exactly, others are matched across services, and what
   nothing matches stays visible as unmatched — never replaced by a different recording. Re-importing
   a source refreshes it in place (`PlaylistSource.key`). Account lists are read through the

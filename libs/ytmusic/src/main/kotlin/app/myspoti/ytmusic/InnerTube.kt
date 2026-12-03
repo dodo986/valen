@@ -9,8 +9,11 @@ import app.myspoti.api.account.SignedOut
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -24,9 +27,9 @@ import java.io.IOException
 /**
  * The web app's own API (`music.youtube.com/youtubei/v1/…`) on the user's session: the cookies of
  * their sign-in ([cookies], read from the host's browser when asked) and the auth header made from
- * them; without a session cookie the same reads are made signed out (no auth header at all). Only
- * reads (browse, search, the watch-next list): nothing that gets a stream, nothing that changes the
- * account. [clientVersion] is the web app's own, read from the page when it is up.
+ * them; without a session cookie the same reads are made signed out (no auth header at all).
+ * Reads browse/search/watch-next data and sends explicitly requested playlist additions; it
+ * does not resolve streams. [clientVersion] is the web app's own, read from the page when it is up.
  */
 class InnerTube(
     private val http: OkHttpClient,
@@ -58,14 +61,30 @@ class InnerTube(
     /** The watch-next list of a song: its own row first (title, artists, album, length). */
     suspend fun next(videoId: String): JsonObject = post("next", body { put("videoId", videoId); put("isAudioOnly", true) })
 
+    /** The web app's append operation; a missing/failed status must never look like success. */
+    suspend fun addPlaylistTrack(playlistId: String, videoId: String) {
+        require(playlistId.isNotBlank() && Ytm.isVideoId(videoId))
+        val answer = post("browse/edit_playlist", body {
+            put("playlistId", playlistId.removePrefix("VL"))
+            put("actions", JsonArray(listOf(buildJsonObject {
+                put("action", "ACTION_ADD_VIDEO")
+                put("addedVideoId", videoId)
+            })))
+        }, authenticatedWrite = true)
+        check(answer["status"]?.jsonPrimitive?.contentOrNull == "STATUS_SUCCEEDED") {
+            "YouTube Music did not confirm the addition; check playlist edit permission"
+        }
+    }
+
     private inline fun body(fill: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject {
         val base = context()
         return buildJsonObject { base.forEach { (k, v) -> put(k, v) }; fill() }
     }
 
-    private suspend fun post(endpoint: String, body: JsonObject, query: Map<String, String> = emptyMap()): JsonObject {
+    private suspend fun post(endpoint: String, body: JsonObject, query: Map<String, String> = emptyMap(), authenticatedWrite: Boolean = false): JsonObject {
         val cookie = cookies()
         val sapisid = Ytm.sapisid(cookie)
+        if (authenticatedWrite && sapisid == null) throw SignedOut(Ytm.PROVIDER)
         // Valen searches and plays signed out: without an account cookie the web app's own API still
         // answers its read requests (same client, no Cookie and no auth header). With one, nothing
         // changes from the account provider's requests.
@@ -88,7 +107,9 @@ class InnerTube(
             }
             .build()
         return withContext(Dispatchers.IO) {
-            http.newCall(request).execute().use { r ->
+            // Never replay a mutation after a connection failure with an unknown outcome.
+            val client = if (authenticatedWrite) http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build() else http
+            client.newCall(request).execute().use { r ->
                 if (r.code == 401 || r.code == 403) throw SignedOut(Ytm.PROVIDER)
                 if (!r.isSuccessful) throw IOException("${Ytm.PROVIDER}: $endpoint answered ${r.code}")
                 val text = r.body.string()

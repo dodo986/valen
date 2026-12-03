@@ -50,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -394,6 +395,13 @@ internal fun AddToPlaylistPage(
 ) {
     val scope = LocalAppScope.current
     val all by playlists.library.playlists.collectAsState()
+    val accounts by playlists.accounts.collectAsState()
+    val sessions by coordinator.sessions.collectAsState()
+    val connected = remember(sessions) { sessions.filterValues { it is app.valen.core.SessionState.Connected }.keys }
+    LaunchedEffect(connected) { scope.launch { playlists.loadAccounts(connected) } }
+    val savedSources = all.mapNotNull { it.source?.key }.toSet()
+    val live = app.valen.core.ProviderId.services.filter { it in connected }.flatMap { accounts[it]?.playlists.orEmpty() }.filter { it.sourceKey !in savedSources }.distinctBy { it.sourceKey }
+    var adding by remember { mutableStateOf<String?>(null) }
     // Every list but Liked songs: your own, saved service lists and mixes (their additions are kept).
     val own = all.filter { it.takesSongs }
     var naming by remember { mutableStateOf(false) }
@@ -405,8 +413,7 @@ internal fun AddToPlaylistPage(
         name = ""
         scope.launch {
             val made = playlists.library.create(wanted)
-            playlists.library.addTracks(made.id, listOf(track))
-            coordinator.confirm("Added to ${made.name}")
+            coordinator.reportPlaylistAddition(playlists.addTrack(made, track))
         }
     }
 
@@ -449,7 +456,8 @@ internal fun AddToPlaylistPage(
         }
         own.forEach { list ->
             add {
-                val inside = list.tracks.any { it.key == track.key }
+                val contained = playlists.trackIn(list, track)
+                val inside = contained != null
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -457,8 +465,16 @@ internal fun AddToPlaylistPage(
                         .heightIn(min = 60.dp)
                         .semantics { contentDescription = if (inside) "In ${list.name}" else "Add to ${list.name}" }
                         .tap(onClick = {
-                            scope.launch {
-                                if (inside) playlists.library.removeTrack(list.id, track.key) else playlists.library.addTracks(list.id, listOf(track))
+                            if (adding == null) {
+                                adding = list.id
+                                scope.launch {
+                                    try {
+                                        if (inside) {
+                                            playlists.library.removeTrack(list.id, contained!!.key)
+                                            if (list.source != null) coordinator.confirm("Removed from Valen only")
+                                        } else coordinator.reportPlaylistAddition(playlists.addTrack(list, track))
+                                    } finally { adding = null }
+                                }
                             }
                         })
                         .padding(start = Space.step3, end = Space.step4),
@@ -466,15 +482,51 @@ internal fun AddToPlaylistPage(
                     PlaylistCover(playlist = list, size = 40.dp, shape = Radii.coverShape, iconSize = 18.dp)
                     Column(Modifier.weight(1f).padding(horizontal = Space.step3)) {
                         Text(list.name, style = MaterialTheme.typography.titleMedium, color = ValenColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(playlistDetail(list), style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2, maxLines = 1)
+                        Text(if (adding == list.id) "Adding…" else playlistDetail(list), style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2, maxLines = 1)
                     }
                     CheckMark(inside)
                 }
             }
         }
+        live.forEach { ref ->
+            add {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
+                        .semantics { contentDescription = "Add to ${ref.name}" }
+                        .tap(onClick = {
+                            if (adding == null) {
+                                adding = ref.sourceKey
+                                scope.launch {
+                                    try {
+                                        when (val opened = playlists.openAccountPlaylist(ref)) {
+                                            is app.valen.core.ImportResult.Imported -> coordinator.reportPlaylistAddition(playlists.addTrack(opened.playlist, track))
+                                            is app.valen.core.ImportResult.Failed -> coordinator.reportPlaylistAddition(app.valen.core.PlaylistAddResult.Failed(opened.reason))
+                                        }
+                                    } finally { adding = null }
+                                }
+                            }
+                        }).padding(start = Space.step3, end = Space.step4),
+                ) {
+                    AddMark()
+                    Column(Modifier.weight(1f).padding(horizontal = Space.step3)) {
+                        Text(ref.name, style = MaterialTheme.typography.titleMedium, color = ValenColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (adding == ref.sourceKey) "Adding…" else ref.provider.label, style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+                    }
+                }
+            }
+        }
     }
     Group(rows = rows, fill = stepFill(glass), shape = Radii.rowShape, modifier = Modifier.rise(1))
-    if (own.isEmpty() && !naming) {
+    connected.forEach { provider ->
+        val account = accounts[provider]
+        if (account?.loading == true) Text("Loading ${provider.label} playlists…", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+        account?.error?.let { reason ->
+            Text(reason, style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+            QuietButton(label = "Retry ${provider.label}", small = true, onClick = { scope.launch { playlists.loadAccount(provider, force = true) } })
+        }
+    }
+    if (own.isEmpty() && live.isEmpty() && !naming && accounts.values.none { it.loading }) {
         Text(
             text = "Your playlists show here.",
             style = MaterialTheme.typography.bodySmall,

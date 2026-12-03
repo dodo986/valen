@@ -120,6 +120,11 @@ class SpotifyProvider(
 
     override suspend fun read(link: PlaylistLink): ReadPlaylist = catalog.read(link)
 
+    override suspend fun addTrack(link: PlaylistLink, track: Track) {
+        check(session.value is SessionState.Connected) { "Sign in to ${id.label} to add songs" }
+        catalog.addTrack(link, track)
+    }
+
     override val session: StateFlow<SessionState> = signIn.state
 
     /** The Web Player plays for a signed-in account only. */

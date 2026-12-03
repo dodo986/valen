@@ -41,6 +41,21 @@ class ProviderRecoveryTest {
      * (Spotify's albums and playlists in search were empty that way while its adapter had them).
      */
     @Test
+    fun `playlist writes reach the delegate once and uncertain failures are not retried`() = harness { h ->
+        runBlocking {
+            h.provider.connect()
+            val link = app.valen.core.PlaylistLink(ProviderId.SPOTIFY, "pl", "https://open.spotify.com/playlist/pl")
+            val track = Track(ProviderId.SPOTIFY, "track", "Paper stars", "Night Drive")
+            h.provider.addTrack(link, track)
+            assertEquals(1, h.builds.last().added)
+            h.builds.last().writeFailure = true
+            assertTrue(runCatching { h.provider.addTrack(link, track) }.isFailure)
+            assertEquals(2, h.builds.last().added)
+            assertEquals(1, h.builds.size)
+        }
+    }
+
+    @Test
     fun `the wrapper passes on the catalogue's albums and playlists`() = harness { h ->
         runBlocking {
             h.provider.connect()
@@ -337,7 +352,15 @@ class ProviderRecoveryTest {
     }
 
     /** One adapter, as the wrapper sees it: a session it reports and a close it can be given. */
-    private class FakeProvider : MusicProvider, app.valen.core.ArtistCatalog {
+    private class FakeProvider : MusicProvider, app.valen.core.ArtistCatalog, app.valen.core.PlaylistCatalog {
+        var added = 0
+        var writeFailure = false
+        override suspend fun playlists() = emptyList<app.valen.core.PlaylistRef>()
+        override suspend fun read(link: app.valen.core.PlaylistLink) = app.valen.core.ReadPlaylist("Fixture", emptyList())
+        override suspend fun addTrack(link: app.valen.core.PlaylistLink, track: Track) {
+            added++
+            check(!writeFailure) { "Connection lost after write" }
+        }
         override val id = ProviderId.SPOTIFY
         override val provider: ProviderId get() = id
         override suspend fun findArtists(query: String, limit: Int): List<app.valen.core.ServiceArtist> = emptyList()

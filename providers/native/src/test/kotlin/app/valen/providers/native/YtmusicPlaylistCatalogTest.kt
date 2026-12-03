@@ -74,6 +74,75 @@ class YtmusicPlaylistCatalogTest {
         }
     }
 
+    /** Owned playlists paginate their suggestions on the enclosing section, separately from songs. */
+    private fun ownedPage(range: IntRange, next: String? = null): JsonElement = buildJsonObject {
+        putJsonObject("contents") {
+            putJsonObject("twoColumnBrowseResultsRenderer") {
+                putJsonObject("secondaryContents") {
+                    putJsonObject("sectionListRenderer") {
+                        putJsonArray("contents") { add(buildJsonObject { put("musicPlaylistShelfRenderer", shelf(range, next)) }) }
+                        putJsonArray("continuations") {
+                            add(buildJsonObject { putJsonObject("nextContinuationData") { put("continuation", "suggestions") } })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an owned playlist stops at its songs instead of requesting the suggestions section`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val api = client(mapOf(
+            "VLPLfixture" to ownedPage(1..8),
+            "suggestions" to buildJsonObject {
+                putJsonObject("continuationContents") {
+                    putJsonObject("sectionListContinuation") {
+                        putJsonArray("contents") { add(buildJsonObject { putJsonObject("musicCarouselShelfRenderer") {} }) }
+                    }
+                }
+            },
+        ), asked, signedIn = true)
+        assertEquals((1..8).map(::id), YtmusicPlaylistCatalog(api).read(link).tracks.map { it.id })
+        assertEquals(listOf("VLPLfixture"), asked)
+    }
+
+    @Test
+    fun `an empty owned playlist does not import suggested songs`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val api = client(mapOf(
+            "VLPLfixture" to ownedPage(IntRange.EMPTY),
+            "suggestions" to buildJsonObject {
+                putJsonObject("continuationContents") {
+                    putJsonObject("musicShelfContinuation") { put("contents", JsonArray(listOf(song(999)))) }
+                }
+            },
+        ), asked, signedIn = true)
+        assertTrue(YtmusicPlaylistCatalog(api).read(link).tracks.isEmpty())
+        assertEquals(listOf("VLPLfixture"), asked)
+    }
+
+    @Test
+    fun `owned playlist songs paginate independently of their enclosing sections`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val finalSection = buildJsonObject {
+            putJsonObject("continuationContents") {
+                putJsonObject("sectionListContinuation") {
+                    putJsonArray("contents") { add(buildJsonObject { put("musicPlaylistShelfContinuation", shelf(101..150)) }) }
+                    putJsonArray("continuations") {
+                        add(buildJsonObject { putJsonObject("nextContinuationData") { put("continuation", "suggestions") } })
+                    }
+                }
+            }
+        }
+        val api = client(mapOf(
+            "VLPLfixture" to ownedPage(1..100, "songs-2"),
+            "songs-2" to finalSection,
+        ), asked, signedIn = true)
+        assertEquals((1..150).map(::id), YtmusicPlaylistCatalog(api).read(link).tracks.map { it.id })
+        assertEquals(listOf("VLPLfixture", "songs-2"), asked)
+    }
+
     private fun client(pages: Map<String, JsonElement>, asked: MutableList<String>, signedIn: Boolean = false): InnerTube {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -93,6 +162,27 @@ class YtmusicPlaylistCatalogTest {
                 .body(page.toString().toResponseBody()).build()
         }.build()
         return InnerTube(http, cookies = { if (signedIn) "SAPISID=fixture-session" else null })
+    }
+
+    @Test
+    fun `opening an account playlist skips searches for unavailable videos and reuses its cache`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val account = client(mapOf(
+            "VLPLfixture" to initial(),
+            "page-2" to appended(101..150),
+        ), asked, signedIn = true)
+        val catalog = YtmusicPlaylistCatalog(account)
+        val library = app.valen.core.PlaylistLibrary(app.valen.core.PlaylistStore({ null }, {}))
+        var searches = 0
+        val manager = app.valen.core.PlaylistManager(library, listOf(catalog),
+            search = { _, _, _ -> searches++; emptyList() }, playable = { true })
+        val ref = app.valen.core.PlaylistRef("Fixture playlist", link = link)
+        val opened = manager.openAccountPlaylist(ref) as app.valen.core.ImportResult.Imported
+        assertEquals(149, opened.playlist.tracks.size)
+        assertEquals(1, opened.playlist.unmatched.size)
+        assertEquals(0, searches, "Opening must not wait for another service")
+        assertEquals(opened, manager.openAccountPlaylist(ref))
+        assertEquals(listOf("VLPLfixture", "page-2"), asked)
     }
 
     @Test

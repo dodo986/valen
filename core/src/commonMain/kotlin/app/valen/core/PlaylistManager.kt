@@ -19,6 +19,12 @@ sealed interface ImportResult {
     data class Failed(val reason: String) : ImportResult
 }
 
+/** A user-initiated add, confirmed remotely first for service playlists. */
+sealed interface PlaylistAddResult {
+    data class Added(val playlist: Playlist, val provider: ProviderId? = null) : PlaylistAddResult
+    data class Failed(val reason: String) : PlaylistAddResult
+}
+
 /** One signed-in service's live playlists as shown in the library. */
 data class AccountPlaylists(
     val provider: ProviderId,
@@ -42,9 +48,11 @@ class PlaylistManager(
     private val playable: (Track) -> Boolean,
     /** The services to look on, in the user's order: the first one with the song wins. */
     private val priority: () -> List<ProviderId> = { ProviderId.services },
+    private val connected: (ProviderId) -> Boolean = { false },
 ) {
     private val catalogs = catalogs.associateBy { it.provider }
     private val cacheLock = Mutex()
+    private val additions = Mutex()
     @Volatile
     private var accountCache: Map<String, Playlist> = emptyMap()
 
@@ -163,7 +171,9 @@ class PlaylistManager(
         if (!force) {
             accountCache[ref.sourceKey]?.let { return ImportResult.Imported(it) }
         }
-        return when (val read = readAndMatch(ref.link, onProgress)) {
+        return when (val read = readAndMatch(
+            ref.link, onProgress, matchUnavailable = ref.provider != ProviderId.YOUTUBE_MUSIC,
+        )) {
             is ReadResult.Failure -> ImportResult.Failed(read.reason)
             is ReadResult.Success -> {
                 val playlist = Playlist(
@@ -216,6 +226,55 @@ class PlaylistManager(
         return saved
     }
 
+    /** The source's copy of a cross-service addition should show the same check mark. */
+    fun trackIn(playlist: Playlist, track: Track): Track? = playlist.tracks.firstOrNull { it.key == track.key }
+        ?: playlist.source?.provider?.takeIf { it != ProviderId.LOCAL && it != track.provider }?.let { provider ->
+            playlist.tracks.firstOrNull {
+                it.provider == provider && recordingKey(it.title, it.artist) == recordingKey(track.title, track.artist)
+            }
+        }
+
+    /** Remote success is required before changing the local copy. No implicit offline queue. */
+    suspend fun addTrack(playlist: Playlist, track: Track): PlaylistAddResult = additions.withLock {
+        val current = library.get(playlist.id)
+            ?: playlist.source?.key?.let { key -> library.playlists.value.firstOrNull { it.source?.key == key } }
+            ?: cachedAccountPlaylist(playlist.id)
+            ?: return@withLock PlaylistAddResult.Failed("That playlist is no longer available")
+        if (!current.takesSongs) return@withLock PlaylistAddResult.Failed("This playlist cannot take songs")
+        val wasSaved = library.get(current.id) != null
+        val provider = current.source?.provider?.takeIf { it != ProviderId.LOCAL }
+        try {
+            var added = track
+            if (provider != null) {
+                if (!connected(provider)) return@withLock PlaylistAddResult.Failed("Sign in to ${provider.label} to add songs")
+                val catalog = catalogs[provider]
+                    ?: return@withLock PlaylistAddResult.Failed("Adding songs to ${provider.label} is not available here")
+                val link = current.source.link()
+                    ?: return@withLock PlaylistAddResult.Failed("This playlist has no source address")
+                if (track.provider != provider) {
+                    added = TrackMatcher.best(track, search(provider, TrackMatcher.query(track), 20).filter { it.provider == provider })
+                        ?: return@withLock PlaylistAddResult.Failed("No matching recording was found on ${provider.label}; the song was not added")
+                }
+                // A fresh read makes a repeated tap or a retry after a lost response idempotent.
+                val original = catalog.read(link)
+                if (original.tracks.none { it.key == added.key }) catalog.addTrack(original.link ?: link, added)
+            }
+            // Removing a local playlist while its network request runs must not resurrect it.
+            if (wasSaved && library.get(current.id) == null) return@withLock PlaylistAddResult.Failed(
+                "The song is on ${provider?.label ?: "the source"}, but the local playlist was removed while adding it",
+            )
+            val saved = ensureSaved(current)
+            library.addTracks(saved.id, listOf(added))
+            PlaylistAddResult.Added(library.get(saved.id) ?: saved, provider)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PlaylistAddResult.Failed(if (provider != null) {
+                "Could not confirm the addition on ${provider.label}. Check your sign-in, connection and playlist edit permission, then try again."
+            } else e.message ?: "Could not add the song")
+        }
+    }
+
     /** Reads a stored playlist's source again, keeping its place and id in the library. */
     suspend fun refresh(id: String, onProgress: (ImportProgress) -> Unit = {}): ImportResult {
         val playlist = library.get(id) ?: return ImportResult.Failed("That playlist is not in the library any more")
@@ -252,7 +311,11 @@ class PlaylistManager(
         data class Failure(val reason: String) : ReadResult
     }
 
-    private suspend fun readAndMatch(link: PlaylistLink, onProgress: (ImportProgress) -> Unit): ReadResult {
+    private suspend fun readAndMatch(
+        link: PlaylistLink,
+        onProgress: (ImportProgress) -> Unit,
+        matchUnavailable: Boolean = true,
+    ): ReadResult {
         val catalog = catalogs[link.provider] ?: return ReadResult.Failure(
             "Reading ${link.provider.label} playlists is not available on this device",
         )
@@ -267,7 +330,9 @@ class PlaylistManager(
         }
 
         // A fresh importer per run: its cache is only good for the songs of this one import.
-        val imported = PlaylistImporter(search, playable).import(source, priority(), onProgress)
+        val imported = PlaylistImporter(search, playable).import(
+            source, priority(), matchUnavailable = matchUnavailable, onProgress = onProgress,
+        )
         // The reader's own address wins: it is the list's identity, not the share link's.
         val resolved = source.link?.playlistId?.takeIf { it.isNotBlank() } ?: link.playlistId
         val address = source.link?.url ?: link.url

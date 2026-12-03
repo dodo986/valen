@@ -15,6 +15,13 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -266,6 +273,48 @@ class SoundcloudAudio(
             path = answer["next_href"]?.jsonPrimitive?.contentOrNull
         }
         return setsWithCovers(rows).distinctBy { it.id }
+    }
+
+    private val playlistWrites = Mutex()
+
+    /** SoundCloud replaces the track-id array: preserve even unavailable/unresolved rows. */
+    suspend fun addPlaylistTrack(playlistId: String, trackId: String, session: SoundcloudSession) = playlistWrites.withLock {
+        require(playlistId.toLongOrNull() != null && trackId.toLongOrNull() != null)
+        withContext(Dispatchers.IO) {
+            authenticated(session) { token ->
+                val path = "https://api-v2.soundcloud.com/playlists/$playlistId"
+                val me = api("https://api-v2.soundcloud.com/me", token).str("id")
+                val current = api(path, token)
+                check(me != null && (current["user"] as? JsonObject)?.str("id") == me) {
+                    "Only the owner can edit this SoundCloud playlist"
+                }
+                val rows = current["tracks"] as? JsonArray
+                    ?: throw IllegalStateException("SoundCloud did not send the complete playlist")
+                val ids = rows.map { (it as? JsonObject)?.str("id") }
+                check(ids.none { it?.toLongOrNull() == null } && current["track_count"]?.jsonPrimitive?.intOrNull == ids.size) {
+                    "SoundCloud sent an incomplete playlist; no changes were made"
+                }
+                if (trackId in ids) return@authenticated
+                val body = buildJsonObject {
+                    putJsonObject("playlist") {
+                        put("tracks", JsonArray((ids + trackId).map { id -> buildJsonObject { put("id", id!!.toLong()) } }))
+                    }
+                }
+                val request = Request.Builder().url("$path?client_id=${clientId()}")
+                    .header("Authorization", "OAuth $token").header("User-Agent", USER_AGENT)
+                    .header("Origin", "https://soundcloud.com").header("Referer", "https://soundcloud.com/")
+                    .put(body.toString().toRequestBody("application/json".toMediaType())).build()
+                http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build()
+                    .newCall(request).execute().use { response ->
+                        check(response.isSuccessful) { "SoundCloud refused the playlist addition (${response.code})" }
+                        val answer = Json.parseToJsonElement(response.body.string()).jsonObject
+                        val written = (answer["tracks"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.str("id") }
+                        check(answer.str("id") == playlistId && written == ids + trackId) {
+                            "SoundCloud did not confirm the playlist addition"
+                        }
+                    }
+            }
+        }
     }
 
     /** One track, ready to play at [quality]. */

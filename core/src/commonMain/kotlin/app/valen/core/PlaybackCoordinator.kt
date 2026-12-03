@@ -1596,6 +1596,15 @@ class PlaybackCoordinator(
         _notice.value = message
     }
 
+    /** Playlist mutations distinguish confirmed remote success from a persistent failure. */
+    fun reportPlaylistAddition(result: PlaylistAddResult) {
+        when (result) {
+            is PlaylistAddResult.Added -> confirm("Added to ${result.playlist.name}" +
+                (result.provider?.let { " on ${it.label}" } ?: ""))
+            is PlaylistAddResult.Failed -> say(result.reason)
+        }
+    }
+
     /** A nod that something was done ("Added to queue", "Link copied"): it leaves by itself. */
     fun confirm(message: String) {
         _confirmation.value = true

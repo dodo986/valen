@@ -18,6 +18,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** The largest picture, upgraded when YouTube serves a small size token in the address. */
 internal fun List<Image>.largestYoutubeArtwork(): String? {
@@ -85,7 +87,14 @@ class YtmusicPlaylistCatalog(
         return found.values.toList()
     }
 
-    override suspend fun read(link: PlaylistLink): ReadPlaylist {
+    override suspend fun addTrack(link: PlaylistLink, track: Track) {
+        require(link.provider == provider && track.provider == provider)
+        val session = account ?: throw IllegalStateException("Sign in to YouTube Music to add songs")
+        val id = link.playlistId ?: throw IllegalArgumentException("This YouTube Music playlist has no id")
+        session.addPlaylistTrack(id, track.id)
+    }
+
+    override suspend fun read(link: PlaylistLink): ReadPlaylist = withContext(Dispatchers.Default) {
         val id = link.playlistId?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("That link does not name a YouTube Music playlist")
         // The account's client reads a private list the account owns; signed out it is the same
@@ -112,12 +121,7 @@ class YtmusicPlaylistCatalog(
                     item.track.toValenTrack()?.let { blocked += it.key }
                 }
             }
-            // Recommendations on the same page have their own continuation. Only follow the
-            // playlist's shelf, or they can replace the real next page with suggested songs.
-            val token = shelves.firstNotNullOfOrNull(YtmParse::continuation)
-                ?: (YtmParse.deep(answer, "sectionListContinuation") + YtmParse.deep(answer, "sectionListRenderer"))
-                    .firstNotNullOfOrNull { it["continuations"]?.let(YtmParse::continuation) }
-                ?: break
+            val token = playlistContinuation(answer, shelves) ?: break
             if (!seenTokens.add(token)) {
                 throw IllegalStateException("YouTube Music repeated a playlist page; try importing it again")
             }
@@ -130,7 +134,7 @@ class YtmusicPlaylistCatalog(
         }
         val name = header?.title?.takeIf { it.isNotBlank() } ?: "YouTube Music playlist"
         val mapped = tracks.mapNotNull { it.toValenTrack() }
-        return ReadPlaylist(
+        ReadPlaylist(
             name = name,
             tracks = mapped,
             artworkUrl = header?.images?.largestYoutubeArtwork(),
@@ -138,6 +142,21 @@ class YtmusicPlaylistCatalog(
             link = PlaylistLink(provider, id, "https://music.youtube.com/playlist?list=$id"),
             blocked = blocked,
         )
+    }
+
+    private fun playlistContinuation(answer: JsonElement, shelves: List<JsonObject>): String? {
+        shelves.firstNotNullOfOrNull(YtmParse::continuation)?.let { return it }
+        // An owned playlist's enclosing section continues into suggestions/related playlists,
+        // even when all its songs have been read. It is not the next page of the song shelf.
+        // Only the legacy continuation format (one unwrapped musicShelfRenderer) keeps the
+        // songs' token on its parent section. Retain that narrowly scoped compatibility path.
+        return YtmParse.deep(answer, "sectionListContinuation").firstNotNullOfOrNull { section ->
+            val onlyItem = (section["contents"] as? JsonArray)?.singleOrNull() as? JsonObject
+            val legacyShelf = onlyItem?.get("musicShelfRenderer") as? JsonObject
+            if (legacyShelf != null && shelves.singleOrNull() === legacyShelf) {
+                section["continuations"]?.let(YtmParse::continuation)
+            } else null
+        }
     }
 
     /**

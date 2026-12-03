@@ -39,7 +39,8 @@ data class Playlist(
     /**
      * Songs added here to a list read from a service or made by the mixer. A refresh or a remake
      * brings the source's songs back as they are; these are put back after them, so a song added
-     * to a saved Spotify list stays in it — in Valen; nothing is written to the account.
+     * to a saved service list stays in Valen across a refresh. User additions go through
+     * PlaylistManager, which confirms the service write before updating this local overlay.
      */
     val added: List<Track> = emptyList(),
     /** Songs taken out here (their keys), kept out when the list is read or made again. */

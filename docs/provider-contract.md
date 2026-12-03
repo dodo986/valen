@@ -183,3 +183,25 @@ will not open).
 
 The page-based adapters in `providers/ytmusic` and `providers/soundcloud` are no longer built by
 either app; they and their page scripts stay, tested, as the fallback design.
+
+## Adding songs to service playlists
+
+Opening a live YouTube Music account playlist reads its own tracks without waiting for
+cross-service matching of greyed-out/unavailable videos. Those entries remain unmatched and
+visible. Explicit import/refresh retains cross-service matching. YouTube playlist response
+processing runs off the UI thread; network pagination still follows the service's song tokens.
+
+`PlaylistCatalog.addTrack(link, track)` appends one song in the original service using the current
+signed-in session; its default throws for read-only catalogues. The track must belong to that
+service. Return only after the service acknowledges the write; reject forbidden/unknown responses.
+Wrappers forward this mutation once, without transport retries. No remote deletion, rename or
+creation is implied by this contract.
+
+UI additions go through `PlaylistManager.addTrack`, including opened account lists. For a service
+source it requires sign-in, finds the same recording on that service when needed, checks the fresh
+source for an existing copy, and writes remotely before persisting locally. Failures keep existing
+local data and report why the song was not added; there is no silent local-only fallback or automatic
+background upload of previous additions. Local playlists, mixes and imported files retain local edits.
+Concurrent additions are serialized. SoundCloud's replace-list endpoint must preserve all original
+IDs (including unavailable songs) and refuse an incomplete list. Other devices editing SoundCloud
+at the same instant remain a limitation of its read/replace API.

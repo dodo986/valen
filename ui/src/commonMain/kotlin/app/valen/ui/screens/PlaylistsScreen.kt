@@ -1078,12 +1078,12 @@ private fun PlaylistDetail(
                                 Spacer(Modifier.height(Space.step10))
                                 SectionHeader("Add songs")
                                 if (playlist.isSourced) {
-                                    // Nothing is written to the service: say where the songs live.
+                                    // Service additions are confirmed remotely before changing the local copy.
                                     Text(
                                         text = if (playlist.source?.provider == app.valen.core.ProviderId.LOCAL) {
                                             "Songs added here stay when the list is read from its file again. They live in Valen, not in the file."
                                         } else if (playlist.source != null) {
-                                            "Songs added here stay when the list is refreshed. They live in Valen, not on ${playlist.source?.provider?.label ?: "the service"}."
+                                            "Songs are also added on ${playlist.source?.provider?.label ?: "the service"}. Sign in with an account that can edit this playlist."
                                         } else {
                                             "Songs added here stay when the mix is made again."
                                         },
@@ -1111,17 +1111,24 @@ private fun PlaylistDetail(
                     item(key = "add-failure") { PageRow { InlineError(reason) } }
                 }
                 items(adding.results, key = { "add:${it.key}" }) { found ->
-                    val inside = playlist.tracks.any { it.key == found.key }
+                    val inside = manager.trackIn(playlist, found) != null
                     PageRow(Modifier.animateItem()) {
                         AddSongRow(
                             track = found,
                             inside = inside,
                             listName = playlist.name,
+                            busy = found.key in adding.pending,
                             onPlay = { scope.launch { coordinator.play(found) } },
                             onAdd = {
-                                scope.launch {
-                                    val target = onEnsureSaved?.invoke() ?: playlist
-                                    manager.library.addTracks(target.id, listOf(found))
+                                if (found.key !in adding.pending) {
+                                    adding.pending = adding.pending + found.key
+                                    scope.launch {
+                                        try {
+                                            val result = manager.addTrack(playlist, found)
+                                            if (result is app.valen.core.PlaylistAddResult.Added) onEnsureSaved?.invoke()
+                                            coordinator.reportPlaylistAddition(result)
+                                        } finally { adding.pending = adding.pending - found.key }
+                                    }
                                 }
                             },
                         )
@@ -1315,6 +1322,7 @@ private const val FindDebounceMs = 350L
 /** The playlist page's own search for songs to add: what was typed, and what came back. */
 @Stable
 private class SongFinder {
+    var pending by mutableStateOf<Set<String>>(emptySet())
     var query by mutableStateOf("")
     var results by mutableStateOf<List<Track>>(emptyList())
     var searching by mutableStateOf(false)
@@ -1326,7 +1334,7 @@ private class SongFinder {
  * Once it is in, the plus turns over into a tick.
  */
 @Composable
-private fun AddSongRow(track: Track, inside: Boolean, listName: String, onPlay: () -> Unit, onAdd: () -> Unit) {
+private fun AddSongRow(track: Track, inside: Boolean, listName: String, busy: Boolean = false, onPlay: () -> Unit, onAdd: () -> Unit) {
     val reduced = LocalReducedMotion.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1361,9 +1369,9 @@ private fun AddSongRow(track: Track, inside: Boolean, listName: String, onPlay: 
         ) { added ->
             IconTap(
                 icon = if (added) Icons.Rounded.Check else Icons.Rounded.Add,
-                label = if (added) "In $listName" else "Add to $listName",
+                label = if (busy) "Adding to $listName" else if (added) "In $listName" else "Add to $listName",
                 onClick = onAdd,
-                enabled = !added,
+                enabled = !added && !busy,
                 tint = if (added) ValenColors.Primary else ValenColors.Text,
                 modifier = Modifier.padding(end = Space.step1),
             )

@@ -51,6 +51,11 @@ class SoundcloudNativeProvider(
 
     override suspend fun read(link: PlaylistLink): ReadPlaylist = catalog.read(link)
 
+    override suspend fun addTrack(link: PlaylistLink, track: Track) {
+        check(session.value is SessionState.Connected) { "Sign in to ${id.label} to add songs" }
+        catalog.addTrack(link, track)
+    }
+
     override suspend fun findPlaylists(query: String, limit: Int): List<ServicePlaylist> =
         catalog.findPlaylists(query, limit)
 

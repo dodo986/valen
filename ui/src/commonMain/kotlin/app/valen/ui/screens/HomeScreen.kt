@@ -93,6 +93,8 @@ import app.valen.ui.theme.ValenColors
 import app.valen.ui.util.currentHour
 import app.valen.ui.util.greetingFor
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Home, in the order a listening app answers: hello, whatever is playing, the playlists you keep
@@ -114,7 +116,11 @@ fun HomeScreen(
 ) {
     val scope = LocalAppScope.current
     val chrome = LocalChrome.current
-    val snapshot by coordinator.nowPlaying.collectAsState()
+    // Position ticks belong to the player's clock, not to Home's shelves.
+    val homePlayer = remember(coordinator) {
+        coordinator.nowPlaying.homePlayerUpdates()
+    }
+    val snapshot by homePlayer.collectAsState(initial = coordinator.nowPlaying.value?.let { it.track to it.isPlaying })
     val queue by coordinator.queue.collectAsState()
     val index by coordinator.index.collectAsState()
     val sessions by coordinator.sessions.collectAsState()
@@ -133,7 +139,7 @@ fun HomeScreen(
             .filterNot { it.sourceKey in savedKeys }
     }
 
-    val current = snapshot?.track ?: queue.getOrNull(index)
+    val current = snapshot?.first ?: queue.getOrNull(index)
     val back = rememberWentBack(current?.key, index, queue)
     val history = remember(queue, index) {
         if (index <= 0) emptyList() else queue.take(index).reversed().distinctBy { it.key }.take(12)
@@ -164,7 +170,7 @@ fun HomeScreen(
         Lead(
             track = current,
             back = back,
-            isPlaying = snapshot?.isPlaying == true,
+            isPlaying = snapshot?.second == true,
             connected = coordinator.services.count { sessions[it] is SessionState.Connected },
             onToggle = { scope.launch { coordinator.toggle() } },
             onOpenPlayer = { onRoute(Route.NowPlaying) },
@@ -634,3 +640,7 @@ private fun ServiceTiles(services: List<ProviderId>, sessions: Map<ProviderId, S
         }
     }
 }
+
+/** Home needs song and transport changes, never the position/volume polling clock. */
+internal fun kotlinx.coroutines.flow.Flow<app.valen.core.PlayerSnapshot?>.homePlayerUpdates() =
+    map { it?.let { player -> player.track to player.isPlaying } }.distinctUntilChanged()

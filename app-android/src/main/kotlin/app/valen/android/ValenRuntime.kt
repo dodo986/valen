@@ -273,6 +273,7 @@ object ValenRuntime {
             // Every adapter lists and reads its account's playlists (YouTube Music and SoundCloud
             // on the session their sign-in pages hold), as on the desktop.
             catalogs = providers.filterIsInstance<PlaylistCatalog>(),
+            connected = { coordinator.sessions.value[it] is SessionState.Connected },
             search = { provider, query, limit ->
                 coordinator.provider(provider)?.search(query, limit) ?: emptyList()
             },

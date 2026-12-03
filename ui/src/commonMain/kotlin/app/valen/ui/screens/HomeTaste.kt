@@ -56,6 +56,16 @@ import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.produceState
+import app.valen.core.ListeningLog
+import app.valen.core.AppSettings
+import app.valen.core.Taste
 
 /**
  * What Home shows from the taste, kept above the screens so leaving Home and coming back does not
@@ -78,18 +88,24 @@ class HomeFeed {
     internal var cachedArtists: List<String> = emptyList()
     internal var cachedRepeat: List<Track> = emptyList()
 
-    internal fun tasteFor(
-        key: Any,
-        coordinator: PlaybackCoordinator,
-    ): app.valen.core.Taste {
+    internal var artistArtwork: Map<String, String?> = emptyMap()
+
+    internal suspend fun tasteFor(key: Any, log: ListeningLog, settings: AppSettings): Taste {
         cachedTaste?.takeIf { tasteKey == key }?.let { return it }
-        val built = coordinator.taste()
+        val result = withContext(Dispatchers.Default) {
+            val built = Taste(log, settings.favouriteArtists, settings.favouriteSongs,
+                settings.dislikedArtists, settings.hiddenTracks)
+            val artists = built.topArtists(12)
+            Triple(built, artists, artists.associateWith { log.artworkFor(it) }) to built.onRepeat(12)
+        }
         tasteKey = key
-        cachedTaste = built
-        cachedArtists = built.topArtists(12)
-        cachedRepeat = built.onRepeat(12)
-        return built
+        cachedTaste = result.first.first
+        cachedArtists = result.first.second
+        artistArtwork = result.first.third
+        cachedRepeat = result.second
+        return result.first.first
     }
+
 }
 
 val LocalHomeFeed = staticCompositionLocalOf { HomeFeed() }
@@ -111,10 +127,16 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
     val feed = LocalHomeFeed.current
     val browser = LocalBrowser.current
     val settings by coordinator.settings.collectAsState()
-    val log by coordinator.stats.log.collectAsState()
+    // Listening time is published every two seconds. Rank shelves at most every 30 seconds,
+    // while new plays, skips and clearing the history still take effect immediately.
+    val homeLog = remember(coordinator) {
+        coordinator.stats.log.homeUpdates()
+    }
+    val log by homeLog.collectAsState(initial = coordinator.stats.log.value)
     val tasteKey = remember(
+        log.since,
         log.plays,
-        log.totalMs,
+        log.totalMs / 30_000,
         log.songs.size,
         log.skips,
         settings.favouriteArtists,
@@ -123,8 +145,9 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
         settings.hiddenTracks,
     ) {
         listOf(
+            log.since,
             log.plays,
-            log.totalMs,
+            log.totalMs / 30_000,
             log.songs.size,
             log.skips,
             settings.favouriteArtists,
@@ -133,23 +156,30 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
             settings.hiddenTracks,
         )
     }
-    val taste = remember(tasteKey) { feed.tasteFor(tasteKey, coordinator) }
+    val prepared by produceState<Pair<Any, Taste>?>(null, tasteKey) {
+        value = tasteKey to feed.tasteFor(tasteKey, log, settings)
+    }
     val seed = settings.favouriteArtists to settings.favouriteSongs.map { it.key }
 
     // Made again every few songs (and when the favourites change), so it follows what is played now.
     LaunchedEffect(seed, log.plays / RemakeAfterPlays) {
+        val readyTaste = androidx.compose.runtime.snapshotFlow { prepared }
+            .first { it?.first == tasteKey }!!.second
         val now = System.currentTimeMillis()
         val fresh = now - feed.madeAt < StaleMs && log.plays - feed.madeAtPlays < RemakeAfterPlays
         if (feed.madeFrom == seed && fresh && feed.forYou.isNotEmpty()) return@LaunchedEffect
-        if (taste.topArtists(1).isEmpty()) return@LaunchedEffect
+        if (feed.cachedArtists.isEmpty()) return@LaunchedEffect
         feed.loading = true
         val made = runCatching {
             coordinator.mixer().build(
                 SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 20, discovery = 0.65f),
-                taste,
+                readyTaste,
                 avoid = feed.shown,
             )
-        }.getOrDefault(emptyList())
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            emptyList()
+        }
         feed.loading = false
         if (made.isNotEmpty()) {
             feed.forYou = made
@@ -192,7 +222,7 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
             modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
         ) {
             itemsIndexed(artists, key = { _, it -> "ar-$it" }) { i, artist ->
-                val art = log.artworkFor(artist)
+                val art = feed.artistArtwork[artist]
                     ?: settings.favouriteSongs.firstOrNull { it.artist.equals(artist, true) }?.artworkUrl
                     ?: forYou.firstOrNull { it.artist.contains(artist, true) }?.artworkUrl
                 ArtistBubble(
@@ -230,3 +260,10 @@ fun TasteSections(coordinator: PlaybackCoordinator, startIndex: Int) {
     }
 }
 
+
+/** Suppress time-only log ticks, retaining explicit changes to the listening history. */
+internal fun Flow<ListeningLog>.homeUpdates(): Flow<ListeningLog> = distinctUntilChanged { old, new ->
+    old.since == new.since && old.plays == new.plays &&
+        old.totalMs / 30_000 == new.totalMs / 30_000 &&
+        old.songs.size == new.songs.size && old.skips == new.skips
+}
