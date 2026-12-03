@@ -120,6 +120,7 @@ valen [--width N] [--height N] [--route home|search|playlists|import|now-playing
 | `VALEN_SPOTIFY_LOG=1` | Web Player bridge lines (refusals, device join, timeouts) to stderr |
 | `VALEN_CHROME_LOG=1` | Chrome launcher lines |
 | `VALEN_MPRIS_LOG=1` | MPRIS lifecycle lines |
+| `VALEN_SMTC_LOG=1` | Windows media controls (SMTC) lines: the session opening and each button pressed |
 | `VALEN_DOWNLOADS_DIR` | where downloaded playlists go (default `$XDG_MUSIC_DIR/Valen`, else `~/Music/Valen`) |
 | `VALEN_FFPROBE_BIN`, `VALEN_FFMPEG_BIN` | FFmpeg's tools for local tags/covers and for tagging downloads |
 | `VALEN_DISCORD_APP_ID` | a Discord application of one's own, instead of Valen's built-in id |
@@ -179,6 +180,7 @@ libs/update/     GithubUpdater (look with ETags, pick the newest release that fi
                  DesktopInstaller (AppImage swap, .deb, Nix/source told) and app-android's
                  ApkInstaller + UpdateReceiver (PackageInstaller session)
 host/desktop     ChromeLauncher, CdpHost/CdpPageHost, DesktopHosts, desktop sign-ins, MPRIS,
+                 WindowsMediaControls (SMTC: Windows' media flyout, lock screen and media keys),
                  DiscordIpc + DiscordPresence (the "Listening to Valen" card over Discord's socket)
 host/android     ExoAudioPlayer (Android sink, effects inside), ExoStreamCache (ExoPlayer's song
                  cache behind StreamCache), WebView hosts (Spotify's player,
