@@ -1,20 +1,34 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.core
 
+import java.io.File
 import kotlinx.serialization.json.Json
 
 /**
- * Persistence is given to us by the platform (a file on both): core stays free of java.io so the
- * same module serves Android and desktop.
+ * Persistence is given to us by the platform (a file on both): core stays free of platform-specific
+ * roots so the same module serves Android and desktop.
  */
-class SettingsStore(
+class SettingsStore private constructor(
+    private val file: SafeJsonFile?,
     private val read: () -> String?,
     private val write: (String) -> Unit,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+    constructor(
+        read: () -> String?,
+        write: (String) -> Unit,
+    ) : this(file = null, read = read, write = write)
 
-    fun load(): AppSettings = runCatching {
-        read()?.let { json.decodeFromString<AppSettings>(it) }?.let { s ->
+    constructor(file: File) : this(file = SafeJsonFile(file), read = { null }, write = {})
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = true
+        coerceInputValues = true
+    }
+
+    private fun decode(text: String): AppSettings =
+        json.decodeFromString<AppSettings>(text).let { s ->
             s.copy(
                 favouriteSongs = s.favouriteSongs.map(Track::withLargestArtwork),
                 session = s.session?.let { saved ->
@@ -24,10 +38,23 @@ class SettingsStore(
                     )
                 },
             )
-        } ?: AppSettings()
-    }.getOrDefault(AppSettings())
+        }
+
+    fun load(): AppSettings {
+        val target = file
+        if (target != null) return target.load(::decode) { AppSettings() }
+        return runCatching { read()?.let(::decode) }.getOrNull() ?: AppSettings()
+    }
 
     fun save(settings: AppSettings) {
-        runCatching { write(json.encodeToString(settings)) }
+        val encoded = json.encodeToString(settings)
+        val target = file
+        if (target != null) {
+            runCatching { target.save(encoded) }.onFailure {
+                System.err.println("valen: could not save ${target.file.name}: ${it.message}")
+            }
+        } else {
+            runCatching { write(encoded) }
+        }
     }
 }

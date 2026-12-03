@@ -6,6 +6,7 @@ import app.valen.core.OfflineState
 import app.valen.core.Playlist
 import app.valen.core.PlaylistDownload
 import app.valen.core.ProviderId
+import app.valen.core.SafeJsonFile
 import app.valen.core.Track
 import app.valen.core.largestArtworkUrl
 import app.valen.core.DownloadableServices
@@ -30,8 +31,6 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.Base64
 import kotlin.random.Random
 
@@ -84,8 +83,14 @@ class DiskShelf(
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : OfflineShelf {
 
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = true
+        coerceInputValues = true
+    }
     private val lock = Any()
+    private val safeIndex = SafeJsonFile(indexFile)
 
     @Serializable
     data class KeptSong(
@@ -543,17 +548,17 @@ class DiskShelf(
     }
 
     private fun load(): Index {
-        val read = runCatching { if (indexFile.isFile) json.decodeFromString<Index>(indexFile.readText()) else Index() }.getOrDefault(Index())
+        val read = safeIndex.load(
+            decode = { json.decodeFromString<Index>(it) },
+            default = { Index() },
+        )
         // A file deleted by hand is simply not kept any more (it is fetched again if its list is kept).
         return read.copy(songs = read.songs.filterValues { File(it.path).isFile })
     }
 
     private fun save() {
         runCatching {
-            indexFile.parentFile?.mkdirs()
-            val tmp = File(indexFile.parentFile, indexFile.name + ".tmp")
-            tmp.writeText(json.encodeToString(Index.serializer(), index))
-            Files.move(tmp.toPath(), indexFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            safeIndex.save(json.encodeToString(Index.serializer(), index))
         }
     }
 

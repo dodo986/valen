@@ -48,6 +48,27 @@ class DesktopSessionStoreTest {
             assertNull(afterClear.spotifySpDc())
             assertNull(afterClear.youtubeCookies())
             assertFalse(Files.readString(file).contains("sp-dc-secret-value"))
+            assertFalse(Files.exists(dir.resolve("sessions.json.bak")), "clear must remove backup containing old tokens")
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `recovers sessions from backup when primary sessions file is truncated`() {
+        val dir = Files.createTempDirectory("valen-sessions-recover")
+        try {
+            val file = dir.resolve("sessions.json")
+            val store = DesktopSessionStore(file)
+            store.saveSpotifySpDc("sp-first")
+            store.saveYoutubeCookies("SAPISID=yt-first")
+
+            // Truncate primary file
+            Files.writeString(file, "")
+
+            val reloaded = DesktopSessionStore(file)
+            assertEquals("sp-first", reloaded.spotifySpDc())
+            assertNull(reloaded.youtubeCookies())
         } finally {
             dir.toFile().deleteRecursively()
         }

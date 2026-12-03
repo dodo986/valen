@@ -113,10 +113,7 @@ object ValenRuntime {
 
         configureArtworkLoader(app, http)
 
-        val settings = SettingsStore(
-            read = { File(app.filesDir, "settings.json").takeIf { it.isFile }?.readText() },
-            write = { text -> runCatching { File(app.filesDir, "settings.json").writeText(text) } },
-        )
+        val settings = SettingsStore(File(app.filesDir, "settings.json"))
 
         val identity = BrowserIdentity.of(app)
         val ytmHost = HiddenPageHost(
@@ -236,12 +233,7 @@ object ValenRuntime {
             providers = providers,
             scope = scope,
             settingsStore = settings,
-            stats = ListeningStats(
-                ListeningStore(
-                    read = { File(app.filesDir, "listening.json").takeIf { it.isFile }?.readText() },
-                    write = { text -> runCatching { File(app.filesDir, "listening.json").writeText(text) } },
-                ),
-            ),
+            stats = ListeningStats(ListeningStore(File(app.filesDir, "listening.json"))),
             // Lyprio (with LiriQo behind an untimed answer), Spotify and LRCLIB; kept in the cache.
             lyrics = LyricsBook(
                 LyricsSetup.sources(
@@ -258,10 +250,7 @@ object ValenRuntime {
         )
         updater.start(coordinator.settings.map { it.updates })
         val library = PlaylistLibrary(
-            PlaylistStore(
-                read = { File(app.filesDir, "playlists.json").takeIf { it.isFile }?.readText() },
-                write = { text -> runCatching { File(app.filesDir, "playlists.json").writeText(text) } },
-            ),
+            PlaylistStore(File(app.filesDir, "playlists.json")),
             clock = { System.currentTimeMillis() },
         )
         localSongs.set { library.playlists.value.flatMap { it.tracks }.filter { it.provider == ProviderId.LOCAL } }

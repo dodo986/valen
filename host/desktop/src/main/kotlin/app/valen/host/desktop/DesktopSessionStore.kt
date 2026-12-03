@@ -3,14 +3,11 @@ package app.valen.host.desktop
 
 import app.valen.core.PlatformDirs
 import app.valen.core.ProviderId
+import app.valen.core.SafeJsonFile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.Paths
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
 
 /**
  * Persisted service sessions on the desktop (`$XDG_DATA_HOME/valen/sessions.json`).
@@ -34,6 +31,7 @@ class DesktopSessionStore(
     )
 
     private val lock = Any()
+    private val safeFile = SafeJsonFile(file.toFile(), ownerOnly = true)
     private var cached: StoredSessions? = null
 
     fun spotifySpDc(): String? = synchronized(lock) { loadLocked().spotifySpDc?.takeIf { it.isNotBlank() } }
@@ -70,14 +68,15 @@ class DesktopSessionStore(
             ProviderId.SOUNDCLOUD -> updateLocked { it.copy(soundcloudAccessToken = null, soundcloudRefreshToken = null) }
             ProviderId.LOCAL -> Unit
         }
+        if (provider != ProviderId.LOCAL) safeFile.deleteBackup()
     }
 
     private fun loadLocked(): StoredSessions {
         cached?.let { return it }
-        val loaded = runCatching {
-            if (!Files.exists(file)) StoredSessions()
-            else json.decodeFromString<StoredSessions>(Files.readString(file))
-        }.getOrDefault(StoredSessions())
+        val loaded = safeFile.load(
+            decode = { json.decodeFromString<StoredSessions>(it) },
+            default = { StoredSessions() },
+        )
         cached = loaded
         return loaded
     }
@@ -89,26 +88,15 @@ class DesktopSessionStore(
     }
 
     private fun writeLocked(state: StoredSessions) {
-        val parent = file.parent
-        if (parent != null) {
-            Files.createDirectories(parent)
-            runCatching {
-                Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwx------"))
-            }
-        }
-        val tmp = file.resolveSibling("${file.fileName}.tmp")
-        Files.writeString(tmp, json.encodeToString(state))
-        runCatching {
-            Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
-        }
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        runCatching {
-            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"))
-        }
+        safeFile.save(json.encodeToString(state))
     }
 
     companion object {
-        private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
+        private val json = Json {
+            ignoreUnknownKeys = true
+            prettyPrint = false
+            coerceInputValues = true
+        }
 
         fun defaultFile(): Path = PlatformDirs.data.resolve("sessions.json")
     }

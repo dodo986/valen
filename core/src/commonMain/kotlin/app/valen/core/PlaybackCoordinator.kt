@@ -148,6 +148,7 @@ class PlaybackCoordinator(
         .map { it?.copy(positionMs = 0L) }
         .stateIn(scope, SharingStarted.Eagerly, _snapshot.value?.copy(positionMs = 0L))
 
+    private val settingsLock = Any()
     private val _settings = MutableStateFlow(initial)
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
@@ -444,9 +445,11 @@ class PlaybackCoordinator(
         resumeAtMs = null
         radioFrom = null
         _sleep.value = null
-        _settings.value = AppSettings()
-        soundState.value = SoundEffects()
-        settingsStore.save(_settings.value)
+        synchronized(settingsLock) {
+            _settings.value = AppSettings()
+            soundState.value = SoundEffects()
+            settingsStore.save(_settings.value)
+        }
         stats.clear()
     }
 
@@ -541,13 +544,14 @@ class PlaybackCoordinator(
     private fun updateSettings(change: (AppSettings) -> AppSettings) {
         // One atomic step: a change made at the same moment elsewhere (a song starting writes the
         // last service) is never lost, nor does it undo this one.
-        val next = _settings.updateAndGet(change)
-        settingsStore.save(next)
+        synchronized(settingsLock) {
+            val next = _settings.updateAndGet(change)
+            settingsStore.save(next)
+        }
     }
 
     fun setPriority(priority: List<ProviderId>) {
-        _settings.update { it.copy(priority = priorityOrder(priority)) }
-        settingsStore.save(_settings.value)
+        updateSettings { it.copy(priority = priorityOrder(priority)) }
     }
 
     /** One service's copy of a recording: the track, its place in that service's list, and rank. */
@@ -1172,14 +1176,12 @@ class PlaybackCoordinator(
 
     suspend fun setVolume(volume: Float) {
         val v = volume.coerceIn(0f, 1f)
-        _settings.update { it.copy(volume = v) }
-        settingsStore.save(_settings.value)
+        updateSettings { it.copy(volume = v) }
         _active.value?.let { byId[it]?.setVolume(v) }
     }
 
     suspend fun setQuality(quality: AudioQuality) {
-        _settings.update { it.copy(quality = quality) }
-        settingsStore.save(_settings.value)
+        updateSettings { it.copy(quality = quality) }
         providers.forEach { runCatching { it.setQuality(quality) } }
     }
 
@@ -1368,11 +1370,11 @@ class PlaybackCoordinator(
     fun setEffects(effects: SoundEffects) {
         val next = effects.normalized()
         soundState.value = next
-        _settings.update { it.copy(sound = next) }
+        synchronized(settingsLock) { _settings.update { it.copy(sound = next) } }
         effectsJob?.cancel()
         effectsJob = scope.launch {
             delay(EFFECTS_SETTLE_MS)
-            settingsStore.save(_settings.value)
+            synchronized(settingsLock) { settingsStore.save(_settings.value) }
             val id = _active.value ?: return@launch
             val provider = byId[id] ?: return@launch
             if (provider.effectSupport == EffectSupport.Full) runCatching { provider.setEffects(next.effective()) }

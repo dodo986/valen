@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.core
 
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,24 +122,50 @@ data class PlaylistFile(val version: Int = 1, val playlists: List<Playlist> = em
  * Persistence is the platform's (a file on both), as with [SettingsStore]: core stays free of
  * java.io. A file that cannot be parsed is an empty library, not a crash at start.
  */
-class PlaylistStore(
+class PlaylistStore private constructor(
+    private val file: SafeJsonFile?,
     private val read: () -> String?,
     private val write: (String) -> Unit,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+    constructor(
+        read: () -> String?,
+        write: (String) -> Unit,
+    ) : this(file = null, read = read, write = write)
 
-    fun load(): List<Playlist> = runCatching {
-        read()?.let { json.decodeFromString<PlaylistFile>(it).playlists }?.map { p ->
+    constructor(file: File) : this(file = SafeJsonFile(file), read = { null }, write = {})
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = true
+        coerceInputValues = true
+    }
+
+    private fun decode(text: String): List<Playlist> =
+        json.decodeFromString<PlaylistFile>(text).playlists.map { p ->
             p.copy(
                 artworkUrl = largestArtworkUrl(p.artworkUrl),
                 tracks = p.tracks.map(Track::withLargestArtwork),
                 added = p.added.map(Track::withLargestArtwork),
             )
-        } ?: emptyList()
-    }.getOrDefault(emptyList())
+        }
+
+    fun load(): List<Playlist> {
+        val target = file
+        if (target != null) return target.load(::decode) { emptyList() }
+        return runCatching { read()?.let(::decode) }.getOrNull() ?: emptyList()
+    }
 
     fun save(playlists: List<Playlist>) {
-        runCatching { write(json.encodeToString(PlaylistFile(playlists = playlists))) }
+        val encoded = json.encodeToString(PlaylistFile(playlists = playlists))
+        val target = file
+        if (target != null) {
+            runCatching { target.save(encoded) }.onFailure {
+                System.err.println("valen: could not save ${target.file.name}: ${it.message}")
+            }
+        } else {
+            runCatching { write(encoded) }
+        }
     }
 }
 

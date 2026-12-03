@@ -45,9 +45,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.Paths
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 
 /**
@@ -74,26 +73,31 @@ fun main(args: Array<String>) {
 /** The normal app: a window, the services, MPRIS. */
 private fun windowRun(cli: Cli) {
     tellAwtWhenTheWindowManagerDoesNotReparent()
+    PlatformDirs.migrateLegacyWindowsData()
     val settings = settingsStore()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val hosts = DesktopHosts(scope)
     // Restart after an update closes Valen the usual way; the window's scope fills this in.
-    val quit = java.util.concurrent.atomic.AtomicReference<() -> Unit> {}
+    val quit = AtomicReference<() -> Unit> {}
     val updater = desktopUpdater(scope) { javax.swing.SwingUtilities.invokeLater { quit.get()() } }
 
     application {
         var boot: Boot? by remember { mutableStateOf(null) }
         var status: String by remember { mutableStateOf("Starting Valen…") }
         val windowState = rememberWindowState(size = DpSize(cli.width.dp, cli.height.dp))
+        val closed = remember { AtomicBoolean(false) }
 
         fun shutdown() {
+            if (!closed.compareAndSet(false, true)) return
+            // Stop the 250 ms playback ticker and OfflineList before flushing so nothing writes
+            // concurrently as the process exits.
+            scope.cancel()
             // The last seconds of listening are on disk before anything closes.
             boot?.coordinator?.stats?.flush()
             // The queue and the place in the song, so the next start picks up there.
             boot?.coordinator?.saveSession()
             boot?.mpris?.close()
             hosts.close()
-            scope.cancel()
         }
         quit.set {
             shutdown()
@@ -119,7 +123,7 @@ private fun windowRun(cli: Cli) {
                 signInPrompt = hosts.signInPrompt,
             )
             updater.follow(coordinator)
-            val playlists = buildPlaylists(built, coordinator)
+            val playlists = buildPlaylists(built, coordinator, scope)
             presence.start(coordinator)
             // MPRIS is a Linux bus name: Windows has no session bus, and SMTC is not this pass's
             // work, so the service is only started where it can exist.
@@ -220,7 +224,7 @@ private fun screenshotRun(cli: Cli) {
             signInPrompt = Capture.signInPrompt() ?: hosts.signInPrompt,
         )
         cli.play?.let { play(coordinator, it) }
-        coordinator to buildPlaylists(built, coordinator)
+        coordinator to buildPlaylists(built, coordinator, scope)
     }
     if (cli.query != null && cli.route != Route.Search) {
         System.err.println("valen: --query fills the search field; add --route search to open it")
@@ -294,15 +298,11 @@ private fun Starting(status: String) {
  * cannot be played here. Spotify counts as playable while its own session says it is connected;
  * the two native services need no account to play, only a built adapter.
  */
-private fun buildPlaylists(providers: ProviderSet, coordinator: PlaybackCoordinator): PlaylistManager {
+private fun buildPlaylists(providers: ProviderSet, coordinator: PlaybackCoordinator, scope: CoroutineScope): PlaylistManager {
     val library = PlaylistLibrary(playlistStore(), clock = { System.currentTimeMillis() })
     providers.attach(library)
     // "Offline": every song downloaded or kept whole by the song cache, while there is one.
-    app.valen.core.OfflineList(
-        coordinator,
-        library,
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default),
-    ).start()
+    app.valen.core.OfflineList(coordinator, library, scope).start()
     return PlaylistManager(
         library = library,
         catalogs = providers.providers.filterIsInstance<PlaylistCatalog>(),
@@ -321,16 +321,8 @@ private fun buildPlaylists(providers: ProviderSet, coordinator: PlaybackCoordina
     )
 }
 
-private fun playlistStore(): PlaylistStore {
-    val file: Path = PlatformDirs.data.resolve("playlists.json")
-    return PlaylistStore(
-        read = { if (Files.exists(file)) Files.readString(file) else null },
-        write = { text ->
-            Files.createDirectories(file.parent)
-            Files.writeString(file, text)
-        },
-    )
-}
+private fun playlistStore(): PlaylistStore =
+    PlaylistStore(PlatformDirs.data.resolve("playlists.json").toFile())
 
 /**
  * Settings live where the desktop keeps them: `$XDG_CONFIG_HOME/valen/settings.json` on Linux,
@@ -340,24 +332,8 @@ private fun playlistStore(): PlaylistStore {
  * The listening counted for the profile's stats: `listening.json` in Valen's data folder, beside
  * the playlists.
  */
-private fun listeningStore(): ListeningStore {
-    val file: Path = PlatformDirs.data.resolve("listening.json")
-    return ListeningStore(
-        read = { if (Files.exists(file)) Files.readString(file) else null },
-        write = { text ->
-            Files.createDirectories(file.parent)
-            Files.writeString(file, text)
-        },
-    )
-}
+private fun listeningStore(): ListeningStore =
+    ListeningStore(PlatformDirs.data.resolve("listening.json").toFile())
 
-private fun settingsStore(): SettingsStore {
-    val file: Path = PlatformDirs.config.resolve("settings.json")
-    return SettingsStore(
-        read = { if (Files.exists(file)) Files.readString(file) else null },
-        write = { text ->
-            Files.createDirectories(file.parent)
-            Files.writeString(file, text)
-        },
-    )
-}
+private fun settingsStore(): SettingsStore =
+    SettingsStore(PlatformDirs.config.resolve("settings.json").toFile())

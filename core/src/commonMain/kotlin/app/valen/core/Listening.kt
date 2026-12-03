@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.core
 
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -110,23 +111,50 @@ data class ListeningLog(
 }
 
 /** Persistence for the log, given by the platform like [SettingsStore]. */
-class ListeningStore(
+class ListeningStore private constructor(
+    private val file: SafeJsonFile?,
     private val read: () -> String?,
     private val write: (String) -> Unit,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
+    constructor(
+        read: () -> String?,
+        write: (String) -> Unit,
+    ) : this(file = null, read = read, write = write)
 
-    fun load(): ListeningLog = runCatching {
-        read()?.let { json.decodeFromString<ListeningLog>(it) }?.let { log ->
-            log.copy(songs = log.songs.mapValues { (_, s) ->
-                val upgraded = largestArtworkUrl(s.artworkUrl)
-                if (upgraded == s.artworkUrl) s else s.copy(artworkUrl = upgraded)
-            })
+    constructor(file: File) : this(file = SafeJsonFile(file), read = { null }, write = {})
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+        coerceInputValues = true
+    }
+
+    private fun decode(text: String): ListeningLog =
+        json.decodeFromString<ListeningLog>(text).let { log ->
+            log.copy(
+                songs = log.songs.mapValues { (_, s) ->
+                    val upgraded = largestArtworkUrl(s.artworkUrl)
+                    if (upgraded == s.artworkUrl) s else s.copy(artworkUrl = upgraded)
+                },
+            )
         }
-    }.getOrNull() ?: ListeningLog()
+
+    fun load(): ListeningLog {
+        val target = file
+        if (target != null) return target.load(::decode) { ListeningLog() }
+        return runCatching { read()?.let(::decode) }.getOrNull() ?: ListeningLog()
+    }
 
     fun save(log: ListeningLog) {
-        runCatching { write(json.encodeToString(log)) }
+        val encoded = json.encodeToString(log)
+        val target = file
+        if (target != null) {
+            runCatching { target.save(encoded) }.onFailure {
+                System.err.println("valen: could not save ${target.file.name}: ${it.message}")
+            }
+        } else {
+            runCatching { write(encoded) }
+        }
     }
 
     companion object {

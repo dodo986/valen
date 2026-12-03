@@ -137,4 +137,127 @@ object PlatformDirs {
         val expanded = Regex("%([^%]+)%").replace(raw) { m -> System.getenv(m.groupValues[1]) ?: m.value }
         Paths.get(expanded).takeIf { Files.isDirectory(it) }
     }.getOrNull()
+
+    /**
+     * Copies user data left in the old XDG-under-home folders (`~/.config/valen`,
+     * `~/.local/share/valen`) into `%APPDATA%\Valen` on Windows when an older build stored it
+     * there. Never deletes the source files and never overwrites populated data in the target.
+     */
+    fun migrateLegacyWindowsData() {
+        if (!isWindows || env("XDG_CONFIG_HOME") != null || env("XDG_DATA_HOME") != null) return
+        migrateLegacy(
+            legacyConfig = home.resolve(".config/valen"),
+            legacyData = home.resolve(".local/share/valen"),
+            targetConfig = config,
+            targetData = data,
+        )
+    }
+
+    internal fun migrateLegacy(
+        legacyConfig: Path,
+        legacyData: Path,
+        targetConfig: Path,
+        targetData: Path,
+    ) {
+        if (!Files.isDirectory(legacyConfig) && !Files.isDirectory(legacyData)) return
+
+        runCatching {
+            val legacy = legacyConfig.resolve("settings.json")
+            val target = targetConfig.resolve("settings.json")
+            if (isNonEmptyFile(legacy)) {
+                val legacyText = Files.readString(legacy)
+                val shouldCopy = isMissingOrEmpty(target) || (
+                    isDefaultSettings(SettingsStore(read = { Files.readString(target) }, write = {}).load()) &&
+                        !isDefaultSettings(SettingsStore(read = { legacyText }, write = {}).load())
+                    )
+                if (shouldCopy) SafeJsonFile(target.toFile()).save(legacyText)
+            }
+        }
+
+        runCatching {
+            val legacy = legacyConfig.resolve("lyprio.json")
+            val target = targetConfig.resolve("lyprio.json")
+            if (isNonEmptyFile(legacy) && isMissingOrEmpty(target)) {
+                SafeJsonFile(target.toFile()).save(Files.readString(legacy))
+            }
+        }
+
+        runCatching {
+            val legacy = legacyData.resolve("playlists.json")
+            val target = targetData.resolve("playlists.json")
+            if (isNonEmptyFile(legacy)) {
+                val legacyText = Files.readString(legacy)
+                val shouldCopy = isMissingOrEmpty(target) || (
+                    PlaylistStore(read = { Files.readString(target) }, write = {}).load().isEmpty() &&
+                        PlaylistStore(read = { legacyText }, write = {}).load().isNotEmpty()
+                    )
+                if (shouldCopy) SafeJsonFile(target.toFile()).save(legacyText)
+            }
+        }
+
+        runCatching {
+            val legacy = legacyData.resolve("listening.json")
+            val target = targetData.resolve("listening.json")
+            if (isNonEmptyFile(legacy)) {
+                val legacyText = Files.readString(legacy)
+                val targetLog = ListeningStore(read = { Files.readString(target) }, write = {}).load()
+                val legacyLog = ListeningStore(read = { legacyText }, write = {}).load()
+                val shouldCopy = isMissingOrEmpty(target) || (
+                    targetLog.totalMs == 0L && targetLog.plays == 0 &&
+                        (legacyLog.totalMs > 0L || legacyLog.plays > 0)
+                    )
+                if (shouldCopy) SafeJsonFile(target.toFile()).save(legacyText)
+            }
+        }
+
+        runCatching {
+            val legacy = legacyData.resolve("sessions.json")
+            val target = targetData.resolve("sessions.json")
+            if (isNonEmptyFile(legacy) && isMissingOrEmpty(target)) {
+                SafeJsonFile(target.toFile(), ownerOnly = true).save(Files.readString(legacy))
+            }
+        }
+
+        runCatching {
+            val legacy = legacyData.resolve("downloads.json")
+            val target = targetData.resolve("downloads.json")
+            if (isNonEmptyFile(legacy) && isMissingOrEmpty(target)) {
+                SafeJsonFile(target.toFile()).save(Files.readString(legacy))
+            }
+        }
+
+        runCatching { copyMissingTree(legacyData.resolve("profile"), targetData.resolve("profile")) }
+        runCatching { copyMissingTree(legacyData.resolve("chrome"), targetData.resolve("chrome")) }
+    }
+
+    private fun isDefaultSettings(s: AppSettings): Boolean =
+        !s.onboarded &&
+            s.profileName.isBlank() &&
+            s.favouriteArtists.isEmpty() &&
+            s.favouriteSongs.isEmpty() &&
+            s.session == null
+
+    private fun isNonEmptyFile(path: Path): Boolean =
+        Files.isRegularFile(path) && runCatching { Files.size(path) > 0L }.getOrDefault(false)
+
+    private fun isMissingOrEmpty(path: Path): Boolean =
+        !Files.exists(path) || runCatching { Files.size(path) == 0L }.getOrDefault(false)
+
+    private fun copyMissingTree(sourceDir: Path, targetDir: Path) {
+        if (!Files.isDirectory(sourceDir)) return
+        Files.walk(sourceDir).use { stream ->
+            stream.forEach { src ->
+                runCatching {
+                    val rel = sourceDir.relativize(src)
+                    val dst = targetDir.resolve(rel)
+                    if (Files.isDirectory(src)) {
+                        Files.createDirectories(dst)
+                    } else if (Files.isRegularFile(src) && !Files.exists(dst)) {
+                        dst.parent?.let { Files.createDirectories(it) }
+                        Files.copy(src, dst)
+                    }
+                }
+            }
+        }
+    }
 }

@@ -3,6 +3,7 @@ package app.valen.update
 
 import app.valen.core.AppRelease
 import app.valen.core.ReleaseManifest
+import app.valen.core.SafeJsonFile
 import app.valen.core.UpdatePrefs
 import app.valen.core.UpdateRoute
 import app.valen.core.UpdateState
@@ -83,6 +84,7 @@ class GithubUpdater(
     /** A look waits behind the running work (see [launchWork]). */
     private var queued = false
     private val stateFile = File(folder, "updates.json")
+    private val safeState = SafeJsonFile(stateFile)
     private val downloads = File(folder, "downloads")
     private var memory: Memory = readMemory()
 
@@ -433,14 +435,14 @@ class GithubUpdater(
         val inPlace: Int = 0,
     )
 
-    private fun readMemory(): Memory = runCatching { json.decodeFromString<Memory>(stateFile.readText()) }.getOrDefault(Memory())
+    private fun readMemory(): Memory = safeState.load(
+        decode = { json.decodeFromString<Memory>(it) },
+        default = { Memory() },
+    )
 
     private fun saveMemory() {
         runCatching {
-            folder.mkdirs()
-            val tmp = File(folder, "updates.json.tmp")
-            tmp.writeText(json.encodeToString(Memory.serializer(), memory))
-            Files.move(tmp.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            safeState.save(json.encodeToString(Memory.serializer(), memory))
         }
     }
 
