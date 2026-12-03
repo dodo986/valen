@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +53,7 @@ import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.ValenColors
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.random.Random
@@ -76,12 +79,23 @@ fun Tag(
     initial: Boolean = false,
     replay: Any? = null,
     source: MutableInteractionSource? = null,
+    animate: Boolean = true,
 ) {
     val reduced = LocalReducedMotion.current
-    val write = remember { Animatable(if (reduced) 1f else 0f) }
-    val drip = remember { Animatable(if (reduced) 1f else 0f) }
+    val initialDone = !animate || reduced
+    val write = remember { Animatable(if (initialDone) 1f else 0f) }
+    val drip = remember { Animatable(if (initialDone) 1f else 0f) }
+    val firstReplay = remember { booleanArrayOf(true) }
     LaunchedEffect(replay) {
-        if (reduced) return@LaunchedEffect
+        if (firstReplay[0]) {
+            firstReplay[0] = false
+            if (initialDone) return@LaunchedEffect
+        }
+        if (reduced) {
+            write.snapTo(1f)
+            drip.snapTo(1f)
+            return@LaunchedEffect
+        }
         drip.snapTo(0f)
         write.snapTo(0f)
         write.animateTo(1f, tween(if (initial) Motion.TagWriteMs / 2 else Motion.TagWriteMs, easing = LinearEasing))
@@ -96,6 +110,7 @@ fun Tag(
     Spacer(
         modifier
             .aspectRatio(bounds.width / bounds.height)
+            .graphicsLayer()
             .drawWithCache {
                 val scale = size.width / bounds.width
                 val nib = TagStrokes.Nib * scale
@@ -104,12 +119,14 @@ fun Tag(
                 val lengths = measures.map { it.length }
                 val total = lengths.sum().coerceAtLeast(1f)
                 val piece = Path()
+                val dripPath = Path()
                 // The two lowest stroke ends are where paint gathers and runs.
                 val drips = paths.indices
                     .map { measures[it].getPosition(lengths[it]) }
                     .sortedByDescending { it.y }
                     .take(2)
-                // Overspray: specks thrown off the line, fixed per stroke so they never crawl.
+                // Overspray: specks thrown off the line, fixed per stroke and grouped into 3 size buckets.
+                val bucketRadii = floatArrayOf(nib * 0.12f, nib * 0.19f, nib * 0.27f)
                 val specks = paths.indices.map { i ->
                     val random = Random(i * 31 + 7)
                     List((lengths[i] / nib * 1.6f).toInt().coerceIn(6, 160)) {
@@ -117,44 +134,93 @@ fun Tag(
                         val at = measures[i].getPosition(lengths[i] * along)
                         val spread = nib * (0.9f + random.nextFloat() * 2.6f)
                         val angle = random.nextFloat() * 2f * PI.toFloat()
-                        Triple(along, Offset(at.x + kotlin.math.cos(angle) * spread, at.y + sin(angle) * spread), nib * (0.08f + random.nextFloat() * 0.22f))
+                        val rNorm = random.nextFloat()
+                        val bucket = when {
+                            rNorm < 0.34f -> 0
+                            rNorm < 0.68f -> 1
+                            else -> 2
+                        }
+                        Speck(
+                            along = along,
+                            at = Offset(at.x + kotlin.math.cos(angle) * spread, at.y + sin(angle) * spread),
+                            bucket = bucket,
+                        )
                     }
                 }
+                val settledBuckets = Array(3) { b ->
+                    val pts = ArrayList<Offset>(256)
+                    for (list in specks) {
+                        for (s in list) if (s.bucket == b) pts += s.at
+                    }
+                    pts
+                }
+                val scratchBuckets = Array(3) { ArrayList<Offset>(256) }
                 val pen = Stroke(nib, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 onDrawBehind {
                     val spray = mist.copy(alpha = mist.alpha * (0.6f + 0.4f * glow.value))
-                    for (layer in 0..2) {
-                        var budget = total * write.value
+                    val sprayColor = spray.copy(alpha = spray.alpha * 0.45f)
+                    val w = write.value
+                    if (w >= 1f) {
+                        for (b in 0 until 3) {
+                            val pts = settledBuckets[b]
+                            if (pts.isNotEmpty()) {
+                                drawPoints(
+                                    points = pts,
+                                    pointMode = PointMode.Points,
+                                    color = sprayColor,
+                                    strokeWidth = bucketRadii[b] * 2f,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                        for (p in paths) drawPath(p, ink, style = pen)
+                    } else if (w > 0f) {
+                        for (b in 0 until 3) scratchBuckets[b].clear()
+                        var speckBudget = total * w
                         for (i in paths.indices) {
-                            if (budget <= 0f) break
-                            val take = budget.coerceAtMost(lengths[i])
-                            budget -= take
+                            if (speckBudget <= 0f) break
+                            val len = lengths[i]
+                            val take = speckBudget.coerceAtMost(len)
+                            speckBudget -= take
+                            val reached = if (len > 0f) take / len else 1f
+                            for (s in specks[i]) {
+                                if (s.along <= reached) scratchBuckets[s.bucket].add(s.at)
+                            }
+                        }
+                        for (b in 0 until 3) {
+                            val pts = scratchBuckets[b]
+                            if (pts.isNotEmpty()) {
+                                drawPoints(
+                                    points = pts,
+                                    pointMode = PointMode.Points,
+                                    color = sprayColor,
+                                    strokeWidth = bucketRadii[b] * 2f,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                        var strokeBudget = total * w
+                        for (i in paths.indices) {
+                            if (strokeBudget <= 0f) break
+                            val take = strokeBudget.coerceAtMost(lengths[i])
+                            strokeBudget -= take
                             piece.reset()
                             measures[i].getSegment(0f, take, piece, true)
-                            when (layer) {
-                                // Mist under the paint: wide and soft, then the paint itself.
-                                // No halo: paint is flat. Only a fine overspray of specks around it.
-                                0 -> Unit
-                                1 -> {
-                                    val reached = take / lengths[i]
-                                    for ((along, at, radius) in specks[i]) {
-                                        if (along <= reached) drawCircle(spray.copy(alpha = spray.alpha * 0.45f), radius, at)
-                                    }
-                                }
-                                else -> drawPath(piece, ink, style = pen)
-                            }
+                            drawPath(piece, ink, style = pen)
                         }
                     }
                     if (drip.value > 0f) {
                         drips.forEachIndexed { n, at ->
                             val length = nib * (if (n == 0) 3.2f else 2.1f) * (drip.value + 0.4f * glow.value)
-                            drawDrip(at, length, nib * 0.9f, ink)
+                            drawDrip(at, length, nib * 0.9f, ink, dripPath)
                         }
                     }
                 }
             },
     )
 }
+
+private class Speck(val along: Float, val at: Offset, val bucket: Int)
 
 private fun boundsOf(strokes: List<FloatArray>): Rect {
     var l = Float.MAX_VALUE
@@ -191,11 +257,12 @@ private fun smoothPath(points: FloatArray, scale: Float, origin: Offset): Path {
 }
 
 /** A run of paint: wide where it leaves the stroke, thinning as it falls, ending in a bead. */
-internal fun DrawScope.drawDrip(from: Offset, length: Float, width: Float, color: Color) {
+internal fun DrawScope.drawDrip(from: Offset, length: Float, width: Float, color: Color, out: Path = Path()) {
     if (length <= 0.5f) return
     val end = from.y + length
     val neck = width * 0.42f
-    val path = Path().apply {
+    val path = out.apply {
+        reset()
         moveTo(from.x - width / 2f, from.y)
         lineTo(from.x + width / 2f, from.y)
         quadraticTo(from.x + neck / 2f, from.y + length * 0.35f, from.x + neck / 2f, end)
@@ -223,23 +290,37 @@ fun KineticText(
     modifier: Modifier = Modifier,
     maxLines: Int = 1,
     underline: Color? = null,
+    animate: Boolean = true,
 ) {
     val reduced = LocalReducedMotion.current
-    val clock = remember(text) { Animatable(if (reduced) 1f else 0f) }
-    val marker = remember(text) { Animatable(if (reduced) 1f else 0f) }
-    val drip = remember(text) { Animatable(if (reduced) 1f else 0f) }
+    val skipInitial = remember { booleanArrayOf(!animate) }
+    val startDone = reduced || skipInitial[0]
+    val clock = remember(text) { Animatable(if (startDone) 1f else 0f) }
+    val marker = remember(text) { Animatable(if (startDone) 1f else 0f) }
+    val drip = remember(text) { Animatable(if (startDone) 1f else 0f) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val letters = text.length.coerceAtMost(KineticLetters)
     val span = (Motion.KineticMs + Motion.KineticStaggerMs * letters).toFloat()
     LaunchedEffect(text) {
-        if (reduced) return@LaunchedEffect
+        if (skipInitial[0]) {
+            skipInitial[0] = false
+            return@LaunchedEffect
+        }
+        if (reduced) {
+            clock.snapTo(1f)
+            marker.snapTo(1f)
+            drip.snapTo(1f)
+            return@LaunchedEffect
+        }
+        if (underline != null) {
+            launch {
+                marker.animateTo(1f, tween(Motion.MarkerMs, delayMillis = Motion.KineticMs / 2, easing = Motion.Standard))
+                drip.animateTo(1f, tween(Motion.DripMs, easing = Motion.Enter))
+            }
+        }
         clock.animateTo(1f, tween(span.toInt(), easing = LinearEasing))
     }
-    LaunchedEffect(text) {
-        if (reduced || underline == null) return@LaunchedEffect
-        marker.animateTo(1f, tween(Motion.MarkerMs, delayMillis = Motion.KineticMs / 2, easing = Motion.Standard))
-        drip.animateTo(1f, tween(Motion.DripMs, easing = Motion.Enter))
-    }
+    val textLayer = rememberGraphicsLayer()
     Text(
         text = text,
         style = style,
@@ -261,7 +342,10 @@ fun KineticText(
                 val measure = stroke?.let { PathMeasure().apply { setPath(it.main, false) } }
                 val flick = stroke?.let { PathMeasure().apply { setPath(it.flick, false) } }
                 val segment = Path()
+                val dripPath = Path()
                 val thick = 5.dp.toPx()
+                val mainPen = Stroke(thick, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val flickPen = Stroke(thick * 0.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 // Precompute each glyph's clip box once per layout instead of 40x per frame.
                 val glyphs = if (result != null) {
                     val count = result.layoutInput.text.length
@@ -281,13 +365,15 @@ fun KineticText(
                 val lineCount = result?.lineCount ?: 0
                 onDrawWithContent {
                     if (stroke != null && underline != null && marker.value > 0f) {
-                        drawMarker(stroke, measure!!, flick!!, segment, marker.value, drip.value, underline, thick)
+                        drawMarker(stroke, measure!!, flick!!, segment, dripPath, marker.value, drip.value, underline, mainPen, flickPen, thick)
                     }
                     val t = clock.value
                     if (t >= 1f || result == null) {
                         drawContent()
                         return@onDrawWithContent
                     }
+                    // Record the paragraph once per frame instead of re-drawing it per glyph.
+                    textLayer.record { this@onDrawWithContent.drawContent() }
                     val elapsed = t * span
                     // Batch settled glyphs per line into one clipRect pass; only rising glyphs draw individually.
                     for (l in 0 until lineCount) {
@@ -309,13 +395,13 @@ fun KineticText(
                             } else {
                                 val eased = Motion.Kinetic.transform(local)
                                 clipRect(g.left - 1f, g.top - lineHeight * 0.3f, g.right + 1f, g.bottom) {
-                                    translate(0f, (1f - eased) * lineHeight) { this@onDrawWithContent.drawContent() }
+                                    translate(0f, (1f - eased) * lineHeight) { drawLayer(textLayer) }
                                 }
                             }
                         }
                         if (settledRight > settledLeft) {
                             clipRect(settledLeft - 1f, lineTop, settledRight + 1f, lineBottom) {
-                                this@onDrawWithContent.drawContent()
+                                drawLayer(textLayer)
                             }
                         }
                     }
@@ -390,9 +476,12 @@ private fun DrawScope.drawMarker(
     measure: PathMeasure,
     flickMeasure: PathMeasure,
     segment: Path,
+    dripPath: Path,
     p: Float,
     drip: Float,
     mark: Color,
+    mainPen: Stroke,
+    flickPen: Stroke,
     thick: Float,
 ) {
     for (dot in stroke.mist) {
@@ -401,13 +490,13 @@ private fun DrawScope.drawMarker(
     val mainShare = 0.8f
     segment.reset()
     measure.getSegment(0f, measure.length * (p / mainShare).coerceAtMost(1f), segment, true)
-    drawPath(segment, mark, style = Stroke(thick, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(segment, mark, style = mainPen)
     if (p > mainShare) {
         segment.reset()
         flickMeasure.getSegment(0f, flickMeasure.length * ((p - mainShare) / (1f - mainShare)), segment, true)
-        drawPath(segment, mark, style = Stroke(thick * 0.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(segment, mark, style = flickPen)
     }
-    if (drip > 0f) drawDrip(stroke.dripAt, stroke.dripLength * drip, thick * 0.6f, mark)
+    if (drip > 0f) drawDrip(stroke.dripAt, stroke.dripLength * drip, thick * 0.6f, mark, dripPath)
 }
 
 /**
@@ -462,7 +551,7 @@ internal fun pourPath(width: Float, height: Float, progress: Float, seed: Int, d
     val path = out.apply { reset() }
     path.moveTo(0f, -1f)
     path.lineTo(width, -1f)
-    val steps = 32
+    val steps = 24
     val phase = random.nextFloat() * 6f
     for (i in steps downTo 0) {
         val x = width * i / steps

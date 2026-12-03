@@ -56,6 +56,7 @@ import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistRef
 import app.valen.core.ProviderId
 import app.valen.core.SessionState
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import app.valen.core.PlaylistManager
@@ -200,8 +201,14 @@ fun ValenApp(
         val nav = remember(startRoute) { Nav(Route.from(startRoute)) }
         val search = remember(startQuery) { SearchState(startQuery.orEmpty()) }
         val playing by coordinator.nowPlaying.collectAsState()
-        val settings by coordinator.settings.collectAsState()
-        val followCover = settings.coverColour
+        val rootSettingsFlow = remember(coordinator) {
+            coordinator.settings.map { it.coverColour to it.onboarded }.distinctUntilChanged()
+        }
+        val rootSettings by rootSettingsFlow.collectAsState(
+            coordinator.settings.value.let { it.coverColour to it.onboarded },
+        )
+        val followCover = rootSettings.first
+        val onboarded = rootSettings.second
         // Set before anything reads a tone this frame, so the first frame is already right.
         ArtworkPalette.followCover = followCover
         val tones = app.valen.ui.artwork.rememberSettledTones(playing?.track?.artworkUrl)
@@ -243,6 +250,7 @@ fun ValenApp(
             app.valen.ui.components.LocalWarm provides remember(coordinator) { { t: app.valen.core.Track -> coordinator.warm(t) } },
             app.valen.ui.components.LocalFlights provides remember { app.valen.ui.components.Flights() },
         ) {
+            if (onboarded) app.valen.ui.screens.SyncHomeFeed(coordinator)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -250,10 +258,12 @@ fun ValenApp(
                     .blurOnOutsideClick(focusManager)
                     .noteReach(),
             ) {
-                when {
-                    maxWidth >= Layout.wideFrom -> WideApp(coordinator, playlists, nav, search, rail = false)
-                    maxWidth >= Layout.railFrom -> WideApp(coordinator, playlists, nav, search, rail = true)
-                    else -> PhoneApp(coordinator, playlists, nav, search)
+                if (onboarded) {
+                    when {
+                        maxWidth >= Layout.wideFrom -> WideApp(coordinator, playlists, nav, search, rail = false)
+                        maxWidth >= Layout.railFrom -> WideApp(coordinator, playlists, nav, search, rail = true)
+                        else -> PhoneApp(coordinator, playlists, nav, search)
+                    }
                 }
                 KeysPage(visible = keysShown.value, onDismiss = { keysShown.value = false })
                 // "Your week", over everything (chrome too) while it is told.
@@ -261,7 +271,7 @@ fun ValenApp(
                 // The welcome, once, over everything until it is done; it fades up and away.
                 val compactWelcome = maxWidth < Layout.railFrom
                 AnimatedVisibility(
-                    visible = !settings.onboarded,
+                    visible = !onboarded,
                     enter = fadeIn(Motion.fade()),
                     exit = fadeOut(Motion.pour()) + scaleOut(Motion.pour(), targetScale = 1.04f),
                 ) {
@@ -369,6 +379,26 @@ private fun KeyCommands(
     }
 }
 
+private data class WideSettings(
+    val profileName: String,
+    val avatar: String?,
+    val privateMode: Boolean,
+    val volume: Float,
+    val lyrics: Boolean,
+    val shuffle: Boolean,
+    val repeat: RepeatMode,
+)
+
+private fun app.valen.core.AppSettings.wideSlice() = WideSettings(
+    profileName = profileName,
+    avatar = avatar,
+    privateMode = privateMode,
+    volume = volume,
+    lyrics = lyrics,
+    shuffle = shuffle,
+    repeat = repeat,
+)
+
 @Composable
 private fun WideApp(
     coordinator: PlaybackCoordinator,
@@ -380,7 +410,10 @@ private fun WideApp(
     val scope = LocalAppScope.current
     val snapshot by coordinator.nowPlaying.collectAsState()
     val position = rememberPosition(coordinator)
-    val settings by coordinator.settings.collectAsState()
+    val settingsFlow = remember(coordinator) {
+        coordinator.settings.map { it.wideSlice() }.distinctUntilChanged()
+    }
+    val settings by settingsFlow.collectAsState(coordinator.settings.value.wideSlice())
     val notice by coordinator.notice.collectAsState()
     val confirmation by coordinator.noticeIsConfirmation.collectAsState()
     // Read only by the dock's queue glyph, so a queue change recomposes that glyph alone.
@@ -399,9 +432,9 @@ private fun WideApp(
     )
 
     val backdrop = remember { Backdrop() }
+    CompositionLocalProvider(LocalChrome provides chrome) {
     Box(modifier = Modifier.fillMaxSize()) {
         Wall(backdrop) {
-        CompositionLocalProvider(LocalChrome provides chrome) {
             Pages(route) { shown ->
                 Screen(
                     route = shown,
@@ -419,7 +452,6 @@ private fun WideApp(
                     onBack = null,
                 )
             }
-        }
 
         Lowlight(visible = docked, height = Layout.dockHeight + Space.step24)
         }
@@ -533,6 +565,7 @@ private fun WideApp(
         // Songs added to the queue, flying into the dock.
         app.valen.ui.components.FlightHost(app.valen.ui.components.LocalFlights.current)
         }
+    }
     }
 }
 

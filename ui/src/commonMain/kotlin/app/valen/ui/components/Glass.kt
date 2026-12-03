@@ -253,8 +253,30 @@ fun GlassSurface(
                 .drawWithCache {
                     val outline = shape.createOutline(size, layoutDirection, this)
                     val measure = PathMeasure().apply { setPath(Path().apply { addOutline(outline) }, true) }
+                    val h = size.height
+                    val reach = (64.dp.toPx() / h).coerceIn(0.08f, 0.5f)
+                    val rim = Brush.verticalGradient(
+                        0f to ValenColors.GlassSpecular,
+                        reach to Color.Transparent,
+                        1f - reach to Color.Transparent,
+                        1f to ValenColors.GlassSpecular.copy(alpha = 0.32f),
+                    )
+                    val sheenDepth = minOf(h * 0.55f, 120.dp.toPx())
+                    val sheen = Brush.verticalGradient(
+                        0f to ValenColors.GlassSheen,
+                        1f to Color.Transparent,
+                        startY = 0f,
+                        endY = sheenDepth,
+                    )
                     onDrawBehind {
-                        drawGlassLight(outline, glint = if (glint > 0f) lastPointer else null, glintStrength = glint, sweep = sweep.value)
+                        drawGlassLight(
+                            outline,
+                            glint = if (glint > 0f) lastPointer else null,
+                            glintStrength = glint,
+                            sweep = sweep.value,
+                            cachedRim = rim,
+                            cachedSheen = sheen,
+                        )
                         if (orbitStrength > 0f) drawOrbit(outline, measure, turn.floatValue, orbitStrength)
                     }
                 },
@@ -362,29 +384,34 @@ internal fun DrawScope.drawGlassLight(
     glint: Offset? = null,
     glintStrength: Float = 0f,
     sweep: Float = 1f,
+    cachedRim: Brush? = null,
+    cachedSheen: Brush? = null,
 ) {
     val hair = 1.dp.toPx()
     drawOutline(outline, ValenColors.GlassEdge, style = Stroke(hair * 2f))
 
     val h = size.height
-    val reach = (64.dp.toPx() / h).coerceIn(0.08f, 0.5f)
-    val rim = Brush.verticalGradient(
-        0f to ValenColors.GlassSpecular,
-        reach to Color.Transparent,
-        1f - reach to Color.Transparent,
-        1f to ValenColors.GlassSpecular.copy(alpha = 0.32f),
-    )
+    val rim = cachedRim ?: run {
+        val reach = (64.dp.toPx() / h).coerceIn(0.08f, 0.5f)
+        Brush.verticalGradient(
+            0f to ValenColors.GlassSpecular,
+            reach to Color.Transparent,
+            1f - reach to Color.Transparent,
+            1f to ValenColors.GlassSpecular.copy(alpha = 0.32f),
+        )
+    }
     drawOutline(outline, rim, style = Stroke(hair * 2.4f))
 
-    val sheenDepth = minOf(h * 0.55f, 120.dp.toPx())
-    drawRect(
+    val sheen = cachedSheen ?: run {
+        val sheenDepth = minOf(h * 0.55f, 120.dp.toPx())
         Brush.verticalGradient(
             0f to ValenColors.GlassSheen,
             1f to Color.Transparent,
             startY = 0f,
             endY = sheenDepth,
-        ),
-    )
+        )
+    }
+    drawRect(sheen)
 
     if (glint != null && glintStrength > 0f) {
         val radius = Glass.glintReach.toPx()

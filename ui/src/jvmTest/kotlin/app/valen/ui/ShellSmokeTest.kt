@@ -14,8 +14,12 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import androidx.compose.ui.geometry.Size
@@ -194,12 +198,33 @@ class ShellSmokeTest {
         }
     }
 
+    private fun tab(label: String) =
+        hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
     /** A place in the navigation: written on a wide window (and on the chosen tab), spoken otherwise. */
     private fun SkikoComposeUiTest.goTo(label: String) {
-        if (onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()) {
-            onNodeWithText(label).performClick()
-        } else {
-            onNodeWithContentDescription(label).performClick()
+        when {
+            onAllNodes(tab(label)).fetchSemanticsNodes().isNotEmpty() -> onAllNodes(tab(label)).onFirst().performClick()
+            onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() -> onNodeWithText(label).performClick()
+            else -> onNodeWithContentDescription(label).performClick()
+        }
+    }
+
+    private val verticalList =
+        hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+
+    private fun SkikoComposeUiTest.scrollHomeTop() {
+        onAllNodes(verticalList).onFirst().performScrollToIndex(0)
+        settle(300)
+    }
+
+    private fun SkikoComposeUiTest.scrollHomeTo(text: String, maxIndex: Int = 12) {
+        if (runCatching { onNodeWithText(text).assertExists() }.isSuccess) return
+        val list = onAllNodes(verticalList).onFirst()
+        for (i in 0..maxIndex) {
+            runCatching { list.performScrollToIndex(i) }
+            settle(150)
+            if (runCatching { onNodeWithText(text).assertExists() }.isSuccess) return
         }
     }
 
@@ -235,10 +260,22 @@ class ShellSmokeTest {
                 coordinator.stats.flush()
                 setContent { ValenApp(coordinator, playlists) }
                 settleUntil(10_000) {
-                    runCatching { onNodeWithText("On repeat").assertExists() }.isSuccess
+                    scrollHomeTo("Made for you", maxIndex = 6)
+                    runCatching { onNodeWithText("Made for you").assertExists() }.isSuccess
                 }
+                onNodeWithText("Made for you").assertExists()
+                settleUntil(10_000) {
+                    scrollHomeTo("For you", maxIndex = 8)
+                    runCatching { onNodeWithText("For you").assertExists() }.isSuccess
+                }
+                onNodeWithText("For you").assertExists()
+                scrollHomeTo("Mixes for you")
+                onNodeWithText("Mixes for you").assertExists()
+                scrollHomeTo("Your artists")
                 onNodeWithText("Your artists").assertExists()
+                scrollHomeTo("On repeat")
                 onNodeWithText("On repeat").assertExists()
+                scrollHomeTop()
                 settle(1_000)
                 val out = java.io.File("build/screens").also { it.mkdirs() }
                 javax.imageio.ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", java.io.File(out, "home-loaded-${width}x$height.png"))
@@ -1048,21 +1085,22 @@ class ShellSmokeTest {
         settle()
 
         // Home leads with what the person keeps, not with setup.
-        onNodeWithText("Your playlists").assertExists()
         onAllNodesWithText("Night drive").onFirst().performClick()
         settle()
         // The card plays the list: the three songs become the queue, in the order they were kept.
         assertEquals(3, coordinator.queue.value.size)
         assertEquals(0, coordinator.index.value)
+        scrollHomeTo("Your playlists")
+        onNodeWithText("Your playlists").assertExists()
 
-        onNodeWithText("Playlists").performClick()
+        onNode(tab("Playlists")).performClick()
         settle()
         onAllNodesWithText("Night drive").onFirst().performClick()
         settle()
         // Leaving the list and coming back finds it still open, not the shelf again.
         onNodeWithText("Home").performClick()
         settle()
-        onNodeWithText("Playlists").performClick()
+        onNode(tab("Playlists")).performClick()
         settle()
         onNodeWithContentDescription("Back to playlists").performClick()
         settle()
@@ -1292,7 +1330,7 @@ class ShellSmokeTest {
         inApp(1600, 900) { coordinator, playlists ->
             setContent { ValenApp(coordinator, playlists) }
             settle()
-            onNodeWithText("Playlists").performClick()
+            onNode(tab("Playlists")).performClick()
             settle()
             onAllNodesWithText("New playlist")[0].performClick()
             settle()
@@ -1531,7 +1569,7 @@ class ShellSmokeTest {
                 settle()
 
                 // Open Playlists: the signed-in SoundCloud account's playlist appears without importing.
-                onNodeWithText("Playlists").performClick()
+                onNode(tab("Playlists")).performClick()
                 settle()
                 onAllNodesWithText("SoundCloud").onFirst().assertExists()
                 onAllNodesWithText("Liked Mixtape").onFirst().assertExists()
@@ -1640,7 +1678,7 @@ class ShellSmokeTest {
 
         onNodeWithText("Home").assertExists()
         onNodeWithText("Search").assertExists()
-        onNodeWithText("Playlists").assertExists()
+        onNode(tab("Playlists")).assertExists()
         onNodeWithText("Profile").assertExists()
         onNodeWithText("Settings").assertExists()
         assertTrue(onAllNodesWithText("Now Playing").fetchSemanticsNodes().isEmpty())
@@ -1651,7 +1689,7 @@ class ShellSmokeTest {
         settle()
         onNodeWithContentDescription("Back to playlists").assertExists()
 
-        onNodeWithText("Playlists").performClick()
+        onNode(tab("Playlists")).performClick()
         settle()
         assertTrue(onAllNodesWithContentDescription("Back to playlists").fetchSemanticsNodes().isEmpty())
 
@@ -1678,8 +1716,8 @@ class ShellSmokeTest {
         }
         settle()
 
-        // Open menu for saved playlist: header + tiles + utility rows appear.
-        playlistMenu.open(target)
+        // Right-clicking the sidebar playlist row opens its poured glass menu directly.
+        onAllNodesWithText("Late Night").onLast().performMouseInput { rightClick() }
         settle()
         onNodeWithText("Play").assertExists()
         onNodeWithText("Shuffle").assertExists()
@@ -1711,5 +1749,40 @@ class ShellSmokeTest {
         onNodeWithText("Delete").performClick()
         settle()
         assertTrue(playlists.library.playlists.value.none { it.id == copy.id })
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(120)
+    fun `brand-new user home shows alive idle hero, mixes, widgets, and working filter pills`() {
+        for ((width, height) in listOf(390 to 844, 1600 to 900)) {
+            inApp(width, height) { coordinator, playlists ->
+                setContent { ValenApp(coordinator, playlists) }
+                settleUntil(5_000) { runCatching { onNodeWithText("Press play on something new").assertExists() }.isSuccess }
+                onNodeWithText("Press play on something new").assertExists()
+                onNodeWithText("Set the mood").assertExists()
+                settleUntil(5_000) { runCatching { onNodeWithText("Daily mix 01").assertExists() }.isSuccess }
+                scrollHomeTo("Made for you", maxIndex = 6)
+                onNodeWithText("Made for you").assertExists()
+
+                scrollHomeTop()
+                onNodeWithText("Mixes").performClick()
+                settle(400)
+                scrollHomeTo("Mixes for you")
+                onNodeWithText("Mixes for you").assertExists()
+
+                scrollHomeTop()
+                onNodeWithText("Explore").performClick()
+                settle(400)
+                onNodeWithText("Tune your taste").assertExists()
+                scrollHomeTo("Explore by sound")
+                onNodeWithText("Explore by sound").assertExists()
+
+                scrollHomeTop()
+                onNodeWithText("All").performClick()
+                settle(400)
+                scrollHomeTop()
+                onNodeWithText("Press play on something new").assertExists()
+            }
+        }
     }
 }

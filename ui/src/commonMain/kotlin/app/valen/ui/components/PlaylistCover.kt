@@ -57,6 +57,7 @@ fun PlaylistCover(
                                 iconSize = iconSize / 2,
                                 // The wash uses coverOf(), the mosaic's first image.
                                 measure = measure && row == 0 && col == 0,
+                                decodeSize = size / 2,
                                 modifier = Modifier.weight(1f).fillMaxSize(),
                             )
                         }
@@ -70,6 +71,7 @@ fun PlaylistCover(
             contentDescription = null,
             iconSize = iconSize,
             measure = measure,
+            decodeSize = size,
             modifier = modifier.size(size),
         )
     }

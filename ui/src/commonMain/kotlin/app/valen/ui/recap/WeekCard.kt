@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.valen.core.PlaybackCoordinator
+import app.valen.core.WeekRecap
 import app.valen.core.localEpochDay
 import app.valen.core.recapDue
 import app.valen.core.week
@@ -39,6 +41,10 @@ import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 /**
  * Where "Your week" waits, on Home and in the profile, by itself at the end of each week
@@ -46,12 +52,33 @@ import app.valen.ui.theme.ValenColors
  * whole card is the press. Left out otherwise, as an empty section is.
  */
 @Composable
-fun WeekCard(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier) {
-    val settings by coordinator.settings.collectAsState()
-    if (!settings.recapAlways && !recapDue(localEpochDay())) return
-    val log by coordinator.stats.log.collectAsState()
-    // Made again once a minute of listening has been added, not at every slice.
-    val week = remember(log.totalMs / 60_000) { log.week(localEpochDay()) } ?: return
+fun WeekCard(
+    coordinator: PlaybackCoordinator,
+    modifier: Modifier = Modifier,
+    precomputed: WeekRecap? = null,
+) {
+    val recapAlwaysFlow = remember(coordinator) {
+        coordinator.settings.map { it.recapAlways }.distinctUntilChanged()
+    }
+    val recapAlways by recapAlwaysFlow.collectAsState(coordinator.settings.value.recapAlways)
+    if (!recapAlways && !recapDue(localEpochDay())) return
+    val week = if (precomputed != null) {
+        precomputed
+    } else {
+        val logSummaryFlow = remember(coordinator) {
+            coordinator.stats.log.map { it.totalMs / 60_000L to it.plays }.distinctUntilChanged()
+        }
+        val summary by logSummaryFlow.collectAsState(
+            coordinator.stats.log.value.let { it.totalMs / 60_000L to it.plays },
+        )
+        val computed by produceState<WeekRecap?>(initialValue = null, summary) {
+            val snapshotLog = coordinator.stats.log.value
+            value = withContext(Dispatchers.Default) {
+                snapshotLog.week(localEpochDay())
+            }
+        }
+        computed ?: return
+    }
     val recap = LocalRecap.current
     val compact = LocalChrome.current.compact
     val source = rememberInteraction()
@@ -76,6 +103,7 @@ fun WeekCard(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier) {
                 Artwork(
                     url = covers[i].track.artworkUrl,
                     shape = Radii.coverShape,
+                    decodeSize = 56.dp,
                     modifier = Modifier
                         .offset(x = 26.dp * place)
                         .size(56.dp)

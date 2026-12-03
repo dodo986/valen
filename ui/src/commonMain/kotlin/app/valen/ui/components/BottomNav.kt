@@ -72,6 +72,8 @@ fun BottomNav(
     }
 }
 
+private val NavItems = listOf(Route.Home, Route.Search, Route.Playlists, Route.NowPlaying)
+
 /**
  * The phone tab row and its stretching container droplet, shared by [BottomNav] and [BottomIsland].
  */
@@ -81,7 +83,7 @@ internal fun BottomNavRow(
     onNavigate: (Route) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val items = listOf(Route.Home, Route.Search, Route.Playlists, Route.NowPlaying)
+    val items = NavItems
     val selected = items.indexOfFirst { it == current || (it == Route.NowPlaying && current == Route.Queue) }
     val bounds = remember { mutableStateMapOf<Int, Rect>() }
     val reduced = LocalReducedMotion.current

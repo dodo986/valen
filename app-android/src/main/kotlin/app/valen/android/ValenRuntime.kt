@@ -48,6 +48,7 @@ import app.valen.update.GithubUpdater
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import app.valen.core.LyricsBook
+import app.valen.ui.artwork.configureArtworkLoader
 import app.valen.core.ServiceLyrics
 import app.valen.providers.lyrics.LyricsSetup
 import java.io.File
@@ -109,6 +110,8 @@ object ValenRuntime {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
+
+        configureArtworkLoader(app, http)
 
         val settings = SettingsStore(
             read = { File(app.filesDir, "settings.json").takeIf { it.isFile }?.readText() },

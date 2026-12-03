@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.ui.artwork.ArtworkPalette
@@ -52,15 +53,20 @@ fun Artwork(
     iconSize: Dp = 22.dp,
     animate: Boolean = true,
     measure: Boolean = false,
+    decodeSize: Dp? = null,
     /** Called once the picture is there to be drawn (or will not come): a poster waits for it. */
     onReady: (() -> Unit)? = null,
 ) {
     val context = LocalPlatformContext.current
     val reduced = LocalReducedMotion.current
-    val request = remember(url, animate, reduced) {
+    val decodePx = decodeSize?.let { with(LocalDensity.current) { it.roundToPx().coerceAtLeast(1) } }
+    val request = remember(url, animate, reduced, decodePx) {
         ImageRequest.Builder(context)
             .data(url?.let { artworkSource(it) })
-            .apply { if (animate && !reduced) crossfade(Motion.ArtworkCrossfadeMs) }
+            .apply {
+                if (decodePx != null) size(decodePx, decodePx)
+                if (animate && !reduced) crossfade(Motion.ArtworkCrossfadeMs)
+            }
             .build()
     }
 
@@ -128,6 +134,7 @@ fun ArtworkSquare(
         contentDescription = contentDescription,
         shape = shape,
         measure = measure,
+        decodeSize = size,
         modifier = modifier.size(size),
     )
 }

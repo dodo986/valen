@@ -98,18 +98,10 @@ fun ShelfCard(
 ) {
     val source = rememberInteraction()
     val compact = LocalChrome.current.compact
-    val hovered = if (compact) false else source.collectIsHoveredAsState().value
-    val mark by animateFloatAsState(
-        targetValue = if (hovered) 1f else 0f,
-        animationSpec = Motion.press(),
-        label = "shelfPlayMark",
-    )
     Column(
         modifier = modifier
             .width(size)
-            .pasted(seed = track.key.hashCode(), source = source)
-            .hoverLift(source)
-            .pressScale(source)
+            .cardTransform(seed = track.key.hashCode(), source = source)
             .songMenuOnRightClick(track, MenuOrigin.Song)
             .tap(
                 onClick = onClick,
@@ -125,26 +117,36 @@ fun ShelfCard(
                 shape = Radii.cardShape,
                 contentDescription = null,
                 iconSize = 32.dp,
+                decodeSize = size,
                 modifier = Modifier.size(size),
             )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .padding(Space.step3)
-                    .size(44.dp)
-                    .graphicsLayer {
-                        alpha = mark
-                        translationY = (1f - mark) * 6.dp.toPx()
-                    }
-                    .clip(CircleShape)
-                    .background(ValenColors.Primary),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = ValenColors.OnPrimary,
-                    modifier = Modifier.size(26.dp),
+            if (!compact) {
+                val hovered by source.collectIsHoveredAsState()
+                val mark = animateFloatAsState(
+                    targetValue = if (hovered) 1f else 0f,
+                    animationSpec = Motion.press(),
+                    label = "shelfPlayMark",
                 )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .padding(Space.step3)
+                        .size(44.dp)
+                        .graphicsLayer {
+                            val m = mark.value
+                            alpha = m
+                            translationY = (1f - m) * 6.dp.toPx()
+                        }
+                        .clip(CircleShape)
+                        .background(ValenColors.Primary),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = ValenColors.OnPrimary,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(Space.step3))

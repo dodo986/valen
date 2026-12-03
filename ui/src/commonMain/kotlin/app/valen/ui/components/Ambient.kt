@@ -126,6 +126,11 @@ fun AmbientWash(
 
     // Dithered, because a dark gradient across a whole window bands visibly without it.
     val paints = remember { List(6) { Paint().also { it.dither() } } }
+    val leadPath = remember { Path() }
+    val clipPath = remember { Path() }
+    val runAngles = remember { FloatArray(7) }
+    val runWidths = remember { FloatArray(7) }
+    val runLengths = remember { FloatArray(7) }
 
     Spacer(
         modifier = modifier
@@ -170,8 +175,11 @@ fun AmbientWash(
                             ?: Offset(size.width * PoolX[0], size.height * PoolY[0])
                         // The paint leads, then the light of the new colour fills in behind it.
                         val lead = (p + Motion.RepaintLead).coerceAtMost(1f)
-                        drawPath(splash(from, lead, pourSeed, density), over.poolLeft.copy(alpha = 0.92f * strength))
-                        clipPath(splash(from, p, pourSeed, density, runs = false)) {
+                        drawPath(
+                            splash(from, lead, pourSeed, density, runs = true, out = leadPath, runAngles = runAngles, runWidths = runWidths, runLengths = runLengths),
+                            over.poolLeft.copy(alpha = 0.92f * strength),
+                        )
+                        clipPath(splash(from, p, pourSeed, density, runs = false, out = clipPath, runAngles = runAngles, runWidths = runWidths, runLengths = runLengths)) {
                             drawPools(over.deep, paints, 3, turn)
                         }
                     }
@@ -202,7 +210,17 @@ private fun DrawScope.drawPools(floor: Color, paints: List<Paint>, first: Int, t
  * Paint poured from [from] at [progress] (0 nothing, 1 the whole area): a wavering round edge,
  * with a few runs reaching out ahead of it. Seeded, so one pour always runs the same way.
  */
-private fun DrawScope.splash(from: Offset, progress: Float, seed: Int, density: Float, runs: Boolean = true): Path {
+private fun DrawScope.splash(
+    from: Offset,
+    progress: Float,
+    seed: Int,
+    density: Float,
+    runs: Boolean = true,
+    out: Path = Path(),
+    runAngles: FloatArray = FloatArray(7),
+    runWidths: FloatArray = FloatArray(7),
+    runLengths: FloatArray = FloatArray(7),
+): Path {
     val far = maxOf(
         hypot(from.x, from.y),
         hypot(size.width - from.x, from.y),
@@ -213,11 +231,11 @@ private fun DrawScope.splash(from: Offset, progress: Float, seed: Int, density: 
     val reach = far / 0.88f
     val random = Random(seed * 7919 + 13)
     val phase = random.nextFloat() * 6.2832f
-    val runAngles = FloatArray(7) { random.nextFloat() * 6.2832f }
-    val runWidths = FloatArray(7) { 0.05f + random.nextFloat() * 0.09f }
-    val runLengths = FloatArray(7) { (50f + random.nextFloat() * 130f) * density }
+    for (j in 0 until 7) runAngles[j] = random.nextFloat() * 6.2832f
+    for (j in 0 until 7) runWidths[j] = 0.05f + random.nextFloat() * 0.09f
+    for (j in 0 until 7) runLengths[j] = (50f + random.nextFloat() * 130f) * density
     val r0 = reach * progress
-    val path = Path()
+    val path = out.apply { reset() }
     val steps = 120
     for (k in 0..steps) {
         val a = k * 6.2832f / steps

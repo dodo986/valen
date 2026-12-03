@@ -474,6 +474,15 @@ object Motion {
     fun <T> liquidLead(): SpringSpec<T> = SpringSpec(stiffness = 900f, dampingRatio = 0.72f)
     fun <T> liquidTrail(): SpringSpec<T> = SpringSpec(stiffness = 240f, dampingRatio = 0.78f)
 
+    /** Floating menu liquid pour: crisp horizontal surface tension with a viscous vertical drop. */
+    fun <T> menuPourAcross(): SpringSpec<T> = SpringSpec(stiffness = 560f, dampingRatio = 0.62f)
+    fun <T> menuPourDown(): SpringSpec<T> = SpringSpec(stiffness = 240f, dampingRatio = 0.64f)
+    fun <T> menuRetract(): SpringSpec<T> = SpringSpec(stiffness = 680f, dampingRatio = 0.88f)
+    const val MenuPourStaggerMs = 36L
+    const val MenuLiquidStretchX = 0.045f
+    const val MenuLiquidSquashY = 0.032f
+    val MenuPushDistance = 14.dp
+
     /** Liquid droplet waist pinch while travelling, and volume-preserving landing squash. */
     const val DropletPinchMax = 0.15f
     const val DropletBulgeX = 0.032f
@@ -495,6 +504,12 @@ object Motion {
 
     /** Artwork enters with the stage rather than popping in. */
     val StageSpring: SpringSpec<Float> = SpringSpec(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioNoBouncy)
+
+    /** Home fanned poster deal-out stagger and 7-day listening pulse bar rise. */
+    const val FanStepMs = 55
+    const val PulseBarMs = 560
+    const val PulseBarStaggerMs = 45
+    const val MoodFillMs = 360
 }
 
 /** Set by the host when the operating system asks for less movement. */

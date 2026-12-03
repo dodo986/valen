@@ -1,13 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.screens
 
-import app.valen.ui.theme.Layout
-import app.valen.ui.components.ScrollPage
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,21 +15,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,67 +45,109 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import app.valen.core.AppSettings
+import app.valen.core.HomeEngine
 import app.valen.core.ImportResult
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.Playlist
 import app.valen.core.PlaylistManager
 import app.valen.core.PlaylistRef
 import app.valen.core.ProviderId
+import app.valen.core.QuickAccessItem
 import app.valen.core.SessionState
+import app.valen.core.SoundPresets
 import app.valen.core.Track
+import app.valen.core.localEpochDay
+import app.valen.core.recapDue
 import app.valen.ui.LocalAppScope
 import app.valen.ui.Route
-import app.valen.ui.artwork.ArtworkPalette
+import app.valen.ui.artist.BrowsePage
+import app.valen.ui.artist.LocalBrowser
 import app.valen.ui.artwork.ArtworkTones
+import app.valen.ui.artwork.LocalPlayingTones
+import app.valen.ui.artwork.rememberSettledTones
 import app.valen.ui.components.AmbientWash
+import app.valen.ui.components.ArtistBubble
 import app.valen.ui.components.Artwork
 import app.valen.ui.components.ContentColumn
 import app.valen.ui.components.IconTap
-import app.valen.ui.components.PageBottom
+import app.valen.ui.components.KineticText
+import app.valen.ui.components.LocalRepaintSpot
+import app.valen.ui.components.PageScrollbar
 import app.valen.ui.components.PlaylistCard
+import app.valen.ui.components.PosterEntry
+import app.valen.ui.components.Posters
 import app.valen.ui.components.PrimaryButton
 import app.valen.ui.components.QuietButton
+import app.valen.ui.components.RepaintSpot
 import app.valen.ui.components.SectionHeader
 import app.valen.ui.components.ServiceTile
 import app.valen.ui.components.ShelfCard
-import app.valen.ui.components.KineticText
 import app.valen.ui.components.Tag
 import app.valen.ui.components.bleed
 import app.valen.ui.components.hoverLift
+import app.valen.ui.components.pageScrollbar
 import app.valen.ui.components.pasted
 import app.valen.ui.components.rememberInteraction
-import app.valen.ui.components.rise
-import app.valen.ui.components.arrive
-import app.valen.ui.components.ItemArrival
-import app.valen.ui.components.taped
-import app.valen.ui.components.Posters
-import app.valen.ui.components.repaintFrom
-import app.valen.ui.components.PosterEntry
+import app.valen.ui.components.rememberPageList
+import app.valen.ui.components.rememberPageValue
 import app.valen.ui.components.rememberWentBack
-import app.valen.ui.components.tilt
-import app.valen.ui.artwork.LocalPlayingTones
+import app.valen.ui.components.repaintFrom
 import app.valen.ui.components.tap
+import app.valen.ui.components.taped
+import app.valen.ui.components.tilt
+import app.valen.ui.recap.WeekCard
+import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalChrome
+import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.TrackType
 import app.valen.ui.theme.ValenColors
 import app.valen.ui.util.currentHour
 import app.valen.ui.util.greetingFor
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+private data class HomeUiSettings(
+    val avatar: String?,
+    val profileName: String,
+    val favouriteArtists: List<String>,
+    val favouriteSongs: List<Track>,
+    val activeSourceName: String?,
+    val soundLabel: String,
+    val soundActive: Boolean,
+    val recapAlways: Boolean,
+)
+
+private fun AppSettings.homeSlice(): HomeUiSettings {
+    val activeSound = sound.on && !sound.isFlat
+    val presetName = if (!sound.on) {
+        "Effects off"
+    } else if (!sound.edited) {
+        SoundPresets.byId(sound.preset)?.name ?: if (activeSound) "Custom sound" else "Flat / as recorded"
+    } else if (activeSound) {
+        "My sound"
+    } else {
+        "Flat / as recorded"
+    }
+    return HomeUiSettings(
+        avatar = avatar,
+        profileName = profileName,
+        favouriteArtists = favouriteArtists,
+        favouriteSongs = favouriteSongs,
+        activeSourceName = session?.from,
+        soundLabel = presetName,
+        soundActive = activeSound,
+        recapAlways = recapAlways,
+    )
+}
 
 /**
- * Home, in the order a listening app answers: hello, whatever is playing, the playlists you keep
- * here, what you played last, and — only while nothing is connected — the three services.
- *
- * The greeting speaks first because the page belongs to the person, not to the player, and on a
- * wide window it stands in the same washed band as the song, so the page opens with one piece of
- * colour rather than a black strip and a tinted block under it. A section with nothing to show is
- * left out: no empty "Your playlists", no "Recently played" on a first start. Services move off
- * this page as soon as one is connected, because connecting is a setup job and the side panel
- * already reports what each service is doing.
+ * Home: a rich, responsive listening hub backed by [LazyColumn] and off-thread [HomeFeed]
+ * snapshots so switching back to Home on Android renders smoothly on Frame 1.
  */
 @Composable
 fun HomeScreen(
@@ -116,17 +158,38 @@ fun HomeScreen(
 ) {
     val scope = LocalAppScope.current
     val chrome = LocalChrome.current
-    // Position ticks belong to the player's clock, not to Home's shelves.
+    val feed = LocalHomeFeed.current
+    val browser = LocalBrowser.current
+    val listState = rememberPageList("home")
+
+    // Narrow subscriptions so position ticks, volume changes, and 10s session saves never recompose Home.
     val homePlayer = remember(coordinator) {
         coordinator.nowPlaying.homePlayerUpdates()
     }
     val snapshot by homePlayer.collectAsState(initial = coordinator.nowPlaying.value?.let { it.track to it.isPlaying })
+    val uiSettingsFlow = remember(coordinator) {
+        coordinator.settings.map { it.homeSlice() }.distinctUntilChanged()
+    }
+    val uiSettings by uiSettingsFlow.collectAsState(coordinator.settings.value.homeSlice())
     val queue by coordinator.queue.collectAsState()
     val index by coordinator.index.collectAsState()
     val sessions by coordinator.sessions.collectAsState()
     val saved by playlists.library.playlists.collectAsState()
     val accounts by playlists.accounts.collectAsState()
-    val settings by coordinator.settings.collectAsState()
+    val log by remember(coordinator) { coordinator.stats.log.homeUpdates() }.collectAsState(coordinator.stats.log.value)
+
+    var filter by rememberPageValue("home.filter", HomeFilter.All)
+    var tagPlayed by rememberPageValue("home.tag.played", false)
+    val animateOpen = remember { !tagPlayed }
+    LaunchedEffect(Unit) {
+        if (!tagPlayed) {
+            delay(Motion.TagWriteMs.toLong())
+            tagPlayed = true
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { tagPlayed = true }
+    }
 
     val connected = remember(sessions) {
         sessions.filterValues { it is SessionState.Connected }.keys
@@ -141,15 +204,52 @@ fun HomeScreen(
 
     val current = snapshot?.first ?: queue.getOrNull(index)
     val back = rememberWentBack(current?.key, index, queue)
-    val history = remember(queue, index) {
-        if (index <= 0) emptyList() else queue.take(index).reversed().distinctBy { it.key }.take(12)
+    val recentTracks = remember(queue, index, log, current?.key) {
+        HomeEngine.recentTracks(queue, index, log, current?.key, limit = 12)
     }
     val signedOut = coordinator.services.none { sessions[it] is SessionState.Connected }
+    val rail = !chrome.compact && chrome.start < 120.dp
+    val cardSize = if (chrome.compact) 140.dp else 168.dp
+
+    val today = remember { localEpochDay() }
+    val hour = remember { currentHour() }
+    val periodWord = remember(hour) {
+        when (hour) {
+            in 5..11 -> "morning"
+            in 12..17 -> "afternoon"
+            in 18..22 -> "evening"
+            else -> "night"
+        }
+    }
+
+    val dailyMixes = feed.cachedDailyMixes
+    val artistMixes = feed.cachedArtistMixes
+    val moods = feed.cachedMoods.ifEmpty { remember(hour) { HomeEngine.moods(hour, hasTaste = false) } }
+    val artists = feed.cachedArtists
+    val repeat = feed.cachedRepeat
+    val rediscover = feed.cachedRediscover
+    val forYou = feed.forYou
+    val pulse = feed.cachedPulse
+    val hasTaste = artists.isNotEmpty() || uiSettings.favouriteArtists.isNotEmpty() || uiSettings.favouriteSongs.isNotEmpty()
+    val hasPlaylists = saved.isNotEmpty() || accountRefs.isNotEmpty()
+    val leadMix = remember(dailyMixes) {
+        dailyMixes.firstOrNull { it.kind == app.valen.core.HomeMixKind.TimeOfDay } ?: dailyMixes.firstOrNull()
+    }
+    val quickItems = remember(saved, accountRefs, log, dailyMixes, artists, feed.artistArtwork) {
+        HomeEngine.quickAccess(
+            saved = saved,
+            accountRefs = accountRefs,
+            log = log,
+            dailyMixes = dailyMixes,
+            topArtists = artists,
+            artistArtwork = feed.artistArtwork,
+            limit = 8,
+        )
+    }
 
     fun playPlaylist(playlist: Playlist) {
         val playable = playlist.tracks.filter { playlists.canPlay(it) }
         if (playable.isEmpty()) {
-            // Nothing here can play on this machine right now: the lists screen can say why.
             onRoute(Route.Playlists)
         } else {
             scope.launch { coordinator.play(playable.first(), playable, from = playlist.name) }
@@ -165,107 +265,365 @@ fun HomeScreen(
         }
     }
 
-    ScrollPage(key = "home", modifier = modifier
-            .fillMaxSize()) {
-        Lead(
-            track = current,
-            back = back,
-            isPlaying = snapshot?.second == true,
-            connected = coordinator.services.count { sessions[it] is SessionState.Connected },
-            onToggle = { scope.launch { coordinator.toggle() } },
-            onOpenPlayer = { onRoute(Route.NowPlaying) },
-            onSearch = { onRoute(Route.Search) },
-            onSettings = { onRoute(Route.Settings) },
-            onProfile = { onRoute(Route.Profile) },
-            avatar = settings.avatar,
-        )
+    val showRecapCard = (uiSettings.recapAlways || recapDue(today)) && feed.cachedWeekRecap != null
+    val showAll = filter == HomeFilter.All
+    val showMixes = showAll || filter == HomeFilter.Mixes
+    val showArtists = showAll || filter == HomeFilter.Artists
+    val showPlaylists = showAll || filter == HomeFilter.Playlists
+    val showExplore = showAll || filter == HomeFilter.Explore
 
-        ContentColumn {
-            // "Your week", once it is turned on and has something to tell.
-            app.valen.ui.recap.WeekCard(
-                coordinator = coordinator,
-                modifier = Modifier.padding(bottom = Space.step8).arrive(1),
-            )
-            // What the taste picks first: for you, your artists, on repeat.
-            TasteSections(coordinator = coordinator, startIndex = 2)
-
-            if (saved.isNotEmpty() || accountRefs.isNotEmpty()) {
-                SectionHeader(title = "Your playlists", onOpen = { onRoute(Route.Playlists) }, modifier = Modifier.arrive(2, ItemArrival.Swing))
-                Spacer(Modifier.height(Space.step2))
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                    contentPadding = PaddingValues(horizontal = chrome.gutter),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .bleed(chrome.gutter),
-                ) {
-                    itemsIndexed(saved, key = { _, it -> it.id }) { i, playlist ->
-                        PlaylistCard(
-                            modifier = Modifier.arrive(3 + i, ItemArrival.Slap),
-                            playlist = playlist,
-                            size = if (chrome.compact) 140.dp else 168.dp,
-                            onClick = { playPlaylist(playlist) },
-                        )
-                    }
-                    itemsIndexed(accountRefs, key = { _, it -> "account:${it.sourceKey}" }) { i, ref ->
-                        PlaylistCard(
-                            modifier = Modifier.arrive(3 + saved.size + i, ItemArrival.Slap),
-                            ref = ref,
-                            size = if (chrome.compact) 140.dp else 168.dp,
-                            onClick = { playAccountPlaylist(ref) },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(Space.step8))
-            }
-
-            if (history.isNotEmpty()) {
-                SectionHeader(title = "Recently played", modifier = Modifier.arrive(4, ItemArrival.Swing))
-                Spacer(Modifier.height(Space.step2))
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                    contentPadding = PaddingValues(horizontal = chrome.gutter),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .bleed(chrome.gutter),
-                ) {
-                    itemsIndexed(history, key = { _, it -> it.key }) { i, track ->
-                        ShelfCard(
-                            modifier = Modifier.arrive(5 + i, ItemArrival.Slap),
-                            track = track,
-                            size = if (chrome.compact) 140.dp else 168.dp,
-                            onClick = {
-                                val context = queue.ifEmpty { listOf(track) }
-                                scope.launch { coordinator.play(track, context) }
-                            },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(Space.step8))
-            }
-
-            if (signedOut) {
-                SectionHeader(title = "Services", modifier = Modifier.arrive(6, ItemArrival.Swing))
-                Spacer(Modifier.height(Space.step2))
-                ServiceTiles(
-                    services = coordinator.services,
-                    sessions = sessions,
-                    onConnect = { id -> scope.launch { coordinator.connect(id) } },
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(bottom = chrome.bottom + Space.step12),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(key = "lead", contentType = "lead") {
+                Lead(
+                    track = current,
+                    back = back,
+                    isPlaying = snapshot?.second == true,
+                    connected = connected.size,
+                    profileName = uiSettings.profileName,
+                    avatar = uiSettings.avatar,
+                    animateOpen = animateOpen,
+                    hasTaste = hasTaste || hasPlaylists,
+                    leadMix = leadMix,
+                    periodWord = periodWord,
+                    buildingId = feed.buildingId,
+                    rail = rail,
+                    onToggle = { scope.launch { coordinator.toggle() } },
+                    onOpenPlayer = { onRoute(Route.NowPlaying) },
+                    onPlayLead = {
+                        scope.launch {
+                            if (leadMix != null) feed.playMix(leadMix, coordinator) else feed.surpriseMe(coordinator)
+                        }
+                    },
+                    onSurprise = { scope.launch { feed.surpriseMe(coordinator) } },
+                    onSearch = { onRoute(Route.Search) },
+                    onSettings = { onRoute(Route.Settings) },
+                    onProfile = { onRoute(Route.Profile) },
                 )
             }
+
+            item(key = "filters", contentType = "filters") {
+                HomeFilterRail(
+                    selected = filter,
+                    onSelect = { filter = it },
+                    modifier = Modifier.padding(top = Space.step2, bottom = Space.step5),
+                )
+            }
+
+            if (showRecapCard && showAll) {
+                item(key = "week", contentType = "week") {
+                    ContentColumn {
+                        WeekCard(
+                            coordinator = coordinator,
+                            precomputed = feed.cachedWeekRecap,
+                            modifier = Modifier.padding(bottom = Space.step6),
+                        )
+                    }
+                }
+            }
+
+            if ((showAll || filter == HomeFilter.Playlists) && quickItems.isNotEmpty()) {
+                item(key = "quick", contentType = "quick") {
+                    ContentColumn {
+                        HomeQuickGrid(
+                            items = quickItems,
+                            rail = rail,
+                            activeSourceName = uiSettings.activeSourceName,
+                            isPlaying = snapshot?.second == true,
+                            buildingId = feed.buildingId,
+                            onClick = { item ->
+                                when (item) {
+                                    is QuickAccessItem.SavedPlaylist -> playPlaylist(item.playlist)
+                                    is QuickAccessItem.AccountPlaylist -> playAccountPlaylist(item.ref)
+                                    is QuickAccessItem.Mix -> scope.launch { feed.playMix(item.recipe, coordinator) }
+                                    is QuickAccessItem.Artist -> browser.open(BrowsePage.Artist(item.name))
+                                    is QuickAccessItem.Action -> when (item.actionId) {
+                                        "new-mix" -> onRoute(Route.Mix)
+                                        "import" -> onRoute(Route.Import)
+                                        else -> onRoute(Route.Search)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.padding(bottom = Space.step6),
+                        )
+                    }
+                }
+            }
+
+            if (showAll || filter == HomeFilter.Mixes || filter == HomeFilter.Explore) {
+                item(key = "widgets", contentType = "widgets") {
+                    ContentColumn {
+                        HomeWidgetsStrip(
+                            pulse = pulse,
+                            moods = moods,
+                            favouriteArtists = uiSettings.favouriteArtists,
+                            showTasteStarter = filter == HomeFilter.Explore ||
+                                ((pulse?.totalPlays ?: 0) < 5 && uiSettings.favouriteArtists.size < 3),
+                            buildingId = feed.buildingId,
+                            soundLabel = uiSettings.soundLabel,
+                            soundActive = uiSettings.soundActive,
+                            todayEpochDay = today,
+                            onOpenProfile = { onRoute(Route.Profile) },
+                            onToggleStarterArtist = { artist ->
+                                val next = if (artist in uiSettings.favouriteArtists) {
+                                    uiSettings.favouriteArtists - artist
+                                } else {
+                                    uiSettings.favouriteArtists + artist
+                                }
+                                coordinator.setFavourites(next, uiSettings.favouriteSongs)
+                            },
+                            onPickMood = { mood -> scope.launch { feed.playMood(mood, coordinator) } },
+                            onOpenSound = { onRoute(Route.Sound) },
+                            onOpenMix = { onRoute(Route.Mix) },
+                            onOpenImport = { onRoute(Route.Import) },
+                            modifier = Modifier.padding(bottom = Space.step8),
+                        )
+                    }
+                }
+            }
+
+            if ((showMixes || showExplore) && dailyMixes.isNotEmpty()) {
+                item(key = "daily-mixes", contentType = "shelf") {
+                    ContentColumn {
+                        DailyMixShelf(
+                            mixes = dailyMixes,
+                            buildingId = feed.buildingId,
+                            onPlay = { recipe -> scope.launch { feed.playMix(recipe, coordinator) } },
+                            modifier = Modifier.padding(bottom = Space.step8),
+                        )
+                    }
+                }
+            }
+
+            if ((showAll || showExplore) && forYou.isNotEmpty()) {
+                item(key = "for-you", contentType = "shelf") {
+                    ContentColumn {
+                        SectionHeader(title = "For you")
+                        Spacer(Modifier.height(Space.step2))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                            contentPadding = PaddingValues(horizontal = chrome.gutter),
+                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                        ) {
+                            itemsIndexed(forYou, key = { _, it -> "fy-" + it.key }) { _, track ->
+                                ShelfCard(
+                                    track = track,
+                                    size = cardSize,
+                                    onClick = { scope.launch { coordinator.play(track, forYou, from = null, generated = true) } },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Space.step8))
+                    }
+                }
+            }
+
+            if ((showMixes || showArtists) && artistMixes.isNotEmpty()) {
+                item(key = "featured-mixes", contentType = "posters") {
+                    ContentColumn {
+                        FeaturedMixShelf(
+                            mixes = artistMixes,
+                            buildingId = feed.buildingId,
+                            onPlay = { recipe -> scope.launch { feed.playMix(recipe, coordinator) } },
+                            modifier = Modifier.padding(bottom = Space.step8),
+                        )
+                    }
+                }
+            }
+
+            val shownArtists = when {
+                artists.isNotEmpty() -> artists
+                filter == HomeFilter.Artists -> HomeEngine.StarterArtists
+                else -> emptyList()
+            }
+            if (showArtists && shownArtists.isNotEmpty()) {
+                item(key = "your-artists", contentType = "artists") {
+                    ContentColumn {
+                        SectionHeader(title = if (artists.isNotEmpty()) "Your artists" else "Artists to start with")
+                        Spacer(Modifier.height(Space.step2))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step5),
+                            contentPadding = PaddingValues(horizontal = chrome.gutter),
+                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                        ) {
+                            itemsIndexed(shownArtists, key = { _, it -> "ar-$it" }) { _, artist ->
+                                val art = feed.artistArtwork[artist]
+                                    ?: uiSettings.favouriteSongs.firstOrNull { it.artist.equals(artist, true) }?.artworkUrl
+                                    ?: forYou.firstOrNull { it.artist.contains(artist, true) }?.artworkUrl
+                                ArtistBubble(
+                                    name = artist,
+                                    artwork = art,
+                                    size = if (chrome.compact) 104.dp else 128.dp,
+                                    onClick = { browser.open(BrowsePage.Artist(artist)) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Space.step8))
+                    }
+                }
+            }
+
+            val moreLikeArtist = feed.moreLikeArtist
+            val moreLikeTracks = feed.moreLikeTracks
+            if ((showAll || showArtists || showExplore) && moreLikeArtist != null && moreLikeTracks.isNotEmpty()) {
+                item(key = "more-like", contentType = "shelf") {
+                    ContentColumn {
+                        MoreLikeSection(
+                            artist = moreLikeArtist,
+                            avatar = feed.moreLikeAvatar,
+                            tracks = moreLikeTracks,
+                            onOpenArtist = { browser.open(BrowsePage.Artist(moreLikeArtist)) },
+                            onPlay = { track ->
+                                scope.launch { coordinator.play(track, moreLikeTracks, from = null, generated = true) }
+                            },
+                            modifier = Modifier.padding(bottom = Space.step8),
+                        )
+                    }
+                }
+            }
+
+            if (showAll && repeat.size >= 3) {
+                item(key = "on-repeat", contentType = "shelf") {
+                    ContentColumn {
+                        SectionHeader(title = "On repeat")
+                        Spacer(Modifier.height(Space.step2))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                            contentPadding = PaddingValues(horizontal = chrome.gutter),
+                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                        ) {
+                            itemsIndexed(repeat, key = { _, it -> "or-" + it.key }) { _, track ->
+                                ShelfCard(
+                                    track = track,
+                                    size = cardSize,
+                                    onClick = { scope.launch { coordinator.play(track, repeat, from = null) } },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Space.step8))
+                    }
+                }
+            }
+
+            if ((showAll || showExplore) && rediscover.isNotEmpty()) {
+                item(key = "rediscover", contentType = "shelf") {
+                    ContentColumn {
+                        SectionHeader(title = "Rediscover")
+                        Spacer(Modifier.height(Space.step2))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                            contentPadding = PaddingValues(horizontal = chrome.gutter),
+                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                        ) {
+                            itemsIndexed(rediscover, key = { _, it -> "rd-" + it.key }) { _, track ->
+                                ShelfCard(
+                                    track = track,
+                                    size = cardSize,
+                                    onClick = { scope.launch { coordinator.play(track, rediscover, from = null) } },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Space.step8))
+                    }
+                }
+            }
+
+            if (showPlaylists && (saved.isNotEmpty() || accountRefs.isNotEmpty())) {
+                item(key = "your-playlists", contentType = "shelf") {
+                    ContentColumn {
+                        SectionHeader(title = "Your playlists", onOpen = { onRoute(Route.Playlists) })
+                        Spacer(Modifier.height(Space.step2))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                            contentPadding = PaddingValues(horizontal = chrome.gutter),
+                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                        ) {
+                            itemsIndexed(saved, key = { _, it -> it.id }) { _, playlist ->
+                                PlaylistCard(
+                                    playlist = playlist,
+                                    size = cardSize,
+                                    onClick = { playPlaylist(playlist) },
+                                )
+                            }
+                            itemsIndexed(accountRefs, key = { _, it -> "account:${it.sourceKey}" }) { _, ref ->
+                                PlaylistCard(
+                                    ref = ref,
+                                    size = cardSize,
+                                    onClick = { playAccountPlaylist(ref) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Space.step8))
+                    }
+                }
+            }
+
+            if (showAll && recentTracks.isNotEmpty()) {
+                item(key = "recently-played", contentType = "shelf") {
+                    ContentColumn {
+                        SectionHeader(title = "Recently played")
+                        Spacer(Modifier.height(Space.step2))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                            contentPadding = PaddingValues(horizontal = chrome.gutter),
+                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                        ) {
+                            itemsIndexed(recentTracks, key = { _, it -> "rp-" + it.key }) { _, track ->
+                                ShelfCard(
+                                    track = track,
+                                    size = cardSize,
+                                    onClick = {
+                                        val context = queue.ifEmpty { recentTracks }
+                                        scope.launch { coordinator.play(track, context) }
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(Space.step8))
+                    }
+                }
+            }
+
+            if (showExplore) {
+                item(key = "explore-sounds", contentType = "sounds") {
+                    ContentColumn {
+                        ExploreSoundsSection(
+                            genres = HomeEngine.ExploreGenres,
+                            buildingId = feed.buildingId,
+                            grid = filter == HomeFilter.Explore,
+                            rail = rail,
+                            onPick = { genre -> scope.launch { feed.playGenre(genre, coordinator) } },
+                            modifier = Modifier.padding(bottom = Space.step8),
+                        )
+                    }
+                }
+            }
+
+            if (showAll && signedOut) {
+                item(key = "services", contentType = "services") {
+                    ContentColumn {
+                        SectionHeader(title = "Services")
+                        Spacer(Modifier.height(Space.step2))
+                        ServiceTiles(
+                            services = coordinator.services,
+                            sessions = sessions,
+                            onConnect = { id -> scope.launch { coordinator.connect(id) } },
+                        )
+                    }
+                }
+            }
         }
-        PageBottom()
+
+        PageScrollbar(listState, Modifier.align(Alignment.CenterEnd).pageScrollbar())
     }
 }
 
 /**
- * The top of the page: the greeting and what is playing (or, on a quiet first start, what can be
- * searched). A wide window holds both in one band washed by the cover's colours; a phone cannot
- * put a greeting on a full-bleed cover and keep it legible, so there the cover is the whole band
- * and the greeting stands on the page above it.
- *
- * With nothing playing there is no cover to take colour from, so there is no wash either: a grey
- * band where no artwork stands is fog, not light.
+ * The top of the page: the greeting and either what is playing or the rich [IdleHero].
  */
 @Composable
 private fun Lead(
@@ -273,21 +631,41 @@ private fun Lead(
     back: Boolean,
     isPlaying: Boolean,
     connected: Int,
+    profileName: String,
+    avatar: String?,
+    animateOpen: Boolean,
+    hasTaste: Boolean,
+    leadMix: app.valen.core.HomeMixRecipe?,
+    periodWord: String,
+    buildingId: String?,
+    rail: Boolean,
     onToggle: () -> Unit,
     onOpenPlayer: () -> Unit,
+    onPlayLead: () -> Unit,
+    onSurprise: () -> Unit,
     onSearch: () -> Unit,
     onSettings: () -> Unit,
     onProfile: () -> Unit,
-    avatar: String?,
 ) {
     val chrome = LocalChrome.current
-    val greeting = greetingFor(remember { currentHour() })
+    val baseGreeting = greetingFor(remember { currentHour() })
+    val greeting = remember(baseGreeting, profileName) {
+        val trimmed = profileName.trim()
+        if (trimmed.isNotEmpty()) "$baseGreeting, $trimmed" else baseGreeting
+    }
     if (chrome.compact) {
         ContentColumn {
             Spacer(Modifier.height(Space.step6))
-            Greeting(greeting = greeting, compact = true, onSettings = onSettings, onProfile = onProfile, avatar = avatar)
+            Greeting(
+                greeting = greeting,
+                compact = true,
+                animateOpen = animateOpen,
+                onSettings = onSettings,
+                onProfile = onProfile,
+                avatar = avatar,
+            )
         }
-        Spacer(Modifier.height(Space.step6))
+        Spacer(Modifier.height(Space.step5))
         if (track != null) {
             PhoneHero(
                 track = track,
@@ -295,30 +673,49 @@ private fun Lead(
                 onToggle = onToggle,
                 onOpen = onOpenPlayer,
             )
+            Spacer(Modifier.height(Space.step4))
         } else {
             ContentColumn {
-                StartBody(connected = connected, onSearch = onSearch)
-                Spacer(Modifier.height(Space.step10))
+                PhoneIdleHero(
+                    hasTaste = hasTaste,
+                    leadMix = leadMix,
+                    periodWord = periodWord,
+                    buildingId = buildingId,
+                    onPlayLead = onPlayLead,
+                    onSurprise = onSurprise,
+                    onSearch = onSearch,
+                )
+                Spacer(Modifier.height(Space.step4))
             }
         }
     } else {
-        val settled = app.valen.ui.artwork.rememberSettledTones(track?.artworkUrl)
-        val tones = track?.let { settled }
-        if (tones == null) {
-            ContentColumn {
-                WideLead(greeting = greeting, onSettings = onSettings) {
-                    StartBody(connected = connected, onSearch = onSearch)
-                }
-            }
-        } else {
-            WashedBand(tones = tones, lit = isPlaying) {
-                WideLead(greeting = greeting, onSettings = onSettings) {
+        val settled = rememberSettledTones(track?.artworkUrl)
+        val tones = if (track != null) settled else LocalPlayingTones.current
+        WashedBand(
+            tones = tones,
+            lit = if (track != null) isPlaying else true,
+            strength = if (track != null) 1f else 0.55f,
+        ) {
+            WideLead(greeting = greeting, animateOpen = animateOpen, onSettings = onSettings) {
+                if (track != null) {
                     WideHero(
                         track = track,
                         back = back,
                         isPlaying = isPlaying,
+                        rail = rail,
                         onToggle = onToggle,
                         onOpen = onOpenPlayer,
+                    )
+                } else {
+                    WideIdleHero(
+                        hasTaste = hasTaste,
+                        leadMix = leadMix,
+                        periodWord = periodWord,
+                        buildingId = buildingId,
+                        connectedCount = connected,
+                        onPlayLead = onPlayLead,
+                        onSurprise = onSurprise,
+                        onSearch = onSearch,
                     )
                 }
             }
@@ -326,28 +723,39 @@ private fun Lead(
     }
 }
 
-/** A wide window's opening: greeting first, then the song — or the door to search. */
+/** A wide window's opening: greeting first, then the song — or the idle hero. */
 @Composable
 private fun WideLead(
     greeting: String,
+    animateOpen: Boolean,
     onSettings: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     Spacer(Modifier.height(Space.step10))
-    Greeting(greeting = greeting, compact = false, onSettings = onSettings)
+    Greeting(greeting = greeting, compact = false, animateOpen = animateOpen, onSettings = onSettings)
     Spacer(Modifier.height(Space.step8))
     content()
-    Spacer(Modifier.height(Space.step10))
+    Spacer(Modifier.height(Space.step8))
 }
 
 /** The page's opening band: one wash, and content pinned to the page's left edge. */
 @Composable
-private fun WashedBand(tones: ArtworkTones, lit: Boolean = true, content: @Composable () -> Unit) {
-    // The hero's cover pours a new song's colour into the band, and the band dims while paused.
-    val spot = remember { app.valen.ui.components.RepaintSpot() }
+private fun WashedBand(
+    tones: ArtworkTones,
+    lit: Boolean = true,
+    strength: Float = 1f,
+    content: @Composable () -> Unit,
+) {
+    val spot = remember { RepaintSpot() }
     Box(modifier = Modifier.fillMaxWidth()) {
-        AmbientWash(tones = tones, spot = spot, lit = lit, modifier = Modifier.matchParentSize())
-        androidx.compose.runtime.CompositionLocalProvider(app.valen.ui.components.LocalRepaintSpot provides spot) {
+        AmbientWash(
+            tones = tones,
+            spot = spot,
+            lit = lit,
+            strength = strength,
+            modifier = Modifier.matchParentSize(),
+        )
+        androidx.compose.runtime.CompositionLocalProvider(LocalRepaintSpot provides spot) {
             ContentColumn { content() }
         }
     }
@@ -358,22 +766,27 @@ private fun WashedBand(tones: ArtworkTones, lit: Boolean = true, content: @Compo
 private fun Greeting(
     greeting: String,
     compact: Boolean,
+    animateOpen: Boolean,
     onSettings: () -> Unit,
     onProfile: () -> Unit = {},
     avatar: String? = null,
 ) {
+    var tagReplay by remember { mutableIntStateOf(0) }
     Column {
         if (compact) {
-            // A phone has no side panel to sign, so the tag signs the top of the page, with the
-            // way to Settings beside it, and the greeting gets the full width under them.
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val tagSource = rememberInteraction()
                 Tag(
                     ink = ValenColors.Primary,
                     mist = ValenColors.Primary,
-                    modifier = Modifier.width(88.dp),
+                    replay = tagReplay,
+                    source = tagSource,
+                    animate = animateOpen,
+                    modifier = Modifier
+                        .width(88.dp)
+                        .tap(onClick = { tagReplay++ }, shape = Radii.rowShape, source = tagSource),
                 )
                 Spacer(Modifier.weight(1f))
-                // The profile, as its own small round screen.
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -405,6 +818,7 @@ private fun Greeting(
             style = if (compact) MaterialTheme.typography.displaySmall else MaterialTheme.typography.displayMedium,
             color = ValenColors.Text,
             underline = LocalPlayingTones.current.bright,
+            animate = animateOpen,
         )
     }
 }
@@ -421,7 +835,6 @@ private fun PhoneHero(
     onOpen: () -> Unit,
 ) {
     val chrome = LocalChrome.current
-    val tones = ArtworkPalette.tones(track.artworkUrl)
     Box(
         contentAlignment = Alignment.BottomStart,
         modifier = Modifier
@@ -432,6 +845,7 @@ private fun PhoneHero(
             url = track.artworkUrl,
             shape = RectangleShape,
             measure = true,
+            decodeSize = 420.dp,
             iconSize = 48.dp,
             modifier = Modifier.fillMaxSize(),
         )
@@ -439,8 +853,6 @@ private fun PhoneHero(
             Modifier
                 .fillMaxSize()
                 .background(
-                    // The words sit on the lower half, so that half is firmly under the page's
-                    // black: on a pale cover a thin scrim leaves white type unreadable.
                     Brush.verticalGradient(
                         0f to ValenColors.Background.copy(alpha = 0.35f),
                         0.26f to Color.Transparent,
@@ -464,67 +876,55 @@ private fun WideHero(
     track: Track,
     back: Boolean,
     isPlaying: Boolean,
+    rail: Boolean,
     onToggle: () -> Unit,
     onOpen: () -> Unit,
 ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        // The cover grows a step with the window: at 248dp it reads as a stamp in the corner of a
-        // very wide band. It stays the anchor, the words stay the weight beside it.
-        val cover = when {
-            maxWidth >= 2000.dp -> HeroCoverWidest
-            maxWidth >= 1600.dp -> HeroCoverWide
-            else -> HeroCover
+    val cover = if (rail) HeroCover else HeroCoverWide
+    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = Space.step8),
+        ) {
+            HeroWords(track = track, isPlaying = isPlaying, wide = true)
+            Spacer(Modifier.height(Space.step6))
+            HeroActions(isPlaying = isPlaying, onToggle = onToggle, onOpen = onOpen)
         }
-        Row(verticalAlignment = Alignment.Bottom) {
-            Column(
+        val coverSource = rememberInteraction()
+        val spot = LocalRepaintSpot.current
+        Posters(
+            item = track,
+            key = { it.key },
+            same = { a, b -> a.artworkUrl != null && a.artworkUrl == b.artworkUrl },
+            back = back,
+            modifier = Modifier
+                .size(cover)
+                .then(if (spot != null) Modifier.repaintFrom(spot) else Modifier)
+                .tilt()
+                .hoverLift(coverSource),
+        ) { shown, entry, onReady ->
+            Artwork(
+                url = shown.artworkUrl,
+                shape = Radii.artworkShape,
+                contentDescription = null,
+                measure = shown.key == track.key,
+                animate = entry == PosterEntry.First,
+                decodeSize = cover,
+                onReady = onReady,
+                iconSize = 48.dp,
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(end = Space.step8),
-            ) {
-                HeroWords(track = track, isPlaying = isPlaying, wide = true)
-                Spacer(Modifier.height(Space.step6))
-                HeroActions(isPlaying = isPlaying, onToggle = onToggle, onOpen = onOpen)
-            }
-            val coverSource = rememberInteraction()
-            // A poster on the band: the next song's is slapped on over it, going back lifts it off.
-            val spot = app.valen.ui.components.LocalRepaintSpot.current
-            Posters(
-                item = track,
-                key = { it.key },
-                // A song with the same cover (an album played through) keeps the poster up and only
-                // re-tapes it: an identical sheet is never torn down.
-                same = { a, b -> a.artworkUrl != null && a.artworkUrl == b.artworkUrl },
-                back = back,
-                // No clip on the stack: the tape hangs past the cover's corners. The press is
-                // each poster's own, under its tape.
-                modifier = Modifier
-                    .size(cover)
-                    .then(if (spot != null) Modifier.repaintFrom(spot) else Modifier)
-                    .tilt()
-                    .hoverLift(coverSource),
-            ) { shown, entry, onReady ->
-                Artwork(
-                    url = shown.artworkUrl,
-                    shape = Radii.artworkShape,
-                    contentDescription = null,
-                    measure = shown.key == track.key,
-                    animate = entry == PosterEntry.First,
-                    onReady = onReady,
-                    iconSize = 48.dp,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pasted(seed = shown.key.hashCode(), source = coverSource)
-                        .taped(shown.key, already = entry == PosterEntry.Returned)
-                        .tap(onClick = onOpen, shape = Radii.artworkShape, source = coverSource),
-                )
-            }
+                    .fillMaxSize()
+                    .pasted(seed = shown.key.hashCode(), source = coverSource)
+                    .taped(shown.key, already = entry == PosterEntry.Returned)
+                    .tap(onClick = onOpen, shape = Radii.artworkShape, source = coverSource),
+            )
         }
     }
 }
 
 private val HeroCover = 248.dp
-private val HeroCoverWide = 312.dp
-private val HeroCoverWidest = 360.dp
+private val HeroCoverWide = 288.dp
 
 /** "Playing from Spotify": the lead-in dimmed, the service in full white, then the song. */
 @Composable
@@ -569,73 +969,32 @@ private fun HeroActions(isPlaying: Boolean, onToggle: () -> Unit, onOpen: () -> 
     }
 }
 
-/**
- * Nothing has been played: the greeting above is the page's title, so this is one sentence about
- * what the app can do right now and the door to search. The prompt is a door, not a second field.
- */
+/** The services this build has: side by side on wide windows, stacked on compact phones. */
 @Composable
-private fun StartBody(connected: Int, onSearch: () -> Unit) {
-    Text(
-        text = when (connected) {
-            0 -> "No service is signed in yet. YouTube Music and SoundCloud play without an account, so you can start with a search."
-            1 -> "One of your three services is signed in. One search covers all three."
-            2 -> "Two of your three services are signed in. One search covers all three."
-            else -> "All three services are signed in. One search covers them all."
-        },
-        style = MaterialTheme.typography.bodyLarge,
-        color = ValenColors.Text2,
-        modifier = Modifier.widthIn(max = 520.dp),
-    )
-    Spacer(Modifier.height(Space.step6))
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .widthIn(max = 520.dp)
-            .fillMaxWidth()
-            .height(56.dp)
-            .tap(onClick = onSearch, shape = Radii.pillShape, rest = ValenColors.Fill)
-            .padding(horizontal = Space.step5),
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = null,
-            tint = ValenColors.Text,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(Modifier.width(Space.step3))
-        Text(
-            text = "Search every service",
-            style = MaterialTheme.typography.bodyLarge,
-            color = ValenColors.Text2,
-            maxLines = 1,
-        )
-    }
-}
-
-/** The services this build has: side by side when there is room for their buttons, stacked when not. */
-@Composable
-private fun ServiceTiles(services: List<ProviderId>, sessions: Map<ProviderId, SessionState>, onConnect: (ProviderId) -> Unit) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        if (maxWidth >= 880.dp) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
-                services.forEach { provider ->
-                    ServiceTile(
-                        provider = provider,
-                        state = sessions[provider] ?: SessionState.SignedOut,
-                        onConnect = { onConnect(provider) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+private fun ServiceTiles(
+    services: List<ProviderId>,
+    sessions: Map<ProviderId, SessionState>,
+    onConnect: (ProviderId) -> Unit,
+) {
+    if (!LocalChrome.current.compact) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.step2), modifier = Modifier.fillMaxWidth()) {
+            services.forEach { provider ->
+                ServiceTile(
+                    provider = provider,
+                    state = sessions[provider] ?: SessionState.SignedOut,
+                    onConnect = { onConnect(provider) },
+                    modifier = Modifier.weight(1f),
+                )
             }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.step2)) {
-                services.forEach { provider ->
-                    ServiceTile(
-                        provider = provider,
-                        state = sessions[provider] ?: SessionState.SignedOut,
-                        onConnect = { onConnect(provider) },
-                    )
-                }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(Space.step2), modifier = Modifier.fillMaxWidth()) {
+            services.forEach { provider ->
+                ServiceTile(
+                    provider = provider,
+                    state = sessions[provider] ?: SessionState.SignedOut,
+                    onConnect = { onConnect(provider) },
+                )
             }
         }
     }

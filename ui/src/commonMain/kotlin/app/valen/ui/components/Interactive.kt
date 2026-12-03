@@ -3,7 +3,6 @@ package app.valen.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -22,6 +21,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.ui.theme.Layout
+import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.ValenColors
@@ -50,16 +51,17 @@ import app.valen.ui.theme.ValenColors
 @Composable
 fun Modifier.pressScale(source: MutableInteractionSource): Modifier {
     val reduced = LocalReducedMotion.current
-    val pressed by source.collectIsPressedAsState()
     if (reduced) return this
-    val scale by animateFloatAsState(
+    val pressed by source.collectIsPressedAsState()
+    val scale = animateFloatAsState(
         targetValue = if (pressed) Motion.PressedScale else 1f,
         animationSpec = Motion.squish(),
         label = "pressScale",
     )
     return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scale.value
+        scaleX = s
+        scaleY = s
     }
 }
 
@@ -88,7 +90,8 @@ fun Modifier.tap(
      */
     onIntent: (() -> Unit)? = null,
 ): Modifier {
-    val hovered by source.collectIsHoveredAsState()
+    val compact = LocalChrome.current.compact
+    val hovered = if (compact) false else source.collectIsHoveredAsState().value
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     if (onIntent != null) {
@@ -109,10 +112,13 @@ fun Modifier.tap(
         hovered || focused -> ValenColors.Hover
         else -> Color.Transparent
     }
-    val fill by animateColorAsState(lift, Motion.press(), label = "tapFill")
+    val fill = animateColorAsState(lift, Motion.press(), label = "tapFill")
     val base = clip(shape)
-        .background(rest)
-        .background(fill)
+        .drawBehind {
+            if (rest.alpha > 0f) drawRect(rest)
+            val overlay = fill.value
+            if (overlay.alpha > 0f) drawRect(overlay)
+        }
     return if (onLongClick == null) {
         base.clickable(interactionSource = source, indication = null, enabled = enabled, role = role, onClick = onClick)
     } else {
@@ -134,6 +140,7 @@ fun Modifier.tap(
  */
 @Composable
 fun Modifier.onSecondaryClick(action: (Offset) -> Unit): Modifier {
+    if (LocalChrome.current.compact) return this
     val placed = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val latest = rememberUpdatedState(action)
     return onGloballyPositioned { placed[0] = it }

@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,9 +48,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -84,6 +87,7 @@ import app.valen.ui.theme.Space
 import app.valen.ui.theme.Squircle
 import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -244,19 +248,37 @@ internal fun PouredPanel(
     val reduced = LocalReducedMotion.current
     val across = remember(key) { Animatable(0f) }
     val down = remember(key) { Animatable(0f) }
+    val settle = remember(key) { Animatable(0f) }
+    var openedSweep by remember(key) { mutableIntStateOf(0) }
     LaunchedEffect(key, open) {
         if (open) {
             if (reduced) {
                 across.snapTo(1f)
                 down.snapTo(1f)
+                settle.snapTo(0f)
             } else {
-                launch { across.animateTo(1f, Motion.liquidLead()) }
-                down.animateTo(1f, Motion.bloom())
+                coroutineScope {
+                    launch { across.animateTo(1f, Motion.menuPourAcross()) }
+                    launch {
+                        delay(Motion.MenuPourStaggerMs)
+                        down.animateTo(1f, Motion.menuPourDown())
+                    }
+                    launch {
+                        delay(120L)
+                        settle.snapTo(1f)
+                        settle.animateTo(0f, Motion.jelly())
+                    }
+                    launch {
+                        delay(70L)
+                        openedSweep++
+                    }
+                }
             }
         } else {
             coroutineScope {
-                launch { across.animateTo(0f, if (reduced) Motion.fade() else Motion.exit()) }
-                launch { down.animateTo(0f, if (reduced) Motion.fade() else Motion.exit()) }
+                launch { across.animateTo(0f, if (reduced) Motion.fade() else Motion.menuRetract()) }
+                launch { down.animateTo(0f, if (reduced) Motion.fade() else Motion.menuRetract()) }
+                launch { settle.snapTo(0f) }
             }
             onGone()
         }
@@ -264,6 +286,8 @@ internal fun PouredPanel(
     var host by remember { mutableStateOf(Offset.Zero) }
     val below = remember(key) { arrayOfNulls<Boolean>(1) }
     var origin by remember(key) { mutableStateOf(Offset.Zero) }
+    var besideStart by remember(key) { mutableStateOf(false) }
+    var hangingBelow by remember(key) { mutableStateOf(true) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(key) { runCatching { focus.requestFocus() } }
 
@@ -306,9 +330,26 @@ internal fun PouredPanel(
                             val a = across.value
                             val d = down.value
                             if (a < 0.999f || d < 0.999f) {
-                                // The light's sheen fills its whole scope: kept to the drop, like the glass.
                                 val rr = revealRect(size, origin, a, d, DropRadius.toPx(), Radii.card.toPx())
-                                clipPath(Path().apply { addRoundRect(rr) }) { drawGlassLight(Outline.Rounded(rr)) }
+                                val edgeAlpha = (1f - min(a, d)).coerceIn(0f, 1f)
+                                clipPath(Path().apply { addRoundRect(rr) }) {
+                                    if (edgeAlpha > 0.01f) {
+                                        val leadCenter = Offset(
+                                            x = lerp(origin.x, rr.right, 0.72f),
+                                            y = lerp(origin.y, rr.bottom, 0.72f),
+                                        )
+                                        drawRect(
+                                            Brush.radialGradient(
+                                                0f to ValenColors.Primary.copy(alpha = 0.20f * edgeAlpha),
+                                                0.45f to ValenColors.GlassSpecular.copy(alpha = 0.14f * edgeAlpha),
+                                                1f to Color.Transparent,
+                                                center = leadCenter,
+                                                radius = max(size.width, size.height) * 0.75f,
+                                            ),
+                                        )
+                                    }
+                                    drawGlassLight(Outline.Rounded(rr))
+                                }
                             }
                         }
                         // A layer's own clip: it holds for the glass's blurred layers too, where a
@@ -316,7 +357,34 @@ internal fun PouredPanel(
                         .graphicsLayer {
                             val a = across.value
                             val d = down.value
-                            if (a < 0.999f || d < 0.999f) {
+                            val s = settle.value
+                            transformOrigin = TransformOrigin(
+                                pivotFractionX = if (size.width > 0f) (origin.x / size.width).coerceIn(0f, 1f) else 0.5f,
+                                pivotFractionY = if (size.height > 0f) (origin.y / size.height).coerceIn(0f, 1f) else 0.5f,
+                            )
+                            val pouring = a < 0.999f || d < 0.999f
+                            val settling = pouring || abs(s) > 0.002f
+                            if (settling) {
+                                val diff = (a - d).coerceIn(-0.45f, 0.45f)
+                                scaleX = 1f + diff * Motion.MenuLiquidStretchX + s * 0.018f
+                                scaleY = 1f - diff * Motion.MenuLiquidSquashY - s * 0.022f
+                                translationX = if (besideStart) {
+                                    -(1f - a.coerceIn(0f, 1.08f)) * Motion.MenuPushDistance.toPx()
+                                } else {
+                                    0f
+                                }
+                                translationY = if (!besideStart && anchor != null) {
+                                    (if (hangingBelow) -1f else 1f) * (1f - d.coerceIn(0f, 1.08f)) * 10.dp.toPx()
+                                } else {
+                                    0f
+                                }
+                            } else {
+                                scaleX = 1f
+                                scaleY = 1f
+                                translationX = 0f
+                                translationY = 0f
+                            }
+                            if (pouring) {
                                 clip = true
                                 shape = RevealShape(revealRect(size, origin, a, d, DropRadius.toPx(), Radii.card.toPx()))
                             } else {
@@ -324,10 +392,19 @@ internal fun PouredPanel(
                             }
                         },
                 ) {
-                    GlassSurface(shape = Radii.cardShape, corner = Radii.card, sweepKey = sweepKey) {
+                    GlassSurface(
+                        shape = Radii.cardShape,
+                        corner = Radii.card,
+                        sweepKey = sweepKey to openedSweep,
+                    ) {
                         Box(
                             Modifier.graphicsLayer {
-                                alpha = ((min(across.value, down.value) - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                                val p = ((min(across.value, down.value) - 0.18f) / 0.82f).coerceIn(0f, 1f)
+                                alpha = p
+                                val s = lerp(0.95f, 1f, p)
+                                scaleX = s
+                                scaleY = s
+                                translationX = if (besideStart) -(1f - p) * 10.dp.toPx() else 0f
                             },
                         ) { content() }
                     }
@@ -344,12 +421,12 @@ internal fun PouredPanel(
             val spot = anchor?.translate(-host)
                 ?: Rect(Offset(constraints.maxWidth / 2f, constraints.maxHeight / 2f), Size(1f, 1f))
             // Opened from inside the sidebar: hang directly beside it rather than cramming vertically.
-            val besideStart = anchor != null && spot.right <= minX
+            val beside = anchor != null && spot.right <= minX
             // Which side it hangs on is decided once, so a page change never flips it over.
             val hang = below[0] ?: (spot.center.y < (minY + maxY) / 2f).also { below[0] = it }
             val room = if (hang) maxY - (spot.bottom.toInt() + gap) else (spot.top.toInt() - gap) - minY
             // Nothing opened it (the update sheet): it stands in the middle, as tall as it needs.
-            val hanging = anchor != null && !besideStart && room >= PanelMinRoom.roundToPx()
+            val hanging = anchor != null && !beside && room >= PanelMinRoom.roundToPx()
             val tallest = (if (hanging) room else maxY - minY).coerceAtLeast(0)
             val panel = measurables.first().measure(Constraints(minWidth = width, maxWidth = width, maxHeight = tallest))
             val x = (if (anchor == null) (minX + maxX - width) / 2 else if (alignEnd) spot.right.toInt() - width else spot.left.toInt())
@@ -360,6 +437,8 @@ internal fun PouredPanel(
                 anchor == null -> ((minY + maxY) / 2 - panel.height / 2).coerceIn(minY, max(minY, maxY - panel.height))
                 else -> (spot.center.y.toInt() - panel.height / 2).coerceIn(minY, max(minY, maxY - panel.height))
             }
+            besideStart = beside
+            hangingBelow = !hanging || hang
             origin = Offset(
                 (spot.center.x - x).coerceIn(0f, width.toFloat()),
                 (spot.center.y - y).coerceIn(0f, panel.height.toFloat()),
@@ -468,14 +547,23 @@ private fun Handle(speed: () -> Float) {
  * spread [across] and [down] (0 to 1, a spring may overshoot) toward the panel's own edges, its
  * corners easing from the drop's round to the panel's.
  */
-private fun revealRect(size: Size, origin: Offset, across: Float, down: Float, drop: Float, corner: Float): RoundRect =
-    RoundRect(
-        left = lerp(origin.x - drop, 0f, across),
-        top = lerp(origin.y - drop, 0f, down),
-        right = lerp(origin.x + drop, size.width, across),
-        bottom = lerp(origin.y + drop, size.height, down),
+private fun revealRect(size: Size, origin: Offset, across: Float, down: Float, drop: Float, corner: Float): RoundRect {
+    val startLeft = (origin.x - drop).coerceIn(0f, max(0f, size.width - drop * 2f))
+    val startTop = (origin.y - drop).coerceIn(0f, max(0f, size.height - drop * 2f))
+    val startRight = (startLeft + drop * 2f).coerceAtMost(size.width)
+    val startBottom = (startTop + drop * 2f).coerceAtMost(size.height)
+    val left = lerp(startLeft, 0f, across).coerceIn(0f, size.width)
+    val top = lerp(startTop, 0f, down).coerceIn(0f, size.height)
+    val right = lerp(startRight, size.width, across).coerceIn(left, size.width)
+    val bottom = lerp(startBottom, size.height, down).coerceIn(top, size.height)
+    return RoundRect(
+        left = left,
+        top = top,
+        right = right,
+        bottom = bottom,
         cornerRadius = CornerRadius(lerp(drop, corner, min(across, down).coerceIn(0f, 1f))),
     )
+}
 
 /** One frame of the reveal, as a shape a layer can clip to. */
 private class RevealShape(private val rect: RoundRect) : Shape {

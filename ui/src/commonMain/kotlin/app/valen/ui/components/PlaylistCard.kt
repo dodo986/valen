@@ -37,9 +37,7 @@ fun PlaylistCard(
     Column(
         modifier = modifier
             .width(size)
-            .pasted(seed = playlist.id.hashCode(), source = source)
-            .hoverLift(source)
-            .pressScale(source)
+            .cardTransform(seed = playlist.id.hashCode(), source = source)
             .playlistMenuOnRightClick(playlist)
             .tap(
                 onClick = onClick,
@@ -82,9 +80,7 @@ fun PlaylistCard(
     Column(
         modifier = modifier
             .width(size)
-            .pasted(seed = ref.sourceKey.hashCode(), source = source)
-            .hoverLift(source)
-            .pressScale(source)
+            .cardTransform(seed = ref.sourceKey.hashCode(), source = source)
             .playlistMenuOnRightClick(ref)
             .tap(
                 onClick = onClick,
@@ -99,6 +95,7 @@ fun PlaylistCard(
             shape = Radii.cardShape,
             contentDescription = null,
             iconSize = 32.dp,
+            decodeSize = size,
             modifier = Modifier.size(size),
         )
         Spacer(Modifier.height(Space.step3))

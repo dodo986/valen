@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -25,6 +26,7 @@ import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import kotlinx.coroutines.delay
+import kotlin.random.Random
 
 /**
  * A page's arrival. While it is fresh, what composes on it rises into place one item after
@@ -84,14 +86,58 @@ fun Modifier.rise(index: Int = 0): Modifier {
 fun Modifier.hoverLift(source: MutableInteractionSource): Modifier {
     if (LocalReducedMotion.current || LocalChrome.current.compact) return this
     val hovered by source.collectIsHoveredAsState()
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = if (hovered) Motion.HoverScale else 1f,
         animationSpec = Motion.lean(),
         label = "hoverLift",
     )
     return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scale.value
+        scaleX = s
+        scaleY = s
+    }
+}
+
+/**
+ * Combined card transform: pasted rest angle + desktop hover straighten/lift + press squish in
+ * one single [graphicsLayer], avoiding three separate RenderNodes per shelf card on Android.
+ */
+@Composable
+fun Modifier.cardTransform(seed: Int, source: MutableInteractionSource): Modifier {
+    val reduced = LocalReducedMotion.current
+    if (reduced) return this
+    val compact = LocalChrome.current.compact
+    val rest = remember(seed) { (Random(seed).nextFloat() * 2f - 1f) * Motion.PasteDegrees }
+    val pressed by source.collectIsPressedAsState()
+    val press = animateFloatAsState(
+        targetValue = if (pressed) Motion.PressedScale else 1f,
+        animationSpec = Motion.squish(),
+        label = "cardPress",
+    )
+    if (compact) {
+        return graphicsLayer {
+            val s = press.value
+            scaleX = s
+            scaleY = s
+            rotationZ = rest
+        }
+    }
+    val hovered by source.collectIsHoveredAsState()
+    val lift = animateFloatAsState(
+        targetValue = if (hovered) Motion.HoverScale else 1f,
+        animationSpec = Motion.lean(),
+        label = "cardHover",
+    )
+    val turn = animateFloatAsState(
+        targetValue = if (hovered) 0f else rest,
+        animationSpec = Motion.lean(),
+        label = "cardTurn",
+    )
+    return graphicsLayer {
+        val s = press.value * lift.value
+        scaleX = s
+        scaleY = s
+        rotationZ = turn.value
     }
 }
 
@@ -103,8 +149,8 @@ fun Modifier.hoverLift(source: MutableInteractionSource): Modifier {
 fun Modifier.tilt(): Modifier {
     if (LocalReducedMotion.current || LocalChrome.current.compact) return this
     var target by remember { mutableStateOf(Offset.Zero) }
-    val x by animateFloatAsState(target.x, Motion.lean(), label = "tiltX")
-    val y by animateFloatAsState(target.y, Motion.lean(), label = "tiltY")
+    val x = animateFloatAsState(target.x, Motion.lean(), label = "tiltX")
+    val y = animateFloatAsState(target.y, Motion.lean(), label = "tiltY")
     return this
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -125,8 +171,8 @@ fun Modifier.tilt(): Modifier {
             }
         }
         .graphicsLayer {
-            rotationY = x * Motion.TiltDegrees
-            rotationX = -y * Motion.TiltDegrees
+            rotationY = x.value * Motion.TiltDegrees
+            rotationX = -y.value * Motion.TiltDegrees
             cameraDistance = 14f * density
         }
 }
@@ -138,13 +184,14 @@ fun Modifier.tilt(): Modifier {
 @Composable
 fun Modifier.breathe(playing: Boolean): Modifier {
     val reduced = LocalReducedMotion.current
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = if (playing || reduced) 1f else Motion.PausedScale,
         animationSpec = Motion.lean(),
         label = "breathe",
     )
     return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scale.value
+        scaleX = s
+        scaleY = s
     }
 }

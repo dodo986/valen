@@ -22,5 +22,6 @@ internal actual fun Image.toSmallPixelMap(maxSize: Int): PixelMap? = runCatching
         source
     }
     val pixels = scaled.asImageBitmap().toPixelMap()
+    if (scaled !== source) scaled.recycle()
     PixelMap(pixels.width, pixels.height, pixels.buffer)
 }.getOrNull()

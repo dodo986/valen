@@ -42,9 +42,9 @@ fun ArtistBubble(name: String, artwork: String?, size: androidx.compose.ui.unit.
             modifier = Modifier.size(size).clip(CircleShape).background(ValenColors.Container),
         ) {
             if (artwork != null) {
-                Artwork(url = artwork, shape = CircleShape, modifier = Modifier.fillMaxSize())
+                Artwork(url = artwork, shape = CircleShape, decodeSize = size, modifier = Modifier.fillMaxSize())
             } else {
-                Tag(ink = ValenColors.OnContainer, mist = ValenColors.OnContainer, initial = true, modifier = Modifier.width(size * 0.42f))
+                Tag(ink = ValenColors.OnContainer, mist = ValenColors.OnContainer, initial = true, animate = false, modifier = Modifier.width(size * 0.42f))
             }
         }
         Spacer(Modifier.height(Space.step2))
