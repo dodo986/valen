@@ -124,7 +124,11 @@ fun SongMenuHost(
     onSound: () -> Unit = {},
 ) {
     val state = LocalSongMenu.current
+    val playlistMenu = LocalPlaylistMenu.current
     val request = state.request
+    LaunchedEffect(request?.id) {
+        if (request != null) playlistMenu.close()
+    }
     var shown by remember { mutableStateOf<MenuRequest?>(null) }
     if (request != null && request.id != shown?.id) shown = request
     val current = shown ?: return
@@ -339,11 +343,13 @@ internal fun PouredPanel(
             val width = min(width.roundToPx(), maxX - minX).coerceAtLeast(0)
             val spot = anchor?.translate(-host)
                 ?: Rect(Offset(constraints.maxWidth / 2f, constraints.maxHeight / 2f), Size(1f, 1f))
+            // Opened from inside the sidebar: hang directly beside it rather than cramming vertically.
+            val besideStart = anchor != null && spot.right <= minX
             // Which side it hangs on is decided once, so a page change never flips it over.
             val hang = below[0] ?: (spot.center.y < (minY + maxY) / 2f).also { below[0] = it }
             val room = if (hang) maxY - (spot.bottom.toInt() + gap) else (spot.top.toInt() - gap) - minY
             // Nothing opened it (the update sheet): it stands in the middle, as tall as it needs.
-            val hanging = anchor != null && room >= PanelMinRoom.roundToPx()
+            val hanging = anchor != null && !besideStart && room >= PanelMinRoom.roundToPx()
             val tallest = (if (hanging) room else maxY - minY).coerceAtLeast(0)
             val panel = measurables.first().measure(Constraints(minWidth = width, maxWidth = width, maxHeight = tallest))
             val x = (if (anchor == null) (minX + maxX - width) / 2 else if (alignEnd) spot.right.toInt() - width else spot.left.toInt())

@@ -86,6 +86,10 @@ import app.valen.ui.components.PlayModes
 import app.valen.ui.components.PageMemory
 import app.valen.ui.components.SidebarPlaylist
 import app.valen.ui.menu.LocalSongMenu
+import app.valen.ui.menu.LocalPlaylistMenu
+import app.valen.ui.menu.PlaylistMenuHost
+import app.valen.ui.menu.PlaylistMenuState
+import app.valen.ui.menu.PlaylistTarget
 import app.valen.ui.artist.Browser
 import app.valen.ui.artist.BrowsePage
 import app.valen.ui.artist.BrowseScreen
@@ -182,6 +186,8 @@ fun ValenApp(
     startQuery: String? = null,
     /** The song menu's state; the screenshot run passes its own to open the menu. */
     songMenu: SongMenuState = remember { SongMenuState() },
+    /** The playlist context menu's state. */
+    playlistMenu: PlaylistMenuState = remember { PlaylistMenuState() },
     /** Where each page was left; the screenshot run passes its own to open a playlist. */
     pageMemory: PageMemory = remember { PageMemory() },
     /** "Your week"; the screenshot run passes its own to open it. */
@@ -230,6 +236,7 @@ fun ValenApp(
             LocalHomeFeed provides homeFeed,
             LocalPageMemory provides pageMemory,
             LocalSongMenu provides songMenu,
+            LocalPlaylistMenu provides playlistMenu,
             LocalBrowser provides browser,
             LocalRecap provides recap,
             app.valen.ui.update.LocalUpdateSheet provides remember { app.valen.ui.update.UpdateSheetState() },
@@ -488,6 +495,15 @@ private fun WideApp(
             bottom = chrome.bottom,
             modifier = Modifier.fillMaxSize(),
         )
+        AppPlaylistMenuHost(
+            coordinator = coordinator,
+            playlists = playlists,
+            nav = nav,
+            compact = false,
+            start = chrome.start,
+            bottom = chrome.bottom,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // A new release: by itself once it is ready, or from Settings → About.
         app.valen.ui.update.UpdateSheetHost(
@@ -670,6 +686,7 @@ private fun PhoneApp(
 
         // The song menu over everything, sheets included.
         SongMenuHost(coordinator = coordinator, playlists = playlists, onSound = { nav.open(Route.Sound) }, compact = true, modifier = Modifier.fillMaxSize())
+        AppPlaylistMenuHost(coordinator = coordinator, playlists = playlists, nav = nav, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.update.UpdateSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.signin.SignInSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
     }
@@ -1014,4 +1031,57 @@ private fun <T : Any> rememberLast(value: T?): T? {
     var last by remember { mutableStateOf(value) }
     if (value != null && value != last) last = value
     return value ?: last
+}
+
+@Composable
+private fun AppPlaylistMenuHost(
+    coordinator: PlaybackCoordinator,
+    playlists: PlaylistManager,
+    nav: Nav,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    start: Dp = 0.dp,
+    bottom: Dp = 0.dp,
+) {
+    var openId by rememberPageValue<String?>("playlists.open", null)
+    var openRef by rememberPageValue<PlaylistRef?>("playlists.openRef", null)
+    val saved by playlists.library.playlists.collectAsState()
+    val current = nav.top
+    PlaylistMenuHost(
+        coordinator = coordinator,
+        playlists = playlists,
+        compact = compact,
+        isOpen = { target ->
+            if (current != Route.Playlists) {
+                false
+            } else {
+                when (target) {
+                    is PlaylistTarget.Saved -> openId == target.playlist.id ||
+                        (target.playlist.source?.key != null && openRef?.sourceKey == target.playlist.source?.key)
+                    is PlaylistTarget.Account -> openRef?.sourceKey == target.ref.sourceKey ||
+                        saved.any { it.id == openId && it.source?.key == target.ref.sourceKey }
+                }
+            }
+        },
+        onOpenPlaylist = { target ->
+            when (target) {
+                is PlaylistTarget.Saved -> {
+                    openId = target.playlist.id
+                    openRef = null
+                    nav.open(Route.Playlists)
+                }
+                is PlaylistTarget.Account -> {
+                    openId = null
+                    openRef = target.ref
+                    nav.open(Route.Playlists)
+                }
+            }
+        },
+        onDeleted = { deletedId ->
+            if (openId == deletedId) openId = null
+        },
+        start = start,
+        bottom = bottom,
+        modifier = modifier,
+    )
 }

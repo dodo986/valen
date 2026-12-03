@@ -282,39 +282,116 @@ class SoundcloudAudio(
         require(playlistId.toLongOrNull() != null && trackId.toLongOrNull() != null)
         withContext(Dispatchers.IO) {
             authenticated(session) { token ->
-                val path = "https://api-v2.soundcloud.com/playlists/$playlistId"
-                val me = api("https://api-v2.soundcloud.com/me", token).str("id")
-                val current = api(path, token)
-                check(me != null && (current["user"] as? JsonObject)?.str("id") == me) {
-                    "Only the owner can edit this SoundCloud playlist"
-                }
-                val rows = current["tracks"] as? JsonArray
-                    ?: throw IllegalStateException("SoundCloud did not send the complete playlist")
-                val ids = rows.map { (it as? JsonObject)?.str("id") }
-                check(ids.none { it?.toLongOrNull() == null } && current["track_count"]?.jsonPrimitive?.intOrNull == ids.size) {
-                    "SoundCloud sent an incomplete playlist; no changes were made"
-                }
+                val (path, current) = ownedPlaylist(playlistId, token)
+                val ids = completeTrackIds(current)
                 if (trackId in ids) return@authenticated
-                val body = buildJsonObject {
-                    putJsonObject("playlist") {
-                        put("tracks", JsonArray((ids + trackId).map { id -> buildJsonObject { put("id", id!!.toLong()) } }))
-                    }
-                }
-                val request = Request.Builder().url("$path?client_id=${clientId()}")
-                    .header("Authorization", "OAuth $token").header("User-Agent", USER_AGENT)
-                    .header("Origin", "https://soundcloud.com").header("Referer", "https://soundcloud.com/")
-                    .put(body.toString().toRequestBody("application/json".toMediaType())).build()
-                http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build()
-                    .newCall(request).execute().use { response ->
-                        check(response.isSuccessful) { "SoundCloud refused the playlist addition (${response.code})" }
-                        val answer = Json.parseToJsonElement(response.body.string()).jsonObject
-                        val written = (answer["tracks"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.str("id") }
-                        check(answer.str("id") == playlistId && written == ids + trackId) {
-                            "SoundCloud did not confirm the playlist addition"
-                        }
-                    }
+                replacePlaylistTracks(path, playlistId, token, ids + trackId, "addition")
             }
         }
+    }
+
+    /** Removes every copy of [trackId] while preserving all other IDs (including unavailable rows). */
+    suspend fun removePlaylistTrack(playlistId: String, trackId: String, session: SoundcloudSession) = playlistWrites.withLock {
+        require(playlistId.toLongOrNull() != null && trackId.toLongOrNull() != null)
+        withContext(Dispatchers.IO) {
+            authenticated(session) { token ->
+                val (path, current) = ownedPlaylist(playlistId, token)
+                val ids = completeTrackIds(current)
+                if (trackId !in ids) return@authenticated
+                replacePlaylistTracks(path, playlistId, token, ids.filterNot { it == trackId }, "removal")
+            }
+        }
+    }
+
+    /** Renames an owned SoundCloud playlist. */
+    suspend fun renamePlaylist(playlistId: String, name: String, session: SoundcloudSession) = playlistWrites.withLock {
+        val clean = name.trim()
+        require(playlistId.toLongOrNull() != null && clean.isNotEmpty())
+        withContext(Dispatchers.IO) {
+            authenticated(session) { token ->
+                val (path, _) = ownedPlaylist(playlistId, token)
+                val body = buildJsonObject { putJsonObject("playlist") { put("title", clean) } }
+                val answer = sendPlaylistWrite("PUT", "$path?client_id=${clientId()}", token, body, "rename")
+                check(answer.str("id") == playlistId && answer.str("title") == clean) {
+                    "SoundCloud did not confirm the playlist rename"
+                }
+            }
+        }
+    }
+
+    /** Creates a private SoundCloud playlist and returns its id and permalink URL. */
+    suspend fun createPlaylist(name: String, session: SoundcloudSession): Pair<String, String> = playlistWrites.withLock {
+        val clean = name.trim()
+        require(clean.isNotEmpty())
+        withContext(Dispatchers.IO) {
+            authenticated(session) { token ->
+                val body = buildJsonObject {
+                    putJsonObject("playlist") {
+                        put("title", clean)
+                        put("sharing", "private")
+                        put("tracks", JsonArray(emptyList()))
+                    }
+                }
+                val answer = sendPlaylistWrite(
+                    "POST",
+                    "https://api-v2.soundcloud.com/playlists?client_id=${clientId()}",
+                    token,
+                    body,
+                    "creation",
+                )
+                val id = answer.str("id")?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("SoundCloud did not return a playlist id")
+                val url = answer.str("permalink_url")?.takeIf { it.isNotBlank() }
+                    ?: "https://soundcloud.com/playlists/$id"
+                id to url
+            }
+        }
+    }
+
+    private fun ownedPlaylist(playlistId: String, token: String): Pair<String, JsonObject> {
+        val path = "https://api-v2.soundcloud.com/playlists/$playlistId"
+        val me = api("https://api-v2.soundcloud.com/me", token).str("id")
+        val current = api(path, token)
+        check(me != null && (current["user"] as? JsonObject)?.str("id") == me) {
+            "Only the owner can edit this SoundCloud playlist"
+        }
+        return path to current
+    }
+
+    private fun completeTrackIds(current: JsonObject): List<String> {
+        val rows = current["tracks"] as? JsonArray
+            ?: throw IllegalStateException("SoundCloud did not send the complete playlist")
+        val ids = rows.map { (it as? JsonObject)?.str("id") }
+        check(ids.none { it?.toLongOrNull() == null } && current["track_count"]?.jsonPrimitive?.intOrNull == ids.size) {
+            "SoundCloud sent an incomplete playlist; no changes were made"
+        }
+        return ids.map { it!! }
+    }
+
+    private fun replacePlaylistTracks(path: String, playlistId: String, token: String, nextIds: List<String>, action: String) {
+        val body = buildJsonObject {
+            putJsonObject("playlist") {
+                put("tracks", JsonArray(nextIds.map { id -> buildJsonObject { put("id", id.toLong()) } }))
+            }
+        }
+        val answer = sendPlaylistWrite("PUT", "$path?client_id=${clientId()}", token, body, action)
+        val written = (answer["tracks"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.str("id") }
+        check(answer.str("id") == playlistId && written == nextIds) {
+            "SoundCloud did not confirm the playlist $action"
+        }
+    }
+
+    private fun sendPlaylistWrite(method: String, url: String, token: String, body: JsonObject, action: String): JsonObject {
+        val requestBody = body.toString().toRequestBody("application/json".toMediaType())
+        val request = Request.Builder().url(url)
+            .header("Authorization", "OAuth $token").header("User-Agent", USER_AGENT)
+            .header("Origin", "https://soundcloud.com").header("Referer", "https://soundcloud.com/")
+            .method(method, requestBody).build()
+        return http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build()
+            .newCall(request).execute().use { response ->
+                check(response.isSuccessful) { "SoundCloud refused the playlist $action (${response.code})" }
+                Json.parseToJsonElement(response.body.string()).jsonObject
+            }
     }
 
     /** One track, ready to play at [quality]. */

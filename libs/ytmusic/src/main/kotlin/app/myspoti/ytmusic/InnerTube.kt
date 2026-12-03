@@ -64,16 +64,60 @@ class InnerTube(
     /** The web app's append operation; a missing/failed status must never look like success. */
     suspend fun addPlaylistTrack(playlistId: String, videoId: String) {
         require(playlistId.isNotBlank() && Ytm.isVideoId(videoId))
-        val answer = post("browse/edit_playlist", body {
-            put("playlistId", playlistId.removePrefix("VL"))
-            put("actions", JsonArray(listOf(buildJsonObject {
+        editPlaylist(
+            playlistId = playlistId,
+            action = buildJsonObject {
                 put("action", "ACTION_ADD_VIDEO")
                 put("addedVideoId", videoId)
-            })))
+            },
+            failureMessage = "YouTube Music did not confirm the addition; check playlist edit permission",
+        )
+    }
+
+    /** Removes one playlist item identified by both [videoId] and its playlist entry [setVideoId]. */
+    suspend fun removePlaylistTrack(playlistId: String, videoId: String, setVideoId: String) {
+        require(playlistId.isNotBlank() && Ytm.isVideoId(videoId) && setVideoId.isNotBlank())
+        editPlaylist(
+            playlistId = playlistId,
+            action = buildJsonObject {
+                put("action", "ACTION_REMOVE_VIDEO")
+                put("removedVideoId", videoId)
+                put("setVideoId", setVideoId)
+            },
+            failureMessage = "YouTube Music did not confirm the removal; check playlist edit permission",
+        )
+    }
+
+    /** Renames a playlist in the signed-in account. */
+    suspend fun renamePlaylist(playlistId: String, name: String) {
+        require(playlistId.isNotBlank() && name.isNotBlank())
+        editPlaylist(
+            playlistId = playlistId,
+            action = buildJsonObject {
+                put("action", "ACTION_SET_PLAYLIST_NAME")
+                put("playlistName", name)
+            },
+            failureMessage = "YouTube Music did not confirm the rename; check playlist edit permission",
+        )
+    }
+
+    /** Creates a private playlist in the signed-in account and returns its playlist id. */
+    suspend fun createPlaylist(name: String): String {
+        require(name.isNotBlank())
+        val answer = post("playlist/create", body {
+            put("title", name)
+            put("privacyStatus", "PRIVATE")
         }, authenticatedWrite = true)
-        check(answer["status"]?.jsonPrimitive?.contentOrNull == "STATUS_SUCCEEDED") {
-            "YouTube Music did not confirm the addition; check playlist edit permission"
-        }
+        return answer["playlistId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("YouTube Music did not return a playlist id")
+    }
+
+    private suspend fun editPlaylist(playlistId: String, action: JsonObject, failureMessage: String) {
+        val answer = post("browse/edit_playlist", body {
+            put("playlistId", playlistId.removePrefix("VL"))
+            put("actions", JsonArray(listOf(action)))
+        }, authenticatedWrite = true)
+        check(answer["status"]?.jsonPrimitive?.contentOrNull == "STATUS_SUCCEEDED") { failureMessage }
     }
 
     private inline fun body(fill: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject {

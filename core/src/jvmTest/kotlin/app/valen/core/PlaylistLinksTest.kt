@@ -78,4 +78,21 @@ class PlaylistLinksTest {
         assertNull(parsePlaylistLink("not a link at all"))
         assertNull(parsePlaylistLink("   "))
     }
+
+    @Test
+    fun `webLink produces shareable browser urls only when the service has one`() {
+        assertEquals(
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            PlaylistLink(ProviderId.SPOTIFY, "37i9dQZF1DXcBWIGoYBM5M", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M").webLink(),
+        )
+        assertEquals(
+            "https://music.youtube.com/playlist?list=PL123",
+            PlaylistLink(ProviderId.YOUTUBE_MUSIC, "PL123", "PL123").webLink(),
+        )
+        assertEquals(
+            "https://soundcloud.com/daft-punk/sets/discovery",
+            PlaylistLink(ProviderId.SOUNDCLOUD, "sets/discovery", "https://soundcloud.com/daft-punk/sets/discovery").webLink(),
+        )
+        assertNull(PlaylistLink(ProviderId.LOCAL, null, "/tmp/list.m3u").webLink())
+    }
 }

@@ -76,6 +76,21 @@ class YtmusicNativeProvider(
         catalog.addTrack(link, track)
     }
 
+    override suspend fun removeTrack(link: PlaylistLink, track: Track) {
+        check(session.value is SessionState.Connected) { "Sign in to ${id.label} to remove songs" }
+        catalog.removeTrack(link, track)
+    }
+
+    override suspend fun renamePlaylist(link: PlaylistLink, name: String) {
+        check(session.value is SessionState.Connected) { "Sign in to ${id.label} to rename playlists" }
+        catalog.renamePlaylist(link, name)
+    }
+
+    override suspend fun createPlaylist(name: String): PlaylistLink {
+        check(session.value is SessionState.Connected) { "Sign in to ${id.label} to create playlists" }
+        return catalog.createPlaylist(name)
+    }
+
     override val session: StateFlow<SessionState> get() = signIn.state
 
     override val player: StateFlow<PlayerSnapshot?> get() = playback.snapshot

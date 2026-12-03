@@ -1663,4 +1663,53 @@ class ShellSmokeTest {
         settle()
         assertEquals(false, coordinator.settings.value.privateMode)
     }
+
+    @Test
+    fun `playlist context menu plays, renames, duplicates and deletes a playlist`() = inApp(1600, 900) { coordinator, playlists ->
+        val songs = runBlocking { coordinator.unifiedSearch("warm up").tracks }
+        val target = runBlocking { playlists.library.add("Late Night", songs.take(3), artworkUrl = null) }
+        val playlistMenu = app.valen.ui.menu.PlaylistMenuState()
+        setContent {
+            ValenApp(
+                coordinator = coordinator,
+                playlists = playlists,
+                playlistMenu = playlistMenu,
+            )
+        }
+        settle()
+
+        // Open menu for saved playlist: header + tiles + utility rows appear.
+        playlistMenu.open(target)
+        settle()
+        onNodeWithText("Play").assertExists()
+        onNodeWithText("Shuffle").assertExists()
+        onNodeWithText("Play next").assertExists()
+        onNodeWithText("Add to queue").assertExists()
+        onNodeWithText("Rename").assertExists()
+        onNodeWithText("Duplicate").assertExists()
+        onNodeWithText("Delete playlist").assertExists()
+
+        // Rename through the inline sub-page.
+        onNodeWithText("Rename").performClick()
+        settle()
+        onNodeWithText("Rename playlist").assertExists()
+        onNodeWithText("Save").assertExists()
+
+        // Duplicate creates an independent copy in the library.
+        onNodeWithContentDescription("Back").performClick()
+        settle()
+        onNodeWithText("Duplicate").performClick()
+        settle()
+        assertTrue(playlists.library.playlists.value.any { it.name == "Late Night (copy)" })
+
+        // Re-open and delete the duplicate through the confirmation sub-page.
+        val copy = playlists.library.playlists.value.first { it.name == "Late Night (copy)" }
+        playlistMenu.open(copy)
+        settle()
+        onNodeWithText("Delete playlist").performClick()
+        settle()
+        onNodeWithText("Delete").performClick()
+        settle()
+        assertTrue(playlists.library.playlists.value.none { it.id == copy.id })
+    }
 }

@@ -193,10 +193,13 @@ fun PlaylistsScreen(
             onOpen = { openId = it.id },
             onOpenRef = { openRef = it },
             onRefreshAccount = { provider -> scope.launch { manager.loadAccount(provider, force = true) } },
-            onCreate = { name ->
+            onCreate = { name, destination ->
                 scope.launch {
-                    val made = manager.library.create(name)
-                    openId = made.id
+                    val result = manager.createPlaylist(name, destination)
+                    coordinator.reportPlaylistCreation(result)
+                    if (result is app.valen.core.PlaylistCreateResult.Created) {
+                        openId = result.playlist.id
+                    }
                 }
             },
             modifier = modifier,
@@ -222,7 +225,7 @@ private fun PlaylistList(
     onOpen: (Playlist) -> Unit,
     onOpenRef: (PlaylistRef) -> Unit,
     onRefreshAccount: (ProviderId) -> Unit,
-    onCreate: (String) -> Unit,
+    onCreate: (String, ProviderId?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val chrome = LocalChrome.current
@@ -329,9 +332,10 @@ private fun PlaylistList(
                                     if (playlist == null) {
                                         NewPlaylistCard(
                                             size = cardSize,
-                                            onCreate = { name ->
+                                            connected = connected,
+                                            onCreate = { name, destination ->
                                                 creating = false
-                                                onCreate(name)
+                                                onCreate(name, destination)
                                             },
                                             onCancel = { creating = false },
                                         )
@@ -440,10 +444,18 @@ internal fun listMatches(ref: PlaylistRef, query: String): Boolean =
  * taped up where the first cover was, the name is typed under it and shows on the sleeve as it is
  * typed, and Enter (or Create) keeps it. Escape, or Cancel, takes the sleeve away again.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun NewPlaylistCard(size: Dp, onCreate: (String) -> Unit, onCancel: () -> Unit) {
+private fun NewPlaylistCard(
+    size: Dp,
+    connected: Set<ProviderId>,
+    onCreate: (String, ProviderId?) -> Unit,
+    onCancel: () -> Unit,
+) {
     val reduced = LocalReducedMotion.current
     var name by remember { mutableStateOf("") }
+    val targets = remember(connected) { listOf<ProviderId?>(null) + ProviderId.services.filter { it in connected } }
+    var destination by remember(connected) { mutableStateOf<ProviderId?>(null) }
     val slap = remember { Animatable(if (reduced) 1f else 0f) }
     LaunchedEffect(Unit) {
         if (!reduced) slap.animateTo(1f, tween(Motion.KineticMs, easing = Motion.Kinetic))
@@ -480,15 +492,30 @@ private fun NewPlaylistCard(size: Dp, onCreate: (String) -> Unit, onCancel: () -
         NameField(
             value = name,
             onValue = { name = it },
-            onDone = { onCreate(name) },
+            onDone = { onCreate(name, destination) },
             onCancel = onCancel,
             style = MaterialTheme.typography.titleMedium,
             label = "Playlist name",
             modifier = Modifier.fillMaxWidth().padding(horizontal = Space.step1),
         )
+        if (targets.size > 1) {
+            Spacer(Modifier.height(Space.step2))
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Space.step1),
+                verticalArrangement = Arrangement.spacedBy(Space.step1),
+            ) {
+                targets.forEach { target ->
+                    app.valen.ui.components.FilterPill(
+                        label = target?.label ?: "Valen",
+                        selected = destination == target,
+                        onClick = { destination = target },
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(Space.step2))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            QuietButton(label = "Create", icon = Icons.Rounded.Check, small = true, onClick = { onCreate(name) })
+            QuietButton(label = "Create", icon = Icons.Rounded.Check, small = true, onClick = { onCreate(name, destination) })
             Spacer(Modifier.width(Space.step1))
             IconTap(icon = Icons.Rounded.Close, label = "Cancel", onClick = onCancel)
         }
@@ -689,11 +716,18 @@ private fun PlaylistDetail(
         val wanted = newName.trim()
         if (wanted.isNotEmpty() && wanted != playlist.name) {
             scope.launch {
-                val target = onEnsureSaved?.invoke() ?: playlist
-                manager.library.rename(target.id, wanted)
+                val result = manager.renamePlaylist(playlist, wanted)
+                if (result is app.valen.core.PlaylistRenameResult.Renamed) {
+                    onEnsureSaved?.invoke()
+                    newName = result.playlist.name
+                } else {
+                    newName = playlist.name
+                }
+                coordinator.reportPlaylistRename(result)
             }
+        } else {
+            newName = playlist.name
         }
-        newName = wanted.ifEmpty { playlist.name }
     }
 
     fun refresh() {
@@ -1078,12 +1112,12 @@ private fun PlaylistDetail(
                                 Spacer(Modifier.height(Space.step10))
                                 SectionHeader("Add songs")
                                 if (playlist.isSourced) {
-                                    // Service additions are confirmed remotely before changing the local copy.
+                                    // Service edits are confirmed remotely before changing the local copy.
                                     Text(
                                         text = if (playlist.source?.provider == app.valen.core.ProviderId.LOCAL) {
                                             "Songs added here stay when the list is read from its file again. They live in Valen, not in the file."
                                         } else if (playlist.source != null) {
-                                            "Songs are also added on ${playlist.source?.provider?.label ?: "the service"}. Sign in with an account that can edit this playlist."
+                                            "Changes here sync with ${playlist.source?.provider?.label ?: "the service"}. Sign in with an account that can edit this playlist."
                                         } else {
                                             "Songs added here stay when the mix is made again."
                                         },

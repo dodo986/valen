@@ -191,6 +191,17 @@ object Capture {
             var clicked = click == null
             var clickedAt = -1L
             var unclicked = click == null
+            // VALEN_CAPTURE_RIGHT_CLICK=X,Y secondary-clicks there halfway (a playlist row's menu).
+            val rightClick = System.getenv("VALEN_CAPTURE_RIGHT_CLICK")?.split(',')?.mapNotNull { it.trim().toFloatOrNull() }
+                ?.takeIf { it.size == 2 }?.let { Offset(it[0], it[1]) }
+            var rightClicked = rightClick == null
+            var rightClickedAt = -1L
+            var unrightClicked = rightClick == null
+            // VALEN_CAPTURE_MOVE=X,Y,X2,Y2 moves the mouse from X,Y (a third in) to X2,Y2 (halfway, over 700ms).
+            val move = System.getenv("VALEN_CAPTURE_MOVE")?.split(',')?.mapNotNull { it.trim().toFloatOrNull() }
+                ?.takeIf { it.size == 4 }
+            var moveEntered = move == null
+            var moveFrom = -1L
             // VALEN_CAPTURE_KEYS=help[,stage,…] presses those shortcuts (`Shortcut` names) halfway,
             // 1.2 s apart: the keys page slapped up, a place opened from the keyboard.
             val keys = app.valen.ui.KeyShortcuts()
@@ -281,6 +292,31 @@ object Capture {
                     } else if (clicked && !unclicked && nanos - clickedAt >= 90_000_000L) {
                         unclicked = true
                         scene.sendPointerEvent(PointerEventType.Release, click!!, type = PointerType.Mouse)
+                    }
+                    if (!rightClicked && System.nanoTime() > halfway) {
+                        rightClicked = true
+                        rightClickedAt = nanos
+                        scene.sendPointerEvent(PointerEventType.Enter, rightClick!!, type = PointerType.Mouse)
+                        scene.sendPointerEvent(PointerEventType.Move, rightClick, type = PointerType.Mouse)
+                        scene.sendPointerEvent(PointerEventType.Press, rightClick, type = PointerType.Mouse, buttons = PointerButtons(isSecondaryPressed = true))
+                    } else if (rightClicked && !unrightClicked && nanos - rightClickedAt >= 90_000_000L) {
+                        unrightClicked = true
+                        scene.sendPointerEvent(PointerEventType.Release, rightClick!!, type = PointerType.Mouse)
+                    }
+                    if (move != null) {
+                        val from = Offset(move[0], move[1])
+                        val to = Offset(move[2], move[3])
+                        if (!moveEntered && System.nanoTime() > settleUntil - settle * 666_000L) {
+                            moveEntered = true
+                            scene.sendPointerEvent(PointerEventType.Enter, from, type = PointerType.Mouse)
+                            scene.sendPointerEvent(PointerEventType.Move, from, type = PointerType.Mouse)
+                        }
+                        if (System.nanoTime() > halfway) {
+                            if (moveFrom < 0L) moveFrom = nanos
+                            val t = ((nanos - moveFrom) / 700_000_000f).coerceIn(0f, 1f)
+                            val at = Offset(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+                            scene.sendPointerEvent(PointerEventType.Move, at, type = PointerType.Mouse)
+                        }
                     }
                     if (drag != null && System.nanoTime() > halfway) {
                         val from = Offset(drag[0], drag[1])

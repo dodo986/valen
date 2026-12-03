@@ -1452,6 +1452,37 @@ class PlaybackCoordinator(
     }
 
     /**
+     * Puts [tracks] straight after the playing song in order (moving any already queued later in
+     * the queue). With nothing queued it starts playing them.
+     */
+    fun playNext(tracks: List<Track>, from: String? = null) {
+        val unique = tracks.distinctBy { it.key }
+        if (unique.isEmpty()) return
+        synchronized(queueLock) {
+            val list = _queue.value
+            if (list.isEmpty()) {
+                scope.launch { play(unique.first(), unique, from = from) }
+                return
+            }
+            val current = list.getOrNull(_index.value)
+            val toInsert = if (current == null) unique else unique.filterNot { it.key == current.key }
+            if (toInsert.isEmpty()) return
+            val insertKeys = toInsert.mapTo(HashSet()) { it.key }
+            val without = list.filterNot { it.key in insertKeys }
+            val at = (without.indexOfFirst { it.key == current?.key } + 1).coerceIn(0, without.size)
+            _queue.value = without.toMutableList().also { it.addAll(at, toInsert) }
+            if (current != null) _index.value = _queue.value.indexOfFirst { it.key == current.key }
+            unshuffled?.let { original ->
+                val rest = original.filterNot { it.key in insertKeys }
+                val after = (rest.indexOfFirst { it.key == current?.key } + 1).coerceIn(0, rest.size)
+                unshuffled = rest.toMutableList().also { it.addAll(after, toInsert) }
+            }
+            confirm(if (toInsert.size == 1) "Plays next" else "${toInsert.size} songs play next")
+            saveSession()
+        }
+    }
+
+    /**
      * A radio from one song: it plays now, and more by its artist follow, scored by the taste the
      * way a mix is. The songs are found while the first one plays; if something else was started
      * meanwhile, they are not forced on it.
@@ -1536,6 +1567,28 @@ class PlaybackCoordinator(
         }
     }
 
+    /** Appends any songs from [tracks] not already in the queue, or starts playing if empty. */
+    fun enqueue(tracks: List<Track>, from: String? = null) {
+        val unique = tracks.distinctBy { it.key }
+        if (unique.isEmpty()) return
+        synchronized(queueLock) {
+            if (_queue.value.isEmpty()) {
+                scope.launch { play(unique.first(), unique, from = from) }
+                return
+            }
+            val have = _queue.value.mapTo(HashSet()) { it.key }
+            val fresh = unique.filter { it.key !in have }
+            if (fresh.isEmpty()) {
+                confirm("Already in queue")
+                return
+            }
+            _queue.value = _queue.value + fresh
+            unshuffled = unshuffled?.let { it + fresh }
+            confirm(if (fresh.size == 1) NOTICE_QUEUED else "Added ${fresh.size} songs to queue")
+            saveSession()
+        }
+    }
+
     fun removeAt(position: Int) {
         synchronized(queueLock) {
         val list = _queue.value
@@ -1591,7 +1644,7 @@ class PlaybackCoordinator(
     }
 
     /** A provider's message or a failure: it stays until it is dismissed. */
-    private fun say(message: String) {
+    fun say(message: String) {
         _confirmation.value = false
         _notice.value = message
     }
@@ -1602,6 +1655,30 @@ class PlaybackCoordinator(
             is PlaylistAddResult.Added -> confirm("Added to ${result.playlist.name}" +
                 (result.provider?.let { " on ${it.label}" } ?: ""))
             is PlaylistAddResult.Failed -> say(result.reason)
+        }
+    }
+
+    fun reportPlaylistRemoval(result: PlaylistRemoveResult) {
+        when (result) {
+            is PlaylistRemoveResult.Removed -> confirm("Removed from ${result.playlist.name}" +
+                (result.provider?.let { " on ${it.label}" } ?: ""))
+            is PlaylistRemoveResult.Failed -> say(result.reason)
+        }
+    }
+
+    fun reportPlaylistRename(result: PlaylistRenameResult) {
+        when (result) {
+            is PlaylistRenameResult.Renamed -> confirm("Renamed to ${result.playlist.name}" +
+                (result.provider?.let { " on ${it.label}" } ?: ""))
+            is PlaylistRenameResult.Failed -> say(result.reason)
+        }
+    }
+
+    fun reportPlaylistCreation(result: PlaylistCreateResult) {
+        when (result) {
+            is PlaylistCreateResult.Created -> confirm("Created ${result.playlist.name}" +
+                (result.provider?.let { " on ${it.label}" } ?: ""))
+            is PlaylistCreateResult.Failed -> say(result.reason)
         }
     }
 

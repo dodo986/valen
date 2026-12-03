@@ -21,15 +21,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -37,7 +37,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -47,10 +46,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.PointerType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +56,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import app.valen.core.Playlist
 import app.valen.core.PlaylistRef
+import app.valen.ui.menu.playlistMenuOnRightClick
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
@@ -66,7 +64,6 @@ import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -92,20 +89,24 @@ sealed interface SidebarPlaylist {
     }
 }
 
-private val PlaylistRowGap = 4.dp
+internal val SidebarPlaylistRowGap = 4.dp
 
 /**
  * Scrollable playlist shelf filling the sidebar's middle space with liquid-gooey physics:
  * viscous cascade lag, area-preserving stretch/squash while moving, rubber-band overscroll with
- * a glowing meniscus pool, top/bottom edge melt, smooth hover lens, and a traveling active droplet.
- * Row height scales gently with the available sidebar height so playlists feel substantial and
- * begin scrolling sooner.
+ * a glowing meniscus pool, top/bottom edge melt, and auto-fading scroll thumb.
+ *
+ * The active droplet and hover lens are drawn on the enclosing [Sidebar] via [geometry] so they
+ * morph seamlessly across the shelf dividers and top/bottom navigation tabs.
  */
 @Composable
 internal fun SidebarPlaylists(
     playlists: List<SidebarPlaylist>,
     activeKey: String?,
+    hoveredKey: String?,
+    pointerInside: Boolean,
     condensed: Boolean,
+    geometry: SidebarGeometry,
     onOpen: (SidebarPlaylist) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -187,102 +188,18 @@ internal fun SidebarPlaylists(
         scrolling = false
     }
 
-    var hoveredKey by remember { mutableStateOf<String?>(null) }
-    var pointer by remember { mutableStateOf<Offset?>(null) }
-
-    val activeTop = remember { Animatable(0f) }
-    val activeBottom = remember { Animatable(0f) }
-    val activeBulge = remember { Animatable(0f) }
-    var activeTravelDir by remember { mutableFloatStateOf(1f) }
-    var settledKey by remember { mutableStateOf<String?>(null) }
-    var activeVisible by remember { mutableStateOf(false) }
-
-    LaunchedEffect(activeKey, reduced) {
-        if (activeKey == null) {
-            activeVisible = false
-            settledKey = null
-            return@LaunchedEffect
-        }
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            val info = layout.visibleItemsInfo.firstOrNull { it.key == activeKey }
-            info?.let { (it.offset + layout.beforeContentPadding).toFloat() to it.size.toFloat() }
-        }.collectLatest { bounds ->
-            if (bounds == null) {
-                activeVisible = false
-                return@collectLatest
-            }
-            val (toTop, sizePx) = bounds
-            val toBot = toTop + sizePx
-            val switching = settledKey != null && settledKey != activeKey && activeVisible && !reduced && activeBottom.value > activeTop.value
-            activeVisible = true
-            if (!switching) {
-                settledKey = activeKey
-                activeTop.snapTo(toTop)
-                activeBottom.snapTo(toBot)
-                return@collectLatest
-            }
-            settledKey = activeKey
-            val down = toTop > activeTop.value
-            activeTravelDir = if (down) 1f else -1f
-            coroutineScope {
-                launch { activeTop.animateTo(toTop, if (down) Motion.liquidTrail() else Motion.liquidLead()) }
-                launch { activeBottom.animateTo(toBot, if (down) Motion.liquidLead() else Motion.liquidTrail()) }
-            }
-            activeBulge.snapTo(1f)
-            activeBulge.animateTo(0f, Motion.jelly())
-        }
-    }
-
-    val activeAlpha by animateFloatAsState(
-        targetValue = if (activeVisible) 1f else 0f,
-        animationSpec = Motion.standard(),
-        label = "playlistDropletAlpha",
-    )
-
-    // The hover lens behaves like PlaceList's: fade alpha smoothly and only snap when invisible,
-    // gliding with Motion.liquid() whenever the pointer moves from one playlist row to another.
-    val lensY = remember { Animatable(0f) }
-    var lastLensKey by remember { mutableStateOf<String?>(null) }
-    val lensAlpha by animateFloatAsState(
-        targetValue = if (hoveredKey != null && hoveredKey != activeKey && !reduced) 1f else 0f,
-        animationSpec = Motion.standard(),
-        label = "playlistLensAlpha",
-    )
-    LaunchedEffect(hoveredKey, reduced) {
-        val key = hoveredKey
-        if (key == null || reduced) {
-            lastLensKey = null
-            return@LaunchedEffect
-        }
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            layout.visibleItemsInfo.firstOrNull { it.key == key }
-                ?.let { (it.offset + layout.beforeContentPadding).toFloat() }
-        }.collectLatest { target ->
-            if (target == null) return@collectLatest
-            val switchedRow = lastLensKey != key
-            lastLensKey = key
-            if (lensAlpha == 0f || !switchedRow) {
-                lensY.snapTo(target)
-            } else {
-                lensY.animateTo(target, Motion.liquid())
-            }
-        }
-    }
-
-    val topFade by animateFloatAsState(
+    val topFadeState = animateFloatAsState(
         targetValue = if (listState.canScrollBackward) 1f else 0f,
         animationSpec = Motion.standard(),
         label = "playlistTopFade",
     )
-    val bottomFade by animateFloatAsState(
+    val bottomFadeState = animateFloatAsState(
         targetValue = if (listState.canScrollForward) 1f else 0f,
         animationSpec = Motion.standard(),
         label = "playlistBottomFade",
     )
     val barAlpha by animateFloatAsState(
-        targetValue = if ((listState.canScrollBackward || listState.canScrollForward) && (scrolling || pointer != null)) 0.65f else 0f,
+        targetValue = if ((listState.canScrollBackward || listState.canScrollForward) && (scrolling || pointerInside)) 0.65f else 0f,
         animationSpec = Motion.standard(),
         label = "playlistBarAlpha",
     )
@@ -293,38 +210,13 @@ internal fun SidebarPlaylists(
     )
 
     val lagPx = with(density) { Motion.GooeyScrollLag.toPx() }
-    val gapPx = with(density) { PlaylistRowGap.toPx() }
     val edgeZonePx = with(density) { 18.dp.toPx() }
 
     BoxWithConstraints(
         modifier = modifier
             .clipToBounds()
             .nestedScroll(connection)
-            .pointerInput(playlists, gapPx) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull() ?: continue
-                        if (change.type != PointerType.Mouse) continue
-                        if (event.type == PointerEventType.Exit) {
-                            pointer = null
-                            hoveredKey = null
-                        } else {
-                            val pos = change.position
-                            pointer = pos
-                            val layout = listState.layoutInfo
-                            val pad = layout.beforeContentPadding
-                            val halfGap = gapPx * 0.5f
-                            val hit = layout.visibleItemsInfo.firstOrNull {
-                                val top = it.offset + pad - halfGap
-                                val bot = it.offset + pad + it.size + halfGap
-                                pos.y >= top && pos.y <= bot
-                            }
-                            hoveredKey = hit?.key as? String
-                        }
-                    }
-                }
-            },
+            .onGloballyPositioned { geometry.updatePlaylistViewport(it.boundsInRoot()) },
     ) {
         val rowHeight = if (condensed) {
             (maxHeight / 7.2f).coerceIn(46.dp, 54.dp)
@@ -338,7 +230,31 @@ internal fun SidebarPlaylists(
         }
         val itemHeightPx = with(density) { rowHeight.toPx() }
 
-        // Edge-melted viewport containing the droplets and gooey playlist rows.
+        SideEffect {
+            geometry.playlistCondensed = condensed
+            geometry.playlistItemHeightPx = itemHeightPx
+            geometry.playlistListState = listState
+            geometry.playlistVelocity = { velocity.value }
+            geometry.playlistOverscroll = { overscroll.value }
+            geometry.playlistMaxOverPx = maxOverPx
+            geometry.playlistLagPx = lagPx
+            geometry.playlistTopFade = { topFadeState.value }
+            geometry.playlistBottomFade = { bottomFadeState.value }
+        }
+        DisposableEffect(geometry) {
+            onDispose {
+                geometry.playlistViewportRoot = null
+                geometry.playlistListState = null
+                geometry.playlistVelocity = null
+                geometry.playlistOverscroll = null
+                geometry.playlistTopFade = null
+                geometry.playlistBottomFade = null
+            }
+        }
+
+        // Edge-melted viewport containing the gooey playlist rows.
+        val topFade = topFadeState.value
+        val bottomFade = bottomFadeState.value
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -380,52 +296,11 @@ internal fun SidebarPlaylists(
                     } else {
                         Modifier
                     },
-                )
-                .drawBehind {
-                    val width = if (condensed) itemHeightPx else size.width
-                    val left = (size.width - width) / 2f
-                    val info = listState.layoutInfo
-                    val pad = info.beforeContentPadding
-                    val visible = info.visibleItemsInfo
-                    val viewportH = info.viewportSize.height.toFloat().coerceAtLeast(1f)
-                    val v = if (reduced) 0f else velocity.value
-                    val over = if (reduced) 0f else overscroll.value
-                    val maxPx = maxOverPx.coerceAtLeast(1f)
-                    val hoverInfo = if (hoveredKey != null) visible.firstOrNull { it.key == hoveredKey } else null
-                    val hoverShift = if (hoverInfo != null && !reduced) {
-                        gooeyShift((hoverInfo.offset + pad).toFloat(), hoverInfo.size.toFloat().coerceAtLeast(1f), viewportH, v, over, maxPx, lagPx)
-                    } else 0f
-                    val activeInfo = if (activeKey != null) visible.firstOrNull { it.key == activeKey } else null
-                    val activeShift = if (activeInfo != null && !reduced) {
-                        gooeyShift((activeInfo.offset + pad).toFloat(), activeInfo.size.toFloat().coerceAtLeast(1f), viewportH, v, over, maxPx, lagPx)
-                    } else 0f
-                    val hTop = lensY.value + hoverShift
-                    val hoverRect = Rect(left, hTop, left + width, hTop + itemHeightPx)
-                    val aTop = activeTop.value + activeShift
-                    val aBot = activeBottom.value + activeShift
-                    val activeRect = Rect(left, aTop, left + width, aBot)
-                    if (lensAlpha > 0.005f) {
-                        drawDroplet(rect = hoverRect, alpha = lensAlpha * 0.34f)
-                    }
-                    if (activeAlpha > 0.005f && aBot > aTop) {
-                        val elongation = if (itemHeightPx > 0f) (((aBot - aTop) - itemHeightPx) / itemHeightPx).coerceAtLeast(0f) else 0f
-                        val pinch = (elongation * 0.16f).coerceIn(0f, Motion.DropletPinchMax)
-                        val leadBias = activeTravelDir * (elongation * 1.2f).coerceIn(0f, 1f)
-                        drawDroplet(
-                            rect = activeRect,
-                            vertical = true,
-                            alpha = activeAlpha,
-                            pinch = pinch,
-                            bulge = activeBulge.value,
-                            leadBias = leadBias,
-                            glint = pointer,
-                        )
-                    }
-                },
+                ),
         ) {
             LazyColumn(
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(PlaylistRowGap),
+                verticalArrangement = Arrangement.spacedBy(SidebarPlaylistRowGap),
                 horizontalAlignment = if (condensed) Alignment.CenterHorizontally else Alignment.Start,
                 contentPadding = PaddingValues(vertical = Space.step1),
                 modifier = Modifier.fillMaxSize(),
@@ -455,10 +330,12 @@ internal fun SidebarPlaylists(
                             translationY = gooeyShift(offsetPx, rowH, viewportH, v, over, maxPx, lagPx)
                             scaleY = 1f + Motion.GooeyScrollStretchY * speed
                             scaleX = 1f - Motion.GooeyScrollSquashX * speed
-                            if (me != null && (topFade > 0.05f || bottomFade > 0.05f)) {
+                            val tf = topFadeState.value
+                            val bf = bottomFadeState.value
+                            if (me != null && (tf > 0.05f || bf > 0.05f)) {
                                 val centerY = offsetPx + rowH * 0.5f
-                                val distTop = if (topFade > 0.05f) centerY else edgeZonePx
-                                val distBot = if (bottomFade > 0.05f) viewportH - centerY else edgeZonePx
+                                val distTop = if (tf > 0.05f) centerY else edgeZonePx
+                                val distBot = if (bf > 0.05f) viewportH - centerY else edgeZonePx
                                 val nearEdge = (minOf(distTop, distBot) / edgeZonePx).coerceIn(0f, 1f)
                                 val edgeScale = 0.95f + 0.05f * nearEdge
                                 scaleX *= edgeScale
@@ -580,6 +457,12 @@ private fun SidebarPlaylistRow(
                     Modifier.fillMaxWidth().height(rowHeight)
                 },
             )
+            .then(
+                when (item) {
+                    is SidebarPlaylist.Saved -> Modifier.playlistMenuOnRightClick(item.playlist)
+                    is SidebarPlaylist.Account -> Modifier.playlistMenuOnRightClick(item.ref)
+                },
+            )
             .pressScale(source)
             .tap(
                 onClick = onClick,
@@ -637,7 +520,7 @@ private fun SidebarPlaylistRow(
     }
 }
 
-private fun gooeyShift(
+internal fun gooeyShift(
     offsetPx: Float,
     rowH: Float,
     viewportH: Float,

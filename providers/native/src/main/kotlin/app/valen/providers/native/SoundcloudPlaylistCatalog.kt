@@ -76,6 +76,27 @@ class SoundcloudPlaylistCatalog(
         audio.addPlaylistTrack(id, track.id, signedIn)
     }
 
+    override suspend fun removeTrack(link: PlaylistLink, track: Track) {
+        require(link.provider == provider && track.provider == provider)
+        val signedIn = sessionOrNull() ?: throw IllegalStateException("Sign in to SoundCloud to remove songs")
+        val id = link.playlistId ?: throw IllegalArgumentException("This SoundCloud playlist has no id")
+        audio.removePlaylistTrack(id, track.id, signedIn)
+    }
+
+    override suspend fun renamePlaylist(link: PlaylistLink, name: String) {
+        require(link.provider == provider && name.isNotBlank())
+        val signedIn = sessionOrNull() ?: throw IllegalStateException("Sign in to SoundCloud to rename playlists")
+        val id = link.playlistId ?: throw IllegalArgumentException("This SoundCloud playlist has no id")
+        audio.renamePlaylist(id, name.trim(), signedIn)
+    }
+
+    override suspend fun createPlaylist(name: String): PlaylistLink {
+        require(name.isNotBlank())
+        val signedIn = sessionOrNull() ?: throw IllegalStateException("Sign in to SoundCloud to create playlists")
+        val (id, url) = audio.createPlaylist(name.trim(), signedIn)
+        return PlaylistLink(provider, id, url)
+    }
+
     override suspend fun read(link: PlaylistLink): ReadPlaylist {
         val set = audio.playlist(link.url, sessionOrNull())
         if (set.tracks.isEmpty() && set.trackCount > 0) {

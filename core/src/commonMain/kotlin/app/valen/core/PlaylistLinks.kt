@@ -94,3 +94,14 @@ private fun soundcloudLink(path: String, url: String): PlaylistLink? {
 private fun decodeQueryPart(value: String): String =
     value.replace("%3D", "=", ignoreCase = true)
         .replace("%26", "&", ignoreCase = true)
+
+/** A web address that opens this playlist in a browser, when the service has one. */
+fun PlaylistLink.webLink(): String? =
+    url.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+        ?: when (provider) {
+            ProviderId.SPOTIFY -> playlistId?.takeIf { it.isNotBlank() }?.let { "https://open.spotify.com/playlist/$it" }
+            ProviderId.YOUTUBE_MUSIC -> playlistId?.takeIf { it.isNotBlank() }?.let { "https://music.youtube.com/playlist?list=$it" }
+            ProviderId.SOUNDCLOUD, ProviderId.LOCAL -> null
+        }
+
+fun PlaylistSource.webLink(): String? = link()?.webLink()

@@ -94,12 +94,65 @@ class YtmusicPlaylistCatalog(
         session.addPlaylistTrack(id, track.id)
     }
 
+    override suspend fun removeTrack(link: PlaylistLink, track: Track) {
+        require(link.provider == provider && track.provider == provider)
+        val session = account ?: throw IllegalStateException("Sign in to YouTube Music to remove songs")
+        val id = link.playlistId?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("This YouTube Music playlist has no id")
+        val matching = withContext(Dispatchers.Default) {
+            fetchPlaylist(session, id).tracks.filter { it.uri.substringAfterLast(':') == track.id }
+        }
+        if (matching.isEmpty()) return
+        val setIds = matching.map { it.uid?.takeIf(String::isNotBlank) }
+        check(setIds.none { it == null }) {
+            "YouTube Music did not provide an item id to remove this song; check playlist edit permission"
+        }
+        for (setId in setIds) {
+            session.removePlaylistTrack(id, track.id, setId!!)
+        }
+    }
+
+    override suspend fun renamePlaylist(link: PlaylistLink, name: String) {
+        require(link.provider == provider && name.isNotBlank())
+        val session = account ?: throw IllegalStateException("Sign in to YouTube Music to rename playlists")
+        val id = link.playlistId?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("This YouTube Music playlist has no id")
+        session.renamePlaylist(id, name.trim())
+    }
+
+    override suspend fun createPlaylist(name: String): PlaylistLink {
+        require(name.isNotBlank())
+        val session = account ?: throw IllegalStateException("Sign in to YouTube Music to create playlists")
+        val id = session.createPlaylist(name.trim())
+        return PlaylistLink(provider, id, "https://music.youtube.com/playlist?list=$id")
+    }
+
     override suspend fun read(link: PlaylistLink): ReadPlaylist = withContext(Dispatchers.Default) {
         val id = link.playlistId?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("That link does not name a YouTube Music playlist")
         // The account's client reads a private list the account owns; signed out it is the same
         // (cookie-less) read a shared playlist needs.
-        val session = account ?: api
+        val fetched = fetchPlaylist(account ?: api, id)
+        val name = fetched.header?.title?.takeIf { it.isNotBlank() } ?: "YouTube Music playlist"
+        val mapped = fetched.tracks.mapNotNull { it.toValenTrack() }
+        ReadPlaylist(
+            name = name,
+            tracks = mapped,
+            artworkUrl = fetched.header?.images?.largestYoutubeArtwork(),
+            note = if (fetched.truncated) "Only the first ${mapped.size} songs of this playlist were read" else null,
+            link = PlaylistLink(provider, id, "https://music.youtube.com/playlist?list=$id"),
+            blocked = fetched.blocked,
+        )
+    }
+
+    private data class FetchedPlaylist(
+        val header: YtmParse.Header?,
+        val tracks: List<CatalogTrack>,
+        val blocked: Set<String>,
+        val truncated: Boolean,
+    )
+
+    private suspend fun fetchPlaylist(session: InnerTube, id: String): FetchedPlaylist {
         var answer: JsonElement = session.browse("VL$id")
         val header = YtmParse.header(answer)
         val tracks = ArrayList<CatalogTrack>()
@@ -132,16 +185,7 @@ class YtmusicPlaylistCatalog(
             answer = session.browseMore(token)
             continuation = true
         }
-        val name = header?.title?.takeIf { it.isNotBlank() } ?: "YouTube Music playlist"
-        val mapped = tracks.mapNotNull { it.toValenTrack() }
-        ReadPlaylist(
-            name = name,
-            tracks = mapped,
-            artworkUrl = header?.images?.largestYoutubeArtwork(),
-            note = if (truncated) "Only the first ${mapped.size} songs of this playlist were read" else null,
-            link = PlaylistLink(provider, id, "https://music.youtube.com/playlist?list=$id"),
-            blocked = blocked,
-        )
+        return FetchedPlaylist(header, tracks, blocked, truncated)
     }
 
     private fun playlistContinuation(answer: JsonElement, shelves: List<JsonObject>): String? {

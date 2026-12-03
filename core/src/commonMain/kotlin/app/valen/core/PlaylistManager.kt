@@ -25,6 +25,24 @@ sealed interface PlaylistAddResult {
     data class Failed(val reason: String) : PlaylistAddResult
 }
 
+/** A user-initiated removal, confirmed remotely first for service playlists. */
+sealed interface PlaylistRemoveResult {
+    data class Removed(val playlist: Playlist, val provider: ProviderId? = null) : PlaylistRemoveResult
+    data class Failed(val reason: String) : PlaylistRemoveResult
+}
+
+/** A user-initiated rename, confirmed remotely first for service playlists. */
+sealed interface PlaylistRenameResult {
+    data class Renamed(val playlist: Playlist, val provider: ProviderId? = null) : PlaylistRenameResult
+    data class Failed(val reason: String) : PlaylistRenameResult
+}
+
+/** A user-initiated creation, confirmed remotely first when targeting a service. */
+sealed interface PlaylistCreateResult {
+    data class Created(val playlist: Playlist, val provider: ProviderId? = null) : PlaylistCreateResult
+    data class Failed(val reason: String) : PlaylistCreateResult
+}
+
 /** One signed-in service's live playlists as shown in the library. */
 data class AccountPlaylists(
     val provider: ProviderId,
@@ -291,8 +309,94 @@ class PlaylistManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                PlaylistAddResult.Failed(addFailureReason(provider, e))
+                PlaylistAddResult.Failed(mutationFailureReason("addition", provider, e))
             }
+        }
+    }
+
+    /** Remote success is required before removing from the local copy. */
+    suspend fun removeTrack(playlist: Playlist, track: Track): PlaylistRemoveResult = additions.withLock {
+        val current = library.get(playlist.id)
+            ?: playlist.source?.key?.let { key -> library.playlists.value.firstOrNull { it.source?.key == key } }
+            ?: cachedAccountPlaylist(playlist.id)
+            ?: return@withLock PlaylistRemoveResult.Failed("That playlist is no longer available")
+        val wasSaved = library.get(current.id) != null
+        val provider = current.source?.provider?.takeIf { it != ProviderId.LOCAL }
+        val localTarget = trackIn(current, track) ?: track
+        try {
+            if (provider != null && localTarget.provider == provider) {
+                if (!connected(provider)) return@withLock PlaylistRemoveResult.Failed("Sign in to ${provider.label} to remove songs")
+                val catalog = catalogs[provider]
+                    ?: return@withLock PlaylistRemoveResult.Failed("Removing songs from ${provider.label} is not available here")
+                val link = current.source.link()
+                    ?: return@withLock PlaylistRemoveResult.Failed("This playlist has no source address")
+                catalog.removeTrack(link, localTarget)
+            }
+            if (wasSaved && library.get(current.id) == null) return@withLock PlaylistRemoveResult.Failed(
+                "The song was removed on ${provider?.label ?: "the source"}, but the local playlist was removed while updating it",
+            )
+            val saved = ensureSaved(current)
+            library.removeTrack(saved.id, localTarget.key)
+            PlaylistRemoveResult.Removed(library.get(saved.id) ?: saved, provider)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PlaylistRemoveResult.Failed(mutationFailureReason("removal", provider, e))
+        }
+    }
+
+    /** Remote success is required before renaming the local copy. */
+    suspend fun renamePlaylist(playlist: Playlist, name: String): PlaylistRenameResult = additions.withLock {
+        val clean = name.trim().take(80)
+        if (clean.isEmpty()) return@withLock PlaylistRenameResult.Failed("Playlist name cannot be empty")
+        val current = library.get(playlist.id)
+            ?: playlist.source?.key?.let { key -> library.playlists.value.firstOrNull { it.source?.key == key } }
+            ?: cachedAccountPlaylist(playlist.id)
+            ?: return@withLock PlaylistRenameResult.Failed("That playlist is no longer available")
+        if (current.name == clean) return@withLock PlaylistRenameResult.Renamed(current, null)
+        val wasSaved = library.get(current.id) != null
+        val provider = current.source?.provider?.takeIf { it != ProviderId.LOCAL }
+        try {
+            if (provider != null) {
+                if (!connected(provider)) return@withLock PlaylistRenameResult.Failed("Sign in to ${provider.label} to rename playlists")
+                val catalog = catalogs[provider]
+                    ?: return@withLock PlaylistRenameResult.Failed("Renaming playlists on ${provider.label} is not available here")
+                val link = current.source.link()
+                    ?: return@withLock PlaylistRenameResult.Failed("This playlist has no source address")
+                catalog.renamePlaylist(link, clean)
+            }
+            if (wasSaved && library.get(current.id) == null) return@withLock PlaylistRenameResult.Failed(
+                "The playlist was renamed on ${provider?.label ?: "the source"}, but the local playlist was removed while updating it",
+            )
+            val saved = ensureSaved(current)
+            library.rename(saved.id, clean)
+            PlaylistRenameResult.Renamed(library.get(saved.id) ?: saved, provider)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PlaylistRenameResult.Failed(mutationFailureReason("rename", provider, e))
+        }
+    }
+
+    /** Creates a local playlist, or creates one in [provider] first and tracks it locally. */
+    suspend fun createPlaylist(name: String, provider: ProviderId? = null): PlaylistCreateResult = additions.withLock {
+        val clean = name.trim().ifBlank { "New playlist" }.take(80)
+        val target = provider?.takeIf { it != ProviderId.LOCAL }
+        if (target == null) {
+            return@withLock PlaylistCreateResult.Created(library.create(clean), null)
+        }
+        try {
+            if (!connected(target)) return@withLock PlaylistCreateResult.Failed("Sign in to ${target.label} to create playlists")
+            val catalog = catalogs[target]
+                ?: return@withLock PlaylistCreateResult.Failed("Creating playlists on ${target.label} is not available here")
+            val link = catalog.createPlaylist(clean)
+            val source = PlaylistSource(provider = target, playlistId = link.playlistId, url = link.url)
+            val saved = library.add(name = clean, tracks = emptyList(), source = source)
+            PlaylistCreateResult.Created(saved, target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PlaylistCreateResult.Failed(mutationFailureReason("creation", target, e))
         }
     }
 
@@ -328,15 +432,15 @@ class PlaylistManager(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            PlaylistAddResult.Failed(addFailureReason(provider, e))
+            PlaylistAddResult.Failed(mutationFailureReason("addition", provider, e))
         }
     }
 
-    private fun addFailureReason(provider: ProviderId?, error: Exception): String {
-        if (provider == null) return error.message ?: "Could not add the song"
+    private fun mutationFailureReason(action: String, provider: ProviderId?, error: Exception): String {
+        if (provider == null) return error.message ?: "Could not update the playlist"
         val message = error.message?.trim()
         if (error is UnsupportedOperationException) {
-            return message?.takeIf { it.isNotEmpty() } ?: "Adding songs to ${provider.label} is not available here"
+            return message?.takeIf { it.isNotEmpty() } ?: "This playlist action on ${provider.label} is not available here"
         }
         // Surface specific user-facing explanations (owner checks, incomplete SoundCloud lists,
         // startup waits, edit permission refusals) instead of hiding them behind a generic failure.
@@ -345,7 +449,7 @@ class PlaylistManager(
         ) {
             return message
         }
-        return "Could not confirm the addition on ${provider.label}. Check your sign-in, connection and playlist edit permission, then try again."
+        return "Could not confirm the $action on ${provider.label}. Check your sign-in, connection and playlist edit permission, then try again."
     }
 
     /** Reads a stored playlist's source again, keeping its place and id in the library. */

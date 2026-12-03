@@ -93,4 +93,92 @@ class PlaylistWriteTest {
             assertTrue(runCatching { SoundcloudAudio(http).addPlaylistTrack("12", "2", SoundcloudSession("fixture")) }.isFailure)
         }
     }
+
+    @Test fun `YouTube removes by setVideoId, renames and creates playlists`() = runBlocking {
+        val link = PlaylistLink(ProviderId.YOUTUBE_MUSIC, "PLfixture", "https://music.youtube.com/playlist?list=PLfixture")
+        val track = Track(ProviderId.YOUTUBE_MUSIC, "abcdefghijk", "Paper stars", "Night Drive")
+        val actions = mutableListOf<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val payload = body(request)
+            when (request.url.encodedPath) {
+                "/youtubei/v1/browse" -> response(request, """
+                    {"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicPlaylistShelfRenderer":{"contents":[
+                        {"musicResponsiveListItemRenderer":{
+                            "playlistItemData":{"videoId":"abcdefghijk","playlistSetVideoId":"SET123"},
+                            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Paper stars"}]}}}]
+                        }}
+                    ]}}]}}}}]}}}
+                """.trimIndent())
+                "/youtubei/v1/browse/edit_playlist" -> {
+                    val action = payload["actions"]!!.jsonArray.single().jsonObject
+                    val kind = action["action"]!!.jsonPrimitive.content
+                    actions += kind
+                    if (kind == "ACTION_REMOVE_VIDEO") {
+                        assertEquals("abcdefghijk", action["removedVideoId"]!!.jsonPrimitive.content)
+                        assertEquals("SET123", action["setVideoId"]!!.jsonPrimitive.content)
+                    } else if (kind == "ACTION_SET_PLAYLIST_NAME") {
+                        assertEquals("New title", action["playlistName"]!!.jsonPrimitive.content)
+                    }
+                    response(request, """{"status":"STATUS_SUCCEEDED"}""")
+                }
+                "/youtubei/v1/playlist/create" -> {
+                    actions += "CREATE"
+                    assertEquals("Fresh mix", payload["title"]!!.jsonPrimitive.content)
+                    assertEquals("PRIVATE", payload["privacyStatus"]!!.jsonPrimitive.content)
+                    response(request, """{"playlistId":"PLnew123"}""")
+                }
+                else -> error("Unexpected path ${request.url.encodedPath}")
+            }
+        }.build()
+        val api = InnerTube(http, { "SAPISID=fixture" })
+        val catalog = YtmusicPlaylistCatalog(api, api)
+        catalog.removeTrack(link, track)
+        catalog.renamePlaylist(link, "New title")
+        val created = catalog.createPlaylist("Fresh mix")
+        assertEquals("PLnew123", created.playlistId)
+        assertEquals(listOf("ACTION_REMOVE_VIDEO", "ACTION_SET_PLAYLIST_NAME", "CREATE"), actions)
+    }
+
+    @Test fun `SoundCloud removes preserving unavailable ids, renames and creates playlists`() = runBlocking {
+        var calls = mutableListOf<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            val text = when {
+                r.url.host == "soundcloud.com" -> """<script>window.__sc_hydration=[{"hydratable":"apiClient","data":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]</script>"""
+                r.url.encodedPath == "/me" -> """{"id":7}"""
+                r.method == "GET" -> """{"id":12,"user":{"id":7},"track_count":3,"tracks":[{"id":1},{"id":99},{"id":2}]}"""
+                r.method == "PUT" -> {
+                    val pl = body(r)["playlist"]!!.jsonObject
+                    if ("tracks" in pl) {
+                        calls += "REMOVE"
+                        val ids = pl["tracks"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.int }
+                        assertEquals(listOf(1, 99), ids)
+                        """{"id":12,"tracks":[{"id":1},{"id":99}]}"""
+                    } else {
+                        calls += "RENAME"
+                        assertEquals("Renamed set", pl["title"]!!.jsonPrimitive.content)
+                        """{"id":12,"title":"Renamed set"}"""
+                    }
+                }
+                r.method == "POST" && r.url.encodedPath == "/playlists" -> {
+                    calls += "CREATE"
+                    val pl = body(r)["playlist"]!!.jsonObject
+                    assertEquals("New set", pl["title"]!!.jsonPrimitive.content)
+                    assertEquals("private", pl["sharing"]!!.jsonPrimitive.content)
+                    """{"id":55,"permalink_url":"https://soundcloud.com/test/sets/new-set"}"""
+                }
+                else -> error("Unexpected ${r.method} ${r.url}")
+            }
+            response(r, text)
+        }.build()
+        val catalog = SoundcloudPlaylistCatalog(SoundcloudAudio(http)) { SoundcloudSession("fixture") }
+        val link = PlaylistLink(ProviderId.SOUNDCLOUD, "12", "https://soundcloud.com/test/sets/test")
+        catalog.removeTrack(link, Track(ProviderId.SOUNDCLOUD, "2", "Paper stars", "Night Drive"))
+        catalog.renamePlaylist(link, "Renamed set")
+        val created = catalog.createPlaylist("New set")
+        assertEquals("55", created.playlistId)
+        assertEquals("https://soundcloud.com/test/sets/new-set", created.url)
+        assertEquals(listOf("REMOVE", "RENAME", "CREATE"), calls)
+    }
 }

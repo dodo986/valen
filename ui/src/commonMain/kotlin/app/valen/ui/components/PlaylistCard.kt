@@ -16,6 +16,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.core.Playlist
 import app.valen.core.PlaylistRef
+import app.valen.ui.menu.playlistMenuOnRightClick
+import app.valen.ui.menu.rememberPlaylistMenuOpener
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
@@ -38,7 +40,14 @@ fun PlaylistCard(
             .pasted(seed = playlist.id.hashCode(), source = source)
             .hoverLift(source)
             .pressScale(source)
-            .tap(onClick = onClick, shape = Radii.cardShape, source = source, rest = ValenColors.Background),
+            .playlistMenuOnRightClick(playlist)
+            .tap(
+                onClick = onClick,
+                onLongClick = rememberPlaylistMenuOpener(playlist),
+                shape = Radii.cardShape,
+                source = source,
+                rest = ValenColors.Background,
+            ),
     ) {
         PlaylistCover(playlist = playlist, size = size, shape = Radii.cardShape)
         Spacer(Modifier.height(Space.step3))
@@ -76,7 +85,14 @@ fun PlaylistCard(
             .pasted(seed = ref.sourceKey.hashCode(), source = source)
             .hoverLift(source)
             .pressScale(source)
-            .tap(onClick = onClick, shape = Radii.cardShape, source = source, rest = ValenColors.Background),
+            .playlistMenuOnRightClick(ref)
+            .tap(
+                onClick = onClick,
+                onLongClick = rememberPlaylistMenuOpener(ref),
+                shape = Radii.cardShape,
+                source = source,
+                rest = ValenColors.Background,
+            ),
     ) {
         Artwork(
             url = ref.artworkUrl,

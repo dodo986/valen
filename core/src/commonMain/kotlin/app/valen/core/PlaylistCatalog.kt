@@ -47,6 +47,21 @@ interface PlaylistCatalog {
     suspend fun addTrack(link: PlaylistLink, track: Track) {
         throw UnsupportedOperationException("Adding songs to ${provider.label} is not available here")
     }
+
+    /** Remove from the original account. Never retry a write whose outcome is unknown. */
+    suspend fun removeTrack(link: PlaylistLink, track: Track) {
+        throw UnsupportedOperationException("Removing songs from ${provider.label} is not available here")
+    }
+
+    /** Rename in the original account. Never retry a write whose outcome is unknown. */
+    suspend fun renamePlaylist(link: PlaylistLink, name: String) {
+        throw UnsupportedOperationException("Renaming playlists on ${provider.label} is not available here")
+    }
+
+    /** Create a new playlist in the signed-in account and return its link. */
+    suspend fun createPlaylist(name: String): PlaylistLink {
+        throw UnsupportedOperationException("Creating playlists on ${provider.label} is not available here")
+    }
 }
 
 /** One service's playlists: what it listed, or why it could not be asked. */

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -27,25 +28,32 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,14 +69,161 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 /** The places the panel lists, in order; playlists fill the middle, profile and settings sit at the foot. */
 private val Places = listOf(Route.Home, Route.Search, Route.Playlists)
 
 /** The gap between two places in the list. */
 private val ItemGap = 2.dp
+
+/** Every slot in the sidebar that the unified hover lens or active droplet can settle on. */
+internal sealed interface SidebarSlot {
+    data class Place(val route: Route) : SidebarSlot
+    data class Playlist(val key: String) : SidebarSlot
+}
+
+/**
+ * Shared geometry between the sidebar's top places, middle scrollable playlist shelf, and footer.
+ * Coordinates are collected in root space and converted into the sidebar's inner column space so
+ * one hover lens and one active droplet can morph seamlessly across every divider and section.
+ */
+@Stable
+internal class SidebarGeometry {
+    var hostOrigin by mutableStateOf(Offset.Zero)
+    private val staticRoots = mutableStateMapOf<SidebarSlot.Place, Rect>()
+
+    var playlistViewportRoot by mutableStateOf<Rect?>(null)
+    var playlistCondensed by mutableStateOf(false)
+    var playlistItemHeightPx by mutableFloatStateOf(0f)
+    var playlistListState by mutableStateOf<LazyListState?>(null)
+    var playlistVelocity: (() -> Float)? = null
+    var playlistOverscroll: (() -> Float)? = null
+    var playlistMaxOverPx by mutableFloatStateOf(1f)
+    var playlistLagPx by mutableFloatStateOf(0f)
+    var playlistTopFade: (() -> Float)? = null
+    var playlistBottomFade: (() -> Float)? = null
+
+    fun register(slot: SidebarSlot.Place, rect: Rect) {
+        if (staticRoots[slot] != rect) staticRoots[slot] = rect
+    }
+
+    fun updatePlaylistViewport(rect: Rect) {
+        if (playlistViewportRoot != rect) playlistViewportRoot = rect
+    }
+
+    fun viewportLocal(): Rect? = playlistViewportRoot?.translate(-hostOrigin)
+
+    fun baseRectOf(slot: SidebarSlot): Rect? = when (slot) {
+        is SidebarSlot.Place -> staticRoots[slot]?.translate(-hostOrigin)
+        is SidebarSlot.Playlist -> {
+            val vp = viewportLocal() ?: return null
+            val listState = playlistListState ?: return null
+            val layout = listState.layoutInfo
+            val info = layout.visibleItemsInfo.firstOrNull { it.key == slot.key } ?: return null
+            val pad = layout.beforeContentPadding
+            val rowW = if (playlistCondensed) playlistItemHeightPx else vp.width
+            if (rowW <= 0f) return null
+            val left = vp.left + (vp.width - rowW) / 2f
+            val top = vp.top + (info.offset + pad).toFloat()
+            Rect(left, top, left + rowW, top + info.size.toFloat())
+        }
+    }
+
+    fun gooeyShiftOf(slot: SidebarSlot?, reduced: Boolean): Float {
+        if (reduced || slot !is SidebarSlot.Playlist) return 0f
+        val layout = playlistListState?.layoutInfo ?: return 0f
+        val pad = layout.beforeContentPadding
+        val info = layout.visibleItemsInfo.firstOrNull { it.key == slot.key } ?: return 0f
+        val viewportH = layout.viewportSize.height.toFloat().coerceAtLeast(1f)
+        val v = playlistVelocity?.invoke() ?: 0f
+        val over = playlistOverscroll?.invoke() ?: 0f
+        return gooeyShift(
+            offsetPx = (info.offset + pad).toFloat(),
+            rowH = info.size.toFloat().coerceAtLeast(1f),
+            viewportH = viewportH,
+            v = v,
+            over = over,
+            maxPx = playlistMaxOverPx.coerceAtLeast(1f),
+            lagPx = playlistLagPx,
+        )
+    }
+
+    fun edgeAlphaOf(rect: Rect, slot: SidebarSlot?, fadePx: Float): Float {
+        if (slot !is SidebarSlot.Playlist || fadePx <= 1f) return 1f
+        val vp = viewportLocal() ?: return 1f
+        val topFade = playlistTopFade?.invoke() ?: 0f
+        val bottomFade = playlistBottomFade?.invoke() ?: 0f
+        val topAlpha = if (topFade > 0.005f) {
+            val t = ((rect.bottom - vp.top) / fadePx).coerceIn(0f, 1f)
+            1f - topFade * (1f - t)
+        } else 1f
+        val botAlpha = if (bottomFade > 0.005f) {
+            val t = ((vp.bottom - rect.top) / fadePx).coerceIn(0f, 1f)
+            1f - bottomFade * (1f - t)
+        } else 1f
+        return minOf(topAlpha, botAlpha).coerceIn(0f, 1f)
+    }
+
+    fun hitTest(localPos: Offset, playlistGapPx: Float, tabGapPx: Float, footerGapPx: Float): SidebarSlot? {
+        val vp = viewportLocal()
+        if (vp != null && localPos.x in vp.left..vp.right && localPos.y in vp.top..vp.bottom) {
+            val layout = playlistListState?.layoutInfo ?: return null
+            val pad = layout.beforeContentPadding
+            val localY = localPos.y - vp.top
+            val halfGap = playlistGapPx * 0.5f
+            val hit = layout.visibleItemsInfo.firstOrNull {
+                val top = it.offset + pad - halfGap
+                val bot = it.offset + pad + it.size + halfGap
+                localY >= top && localY <= bot
+            }
+            return (hit?.key as? String)?.let { SidebarSlot.Playlist(it) }
+        }
+        val halfTabGap = tabGapPx * 0.5f
+        for (route in Places) {
+            val r = baseRectOf(SidebarSlot.Place(route)) ?: continue
+            if (localPos.x in r.left..r.right && localPos.y in (r.top - halfTabGap)..(r.bottom + halfTabGap)) {
+                return SidebarSlot.Place(route)
+            }
+        }
+        val halfFooterGap = if (playlistCondensed) 0f else footerGapPx * 0.5f
+        for (route in listOf(Route.Profile, Route.Settings)) {
+            val r = baseRectOf(SidebarSlot.Place(route)) ?: continue
+            if (localPos.x in r.left..r.right && localPos.y in (r.top - halfFooterGap)..(r.bottom + halfFooterGap)) {
+                return SidebarSlot.Place(route)
+            }
+        }
+        return null
+    }
+
+    fun isInDividerGap(localPos: Offset, playlistGapPx: Float, tabGapPx: Float): Boolean {
+        val vp = viewportLocal()
+        val playlistsRect = baseRectOf(SidebarSlot.Place(Route.Playlists))
+        val profileRect = baseRectOf(SidebarSlot.Place(Route.Profile))
+        val settingsRect = baseRectOf(SidebarSlot.Place(Route.Settings))
+        val firstRowTop = vp?.let { v ->
+            val layout = playlistListState?.layoutInfo
+            val pad = layout?.beforeContentPadding ?: 0
+            layout?.visibleItemsInfo?.firstOrNull()?.let { v.top + it.offset + pad - playlistGapPx * 0.5f } ?: v.top
+        }
+        val topGapBottom = firstRowTop ?: profileRect?.top ?: return false
+        if (playlistsRect != null && localPos.y >= playlistsRect.bottom + tabGapPx * 0.5f && localPos.y <= topGapBottom) {
+            return true
+        }
+        if (vp != null && profileRect != null && localPos.y >= vp.bottom && localPos.y <= profileRect.top) {
+            return true
+        }
+        if (!playlistCondensed && profileRect != null && settingsRect != null &&
+            localPos.y >= profileRect.bottom && localPos.y <= settingsRect.top
+        ) {
+            return true
+        }
+        return false
+    }
+}
 
 /**
  * Navigation for wide layouts, as a pane of liquid glass that floats over the page rather than a
@@ -77,9 +232,10 @@ private val ItemGap = 2.dp
  * the top; the middle holds a gooey scrollable shelf of playlists; the profile (with private mode
  * tucked at its trailing end) and Settings sit cleanly at the foot.
  *
- * Where you are is a droplet of brighter glass behind the item. It pours from one place to the
- * next — pinching at its waist as it stretches, glowing at its leading edge, bridging toward an
- * adjacent hovered tab, and settling with a soft jelly bulge.
+ * Where you are is a droplet of brighter glass behind the item. It pours seamlessly from place to
+ * place — even between tabs, playlists and footer items — pinching at its waist as it stretches,
+ * glowing at its leading edge, and settling with a soft jelly bulge, alongside a hover lens that
+ * glides across sections with the same liquid physics.
  */
 @Composable
 fun Sidebar(
@@ -95,6 +251,169 @@ fun Sidebar(
     activePlaylistKey: String? = null,
     onOpenPlaylist: (SidebarPlaylist) -> Unit = {},
 ) {
+    val reduced = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val geometry = remember { SidebarGeometry() }
+
+    val playlistGapPx = with(density) { SidebarPlaylistRowGap.toPx() }
+    val tabGapPx = with(density) { ItemGap.toPx() }
+    val footerGapPx = with(density) { Space.step1.toPx() }
+    val fadePx = with(density) { 20.dp.toPx() }
+
+    val activeSlot: SidebarSlot? = when {
+        current == Route.Playlists && activePlaylistKey != null -> SidebarSlot.Playlist(activePlaylistKey)
+        current == Route.Home || current == Route.Search || current == Route.Playlists ||
+            current == Route.Profile || current == Route.Settings -> SidebarSlot.Place(current)
+        else -> null
+    }
+
+    var hoveredSlot by remember { mutableStateOf<SidebarSlot?>(null) }
+    var pointer by remember { mutableStateOf<Offset?>(null) }
+    var inGap by remember { mutableStateOf(false) }
+
+    // If the mouse parks over a divider between sections, hold the lens briefly while crossing, then fade out.
+    LaunchedEffect(inGap, pointer) {
+        if (!inGap) return@LaunchedEffect
+        delay(160L)
+        hoveredSlot = null
+        inGap = false
+    }
+
+    // When the playlist shelf scrolls underneath a stationary cursor, re-hit-test so the lens glides to the row under it.
+    LaunchedEffect(pointer, condensed, playlists) {
+        val pos = pointer ?: return@LaunchedEffect
+        snapshotFlow {
+            val vp = geometry.viewportLocal()
+            val layout = geometry.playlistListState?.layoutInfo
+            Triple(vp, layout?.visibleItemsInfo?.firstOrNull()?.let { it.index to it.offset }, layout?.beforeContentPadding)
+        }.collect { (vp, _, _) ->
+            if (vp != null && pos.x in vp.left..vp.right && pos.y in vp.top..vp.bottom) {
+                hoveredSlot = geometry.hitTest(pos, playlistGapPx, tabGapPx, footerGapPx)
+            }
+        }
+    }
+
+    // Active droplet edges & settle bulge.
+    val activeLeft = remember { Animatable(0f) }
+    val activeTop = remember { Animatable(0f) }
+    val activeRight = remember { Animatable(0f) }
+    val activeBottom = remember { Animatable(0f) }
+    val activeBulge = remember { Animatable(0f) }
+    var activeTravelDir by remember { mutableFloatStateOf(1f) }
+    var activeRestHeight by remember { mutableFloatStateOf(with(density) { Layout.hitTarget.toPx() }) }
+    var activeCrossing by remember { mutableStateOf(false) }
+    var activeVisible by remember { mutableStateOf(false) }
+    var settledActiveSlot by remember { mutableStateOf<SidebarSlot?>(null) }
+    val activeAlphaState = animateFloatAsState(
+        targetValue = if (activeVisible) 1f else 0f,
+        animationSpec = Motion.standard(),
+        label = "sidebarDropletAlpha",
+    )
+
+    LaunchedEffect(activeSlot, condensed, reduced) {
+        if (activeSlot == null) {
+            activeVisible = false
+            settledActiveSlot = null
+            activeCrossing = false
+            return@LaunchedEffect
+        }
+        snapshotFlow { geometry.baseRectOf(activeSlot) }.collectLatest { rect ->
+            if (rect == null) {
+                activeVisible = false
+                activeCrossing = false
+                return@collectLatest
+            }
+            val switching = settledActiveSlot != null &&
+                settledActiveSlot != activeSlot &&
+                activeVisible &&
+                !reduced &&
+                activeBottom.value > activeTop.value
+            val crossing = switching && ((settledActiveSlot is SidebarSlot.Playlist) != (activeSlot is SidebarSlot.Playlist))
+            settledActiveSlot = activeSlot
+            activeVisible = true
+            activeRestHeight = rect.height.coerceAtLeast(1f)
+            if (!switching) {
+                activeCrossing = false
+                activeLeft.snapTo(rect.left)
+                activeTop.snapTo(rect.top)
+                activeRight.snapTo(rect.right)
+                activeBottom.snapTo(rect.bottom)
+                return@collectLatest
+            }
+            activeCrossing = crossing
+            val down = rect.center.y > (activeTop.value + activeBottom.value) * 0.5f
+            activeTravelDir = if (down) 1f else -1f
+            activeBulge.snapTo(0f)
+            coroutineScope {
+                launch { activeLeft.animateTo(rect.left, Motion.liquid()) }
+                launch { activeRight.animateTo(rect.right, Motion.liquid()) }
+                launch { activeTop.animateTo(rect.top, if (down) Motion.liquidTrail() else Motion.liquidLead()) }
+                launch { activeBottom.animateTo(rect.bottom, if (down) Motion.liquidLead() else Motion.liquidTrail()) }
+            }
+            activeCrossing = false
+            activeBulge.snapTo(1f)
+            activeBulge.animateTo(0f, Motion.jelly())
+        }
+    }
+
+    // Hover lens edges & liquid morph across every section.
+    val lensLeft = remember { Animatable(0f) }
+    val lensTop = remember { Animatable(0f) }
+    val lensRight = remember { Animatable(0f) }
+    val lensBottom = remember { Animatable(0f) }
+    var lensTravelDir by remember { mutableFloatStateOf(1f) }
+    var lensRestHeight by remember { mutableFloatStateOf(with(density) { Layout.hitTarget.toPx() }) }
+    var lensCrossing by remember { mutableStateOf(false) }
+    var lastLensSlot by remember { mutableStateOf<SidebarSlot?>(null) }
+    val lensAlphaState = animateFloatAsState(
+        targetValue = if (hoveredSlot != null && hoveredSlot != activeSlot && !reduced) 1f else 0f,
+        animationSpec = Motion.standard(),
+        label = "sidebarLensAlpha",
+    )
+
+    LaunchedEffect(hoveredSlot, condensed, reduced) {
+        val target = hoveredSlot
+        if (target == null || reduced) {
+            if (!reduced) {
+                snapshotFlow { lensAlphaState.value <= 0.01f }.first { it }
+            }
+            lastLensSlot = null
+            lensCrossing = false
+            return@LaunchedEffect
+        }
+        snapshotFlow { geometry.baseRectOf(target) }.collectLatest { rect ->
+            if (rect == null) return@collectLatest
+            val prev = lastLensSlot
+            val switched = prev != null && prev != target
+            val shouldAnimate = switched && (lensAlphaState.value > 0.01f || prev == activeSlot)
+            lastLensSlot = target
+            lensRestHeight = rect.height.coerceAtLeast(1f)
+            if (!shouldAnimate) {
+                lensCrossing = false
+                lensLeft.snapTo(rect.left)
+                lensTop.snapTo(rect.top)
+                lensRight.snapTo(rect.right)
+                lensBottom.snapTo(rect.bottom)
+                return@collectLatest
+            }
+            lensCrossing = (prev is SidebarSlot.Playlist) != (target is SidebarSlot.Playlist)
+            val down = rect.center.y > (lensTop.value + lensBottom.value) * 0.5f
+            lensTravelDir = if (down) 1f else -1f
+            coroutineScope {
+                launch { lensLeft.animateTo(rect.left, Motion.liquid()) }
+                launch { lensRight.animateTo(rect.right, Motion.liquid()) }
+                launch { lensTop.animateTo(rect.top, if (down) Motion.liquidTrail() else Motion.liquidLead()) }
+                launch { lensBottom.animateTo(rect.bottom, if (down) Motion.liquidLead() else Motion.liquidTrail()) }
+            }
+            lensCrossing = false
+        }
+    }
+
+    val hoveredPlaylistKey = (hoveredSlot as? SidebarSlot.Playlist)?.key
+    val pointerInsidePlaylists = pointer?.let { pos ->
+        geometry.viewportLocal()?.let { vp -> pos.x in vp.left..vp.right && pos.y in vp.top..vp.bottom }
+    } == true
+
     GlassSurface(
         shape = Radii.artworkShape,
         corner = Radii.artwork * 0.62f,
@@ -106,6 +425,84 @@ fun Sidebar(
             horizontalAlignment = if (condensed) Alignment.CenterHorizontally else Alignment.Start,
             modifier = Modifier
                 .fillMaxHeight()
+                .onGloballyPositioned { geometry.hostOrigin = it.positionInRoot() }
+                .pointerInput(condensed, playlists) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull() ?: continue
+                            if (change.type != PointerType.Mouse) continue
+                            if (event.type == PointerEventType.Exit) {
+                                pointer = null
+                                hoveredSlot = null
+                                inGap = false
+                            } else {
+                                val pos = change.position
+                                pointer = pos
+                                val hit = geometry.hitTest(pos, playlistGapPx, tabGapPx, footerGapPx)
+                                if (hit != null) {
+                                    hoveredSlot = hit
+                                    inGap = false
+                                } else if (hoveredSlot != null && geometry.isInDividerGap(pos, playlistGapPx, tabGapPx)) {
+                                    inGap = true
+                                } else {
+                                    hoveredSlot = null
+                                    inGap = false
+                                }
+                            }
+                        }
+                    }
+                }
+                .drawBehind {
+                    val lensAlpha = lensAlphaState.value
+                    if (lensAlpha > 0.005f && lensBottom.value > lensTop.value) {
+                        val shift = if (lensCrossing) 0f else geometry.gooeyShiftOf(lastLensSlot, reduced)
+                        val rect = Rect(
+                            left = lensLeft.value,
+                            top = lensTop.value + shift,
+                            right = lensRight.value,
+                            bottom = lensBottom.value + shift,
+                        )
+                        val edgeAlpha = if (lensCrossing) 1f else geometry.edgeAlphaOf(rect, lastLensSlot, fadePx)
+                        val alpha = lensAlpha * edgeAlpha * if (lastLensSlot is SidebarSlot.Playlist) 0.34f else 0.4f
+                        val elongation = if (lensRestHeight > 0f) ((rect.height - lensRestHeight) / lensRestHeight).coerceAtLeast(0f) else 0f
+                        val pinch = (elongation * 0.14f).coerceIn(0f, Motion.DropletPinchMax)
+                        val leadBias = lensTravelDir * (elongation * 1.1f).coerceIn(0f, 1f)
+                        drawSidebarDroplet(
+                            rect = rect,
+                            alpha = alpha,
+                            pinch = pinch,
+                            bulge = 0f,
+                            leadBias = leadBias,
+                            glint = null,
+                            clipViewport = if (lastLensSlot is SidebarSlot.Playlist && !lensCrossing) geometry.viewportLocal() else null,
+                        )
+                    }
+
+                    val activeAlpha = activeAlphaState.value
+                    if (activeAlpha > 0.005f && activeBottom.value > activeTop.value) {
+                        val shift = if (activeCrossing) 0f else geometry.gooeyShiftOf(settledActiveSlot, reduced)
+                        val rect = Rect(
+                            left = activeLeft.value,
+                            top = activeTop.value + shift,
+                            right = activeRight.value,
+                            bottom = activeBottom.value + shift,
+                        )
+                        val edgeAlpha = if (activeCrossing) 1f else geometry.edgeAlphaOf(rect, settledActiveSlot, fadePx)
+                        val elongation = if (activeRestHeight > 0f) ((rect.height - activeRestHeight) / activeRestHeight).coerceAtLeast(0f) else 0f
+                        val pinch = (elongation * 0.16f).coerceIn(0f, Motion.DropletPinchMax)
+                        val leadBias = activeTravelDir * (elongation * 1.2f).coerceIn(0f, 1f)
+                        drawSidebarDroplet(
+                            rect = rect,
+                            alpha = activeAlpha * edgeAlpha,
+                            pinch = pinch,
+                            bulge = activeBulge.value,
+                            leadBias = leadBias,
+                            glint = pointer,
+                            clipViewport = if (settledActiveSlot is SidebarSlot.Playlist && !activeCrossing) geometry.viewportLocal() else null,
+                        )
+                    }
+                }
                 .padding(horizontal = Space.step3, vertical = Space.step4),
         ) {
             // The tag signs the panel. It writes itself when the app opens, and again when it is
@@ -143,6 +540,7 @@ fun Sidebar(
                 condensed = condensed,
                 activeOverride = playlistOpen,
                 onNavigate = onNavigate,
+                geometry = geometry,
             )
 
             if (playlists.isNotEmpty()) {
@@ -152,7 +550,10 @@ fun Sidebar(
                 SidebarPlaylists(
                     playlists = playlists,
                     activeKey = if (current == Route.Playlists) activePlaylistKey else null,
+                    hoveredKey = hoveredPlaylistKey,
+                    pointerInside = pointerInsidePlaylists,
                     condensed = condensed,
+                    geometry = geometry,
                     onOpen = onOpenPlaylist,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
@@ -172,6 +573,7 @@ fun Sidebar(
                     privateMode = privateMode,
                     onPrivateMode = onPrivateMode,
                     onClick = { onNavigate(Route.Profile) },
+                    geometry = geometry,
                 )
                 Spacer(Modifier.height(Space.step1))
                 PrivateModeEye(checked = privateMode, onChange = onPrivateMode)
@@ -181,7 +583,7 @@ fun Sidebar(
                     selected = current == Route.Settings,
                     condensed = true,
                     onClick = { onNavigate(Route.Settings) },
-                    droplet = true,
+                    modifier = Modifier.onGloballyPositioned { geometry.register(SidebarSlot.Place(Route.Settings), it.boundsInRoot()) },
                 )
             } else {
                 ProfileChip(
@@ -192,6 +594,7 @@ fun Sidebar(
                     privateMode = privateMode,
                     onPrivateMode = onPrivateMode,
                     onClick = { onNavigate(Route.Profile) },
+                    geometry = geometry,
                 )
                 Spacer(Modifier.height(Space.step1))
                 SidebarItem(
@@ -199,10 +602,45 @@ fun Sidebar(
                     selected = current == Route.Settings,
                     condensed = false,
                     onClick = { onNavigate(Route.Settings) },
-                    droplet = true,
+                    modifier = Modifier.onGloballyPositioned { geometry.register(SidebarSlot.Place(Route.Settings), it.boundsInRoot()) },
                 )
             }
         }
+    }
+}
+
+private fun DrawScope.drawSidebarDroplet(
+    rect: Rect,
+    alpha: Float,
+    pinch: Float,
+    bulge: Float,
+    leadBias: Float,
+    glint: Offset?,
+    clipViewport: Rect?,
+) {
+    if (alpha <= 0.005f || rect.width <= 0f || rect.height <= 0f) return
+    if (clipViewport != null) {
+        clipRect(clipViewport.left, clipViewport.top, clipViewport.right, clipViewport.bottom) {
+            drawDroplet(
+                rect = rect,
+                vertical = true,
+                alpha = alpha,
+                pinch = pinch,
+                bulge = bulge,
+                leadBias = leadBias,
+                glint = glint,
+            )
+        }
+    } else {
+        drawDroplet(
+            rect = rect,
+            vertical = true,
+            alpha = alpha,
+            pinch = pinch,
+            bulge = bulge,
+            leadBias = leadBias,
+            glint = glint,
+        )
     }
 }
 
@@ -216,117 +654,17 @@ private fun SidebarDivider(condensed: Boolean) {
     )
 }
 
-/**
- * The places, over the droplet that marks the current one and a fainter lens that follows the
- * pointer from place to place. The droplet's two ends travel on different springs — the end
- * heading for the new place quick, the other slow — pinching at its waist and bridging toward
- * an adjacent hovered item before landing with a gentle jelly squash.
- */
 @Composable
 private fun PlaceList(
     current: Route,
     condensed: Boolean,
     activeOverride: Boolean,
     onNavigate: (Route) -> Unit,
+    geometry: SidebarGeometry,
 ) {
-    val reduced = LocalReducedMotion.current
-    val density = LocalDensity.current
-    val item = with(density) { Layout.hitTarget.toPx() }
-    val step = with(density) { (Layout.hitTarget + ItemGap).toPx() }
-    val selected = if (activeOverride) -1 else Places.indexOf(current)
-    val top = remember { Animatable(maxOf(selected, 0) * step) }
-    val bottom = remember { Animatable(maxOf(selected, 0) * step + item) }
-    val bulge = remember { Animatable(0f) }
-    var travelDir by remember { mutableFloatStateOf(1f) }
-    var settledSelected by remember { mutableIntStateOf(selected) }
-
-    val shown by animateFloatAsState(
-        targetValue = if (selected >= 0) 1f else 0f,
-        animationSpec = Motion.standard(),
-        label = "dropletShown",
-    )
-    LaunchedEffect(selected, step, reduced) {
-        if (selected < 0) {
-            settledSelected = -1
-            return@LaunchedEffect
-        }
-        val to = selected * step
-        val first = settledSelected < 0
-        settledSelected = selected
-        if (reduced || first || top.value == to) {
-            top.snapTo(to)
-            bottom.snapTo(to + item)
-            return@LaunchedEffect
-        }
-        val down = to > top.value
-        travelDir = if (down) 1f else -1f
-        bulge.snapTo(0f)
-        coroutineScope {
-            launch { top.animateTo(to, if (down) Motion.liquidTrail() else Motion.liquidLead()) }
-            launch { bottom.animateTo(to + item, if (down) Motion.liquidLead() else Motion.liquidTrail()) }
-        }
-        bulge.snapTo(1f)
-        bulge.animateTo(0f, Motion.jelly())
-    }
-
-    // The hover lens and pointer glint: which place the pointer is over, eased between places.
-    var hover by remember { mutableIntStateOf(-1) }
-    var pointer by remember { mutableStateOf<Offset?>(null) }
-    val lensY = remember { Animatable(0f) }
-    val lensShown by animateFloatAsState(
-        targetValue = if (hover >= 0 && hover != selected && !reduced) 1f else 0f,
-        animationSpec = Motion.standard(),
-        label = "lensShown",
-    )
-    LaunchedEffect(hover) {
-        if (hover < 0) return@LaunchedEffect
-        if (lensShown == 0f) lensY.snapTo(hover * step) else lensY.animateTo(hover * step, Motion.liquid())
-    }
-
     Column(
         verticalArrangement = Arrangement.spacedBy(ItemGap),
         horizontalAlignment = if (condensed) Alignment.CenterHorizontally else Alignment.Start,
-        modifier = Modifier
-            .pointerInput(step) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull() ?: continue
-                        if (change.type != PointerType.Mouse) continue
-                        if (event.type == PointerEventType.Exit) {
-                            hover = -1
-                            pointer = null
-                        } else {
-                            pointer = change.position
-                            hover = (change.position.y / step).toInt().takeIf { it in Places.indices } ?: -1
-                        }
-                    }
-                }
-            }
-            .drawBehind {
-                val width = if (condensed) item else size.width
-                val left = (size.width - width) / 2f
-                val activeRect = Rect(left, top.value, left + width, bottom.value)
-                val hoverRect = Rect(Offset(left, lensY.value), Size(width, item))
-                if (lensShown > 0f) {
-                    drawDroplet(
-                        rect = hoverRect,
-                        alpha = lensShown * 0.4f,
-                    )
-                }
-                val elongation = if (item > 0f) (((bottom.value - top.value) - item) / item).coerceAtLeast(0f) else 0f
-                val pinch = (elongation * 0.16f).coerceIn(0f, Motion.DropletPinchMax)
-                val leadBias = travelDir * (elongation * 1.2f).coerceIn(0f, 1f)
-                drawDroplet(
-                    rect = activeRect,
-                    vertical = true,
-                    alpha = shown,
-                    pinch = pinch,
-                    bulge = bulge.value,
-                    leadBias = leadBias,
-                    glint = pointer,
-                )
-            },
     ) {
         Places.forEach { route ->
             SidebarItem(
@@ -335,7 +673,7 @@ private fun PlaceList(
                 accented = activeOverride && route == Route.Playlists,
                 condensed = condensed,
                 onClick = { onNavigate(route) },
-                droplet = false,
+                modifier = Modifier.onGloballyPositioned { geometry.register(SidebarSlot.Place(route), it.boundsInRoot()) },
             )
         }
     }
@@ -347,8 +685,7 @@ private fun SidebarItem(
     selected: Boolean,
     condensed: Boolean,
     onClick: () -> Unit,
-    /** Draws its own droplet when selected; the place list draws one that travels instead. */
-    droplet: Boolean,
+    modifier: Modifier = Modifier,
     accented: Boolean = false,
 ) {
     val ink by animateColorAsState(
@@ -360,35 +697,12 @@ private fun SidebarItem(
         animationSpec = Motion.standard(),
         label = "sidebarInk",
     )
-    val own by animateFloatAsState(
-        targetValue = if (droplet && selected) 1f else 0f,
-        animationSpec = Motion.standard(),
-        label = "ownDroplet",
-    )
-    var pointer by remember { mutableStateOf<Offset?>(null) }
     val source = rememberInteraction()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (condensed) Arrangement.Center else Arrangement.spacedBy(Space.step3),
-        modifier = Modifier
+        modifier = modifier
             .then(if (condensed) Modifier.size(Layout.hitTarget) else Modifier.fillMaxWidth().height(Layout.hitTarget))
-            .then(
-                if (!droplet) {
-                    Modifier
-                } else {
-                    Modifier.pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull() ?: continue
-                                if (change.type != PointerType.Mouse) continue
-                                pointer = if (event.type == PointerEventType.Exit) null else change.position
-                            }
-                        }
-                    }
-                },
-            )
-            .drawBehind { if (own > 0f) drawDroplet(Rect(Offset.Zero, size), alpha = own, glint = pointer) }
             .pressScale(source)
             .tap(
                 onClick = onClick,
@@ -517,15 +831,15 @@ private fun ProfileChip(
     privateMode: Boolean,
     onPrivateMode: (Boolean) -> Unit,
     onClick: () -> Unit,
+    geometry: SidebarGeometry,
 ) {
-    val own by animateFloatAsState(if (selected) 1f else 0f, Motion.standard(), label = "profileDroplet")
     val source = rememberInteraction()
     if (condensed) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(Layout.hitTarget + Space.step1)
-                .drawBehind { if (own > 0f) drawDroplet(Rect(Offset.Zero, size), alpha = own) }
+                .onGloballyPositioned { geometry.register(SidebarSlot.Place(Route.Profile), it.boundsInRoot()) }
                 .pressScale(source)
                 .tap(onClick = onClick, shape = Radii.pillShape, role = Role.Tab, source = source),
         ) {
@@ -545,7 +859,7 @@ private fun ProfileChip(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .drawBehind { if (own > 0f) drawDroplet(Rect(Offset.Zero, size), alpha = own) }
+                .onGloballyPositioned { geometry.register(SidebarSlot.Place(Route.Profile), it.boundsInRoot()) }
                 .pressScale(source)
                 .tap(onClick = onClick, shape = Radii.pillShape, role = Role.Tab, source = source)
                 .padding(horizontal = Space.step1),

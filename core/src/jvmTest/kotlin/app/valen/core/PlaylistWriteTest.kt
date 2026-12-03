@@ -15,21 +15,44 @@ class PlaylistWriteTest {
     private val link = PlaylistLink(ProviderId.YOUTUBE_MUSIC, "PLone", "https://music.youtube.com/playlist?list=PLone")
     private class Catalog(override val provider: ProviderId = ProviderId.YOUTUBE_MUSIC) : PlaylistCatalog {
         var songs = listOf<Track>()
+        var name = "Cloud"
         var reads = 0
         var writes = 0
+        var removals = 0
+        var renames = 0
+        var creations = 0
         var fail = false
         var failMessage = "Forbidden"
         var beforeWrite: suspend () -> Unit = {}
         override suspend fun playlists() = emptyList<PlaylistRef>()
         override suspend fun read(link: PlaylistLink): ReadPlaylist {
             reads++
-            return ReadPlaylist("Cloud", songs, link = link)
+            return ReadPlaylist(name, songs, link = link)
         }
         override suspend fun addTrack(link: PlaylistLink, track: Track) {
             writes++
             beforeWrite()
             check(!fail) { failMessage }
             songs = songs + track
+        }
+        override suspend fun removeTrack(link: PlaylistLink, track: Track) {
+            removals++
+            beforeWrite()
+            check(!fail) { failMessage }
+            songs = songs.filterNot { it.key == track.key }
+        }
+        override suspend fun renamePlaylist(link: PlaylistLink, name: String) {
+            renames++
+            beforeWrite()
+            check(!fail) { failMessage }
+            this.name = name
+        }
+        override suspend fun createPlaylist(name: String): PlaylistLink {
+            creations++
+            beforeWrite()
+            check(!fail) { failMessage }
+            this.name = name
+            return PlaylistLink(provider, "PLcreated", "https://music.youtube.com/playlist?list=PLcreated")
         }
     }
     private fun library() = PlaylistLibrary(PlaylistStore({ null }, {}))
@@ -181,5 +204,76 @@ class PlaylistWriteTest {
         }
         val result = manager(library, catalog).addTrack(list, song) as PlaylistAddResult.Failed
         assertEquals("Only the owner can edit this SoundCloud playlist", result.reason)
+    }
+
+    @Test fun `removing a song from a service playlist writes remotely before updating locally`() = runBlocking {
+        val library = library()
+        val catalog = Catalog().apply { songs = listOf(copy) }
+        val list = library.add("Cloud", listOf(copy), PlaylistSource(link.provider, link.playlistId, link.url))
+        val manager = manager(library, catalog)
+
+        catalog.fail = true
+        val failed = manager.removeTrack(list, song)
+        assertTrue(failed is PlaylistRemoveResult.Failed)
+        assertEquals(listOf(copy), library.get(list.id)!!.tracks)
+        assertEquals(listOf(copy), catalog.songs)
+
+        catalog.fail = false
+        val removed = manager.removeTrack(list, song)
+        assertTrue(removed is PlaylistRemoveResult.Removed)
+        assertTrue(library.get(list.id)!!.tracks.isEmpty())
+        assertTrue(catalog.songs.isEmpty())
+        assertEquals(2, catalog.removals)
+    }
+
+    @Test fun `renaming a service playlist writes remotely before updating locally`() = runBlocking {
+        val library = library()
+        val catalog = Catalog()
+        val list = cloud(library)
+        val manager = manager(library, catalog)
+
+        catalog.fail = true
+        assertTrue(manager.renamePlaylist(list, "Late night") is PlaylistRenameResult.Failed)
+        assertEquals("Cloud", library.get(list.id)!!.name)
+
+        catalog.fail = false
+        val renamed = manager.renamePlaylist(list, "  Late night  ") as PlaylistRenameResult.Renamed
+        assertEquals("Late night", renamed.playlist.name)
+        assertEquals("Late night", library.get(list.id)!!.name)
+        assertEquals("Late night", catalog.name)
+        assertEquals(2, catalog.renames)
+    }
+
+    @Test fun `creating a playlist on a service persists locally only after remote creation succeeds`() = runBlocking {
+        val library = library()
+        val catalog = Catalog()
+        val manager = manager(library, catalog)
+
+        catalog.fail = true
+        assertTrue(manager.createPlaylist("Road trip", ProviderId.YOUTUBE_MUSIC) is PlaylistCreateResult.Failed)
+        assertTrue(library.playlists.value.isEmpty())
+
+        catalog.fail = false
+        val created = manager.createPlaylist("Road trip", ProviderId.YOUTUBE_MUSIC) as PlaylistCreateResult.Created
+        assertEquals(ProviderId.YOUTUBE_MUSIC, created.provider)
+        assertEquals("PLcreated", created.playlist.source?.playlistId)
+        assertEquals(listOf(created.playlist), library.playlists.value)
+
+        val local = manager(library, catalog, connected = false).createPlaylist("Local only", null) as PlaylistCreateResult.Created
+        assertNull(local.provider)
+        assertNull(local.playlist.source)
+    }
+
+    @Test fun `removing and renaming while signed out fail without mutating local library`() = runBlocking {
+        val library = library()
+        val list = library.add("Cloud", listOf(copy), PlaylistSource(link.provider, link.playlistId, link.url))
+        val catalog = Catalog()
+        val manager = manager(library, catalog, connected = false)
+        assertTrue(manager.removeTrack(list, copy) is PlaylistRemoveResult.Failed)
+        assertTrue(manager.renamePlaylist(list, "New name") is PlaylistRenameResult.Failed)
+        assertEquals(listOf(copy), library.get(list.id)!!.tracks)
+        assertEquals("Cloud", library.get(list.id)!!.name)
+        assertEquals(0, catalog.removals)
+        assertEquals(0, catalog.renames)
     }
 }

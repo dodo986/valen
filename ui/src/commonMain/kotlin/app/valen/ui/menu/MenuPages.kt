@@ -16,6 +16,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -76,8 +78,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistManager
+import app.valen.core.ProviderId
 import app.valen.core.SleepTimer
 import app.valen.core.SoundPresets
+import app.valen.ui.components.FilterPill
 import app.valen.core.Track
 import app.valen.core.webLink
 import app.valen.ui.LocalAppScope
@@ -296,10 +300,7 @@ internal fun MainPage(
                             danger = true,
                             onClick = {
                                 scope.launch {
-                                    val saved = playlists.ensureSaved(list)
-                                    if (playlists.library.removeTrack(saved.id, track.key)) {
-                                        coordinator.confirm("Removed from ${saved.name}")
-                                    }
+                                    coordinator.reportPlaylistRemoval(playlists.removeTrack(list, track))
                                 }
                                 onClose()
                             },
@@ -385,6 +386,7 @@ private fun sleepLabel(sleep: SleepTimer?): String = when (sleep) {
  * says whether the song is in it; a press puts it in or takes it out. "New playlist" opens a name typed straight into the row, and the new list is made
  * with the song already in it.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AddToPlaylistPage(
     track: Track,
@@ -400,20 +402,28 @@ internal fun AddToPlaylistPage(
     val connected = remember(sessions) { sessions.filterValues { it is app.valen.core.SessionState.Connected }.keys }
     LaunchedEffect(connected) { scope.launch { playlists.loadAccounts(connected) } }
     val savedSources = all.mapNotNull { it.source?.key }.toSet()
-    val live = app.valen.core.ProviderId.services.filter { it in connected }.flatMap { accounts[it]?.playlists.orEmpty() }.filter { it.sourceKey !in savedSources }.distinctBy { it.sourceKey }
+    val live = ProviderId.services.filter { it in connected }.flatMap { accounts[it]?.playlists.orEmpty() }.filter { it.sourceKey !in savedSources }.distinctBy { it.sourceKey }
+    val targets = remember(connected) { listOf<ProviderId?>(null) + ProviderId.services.filter { it in connected } }
     var adding by remember { mutableStateOf<String?>(null) }
     // Every list but Liked songs: your own, saved service lists and mixes (their additions are kept).
     val own = all.filter { it.takesSongs }
     var naming by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
+    var destination by remember { mutableStateOf<ProviderId?>(null) }
 
     fun create() {
         val wanted = name
+        val target = destination
         naming = false
         name = ""
+        destination = null
         scope.launch {
-            val made = playlists.library.create(wanted)
-            coordinator.reportPlaylistAddition(playlists.addTrack(made, track))
+            when (val created = playlists.createPlaylist(wanted, target)) {
+                is app.valen.core.PlaylistCreateResult.Created ->
+                    coordinator.reportPlaylistAddition(playlists.addTrack(created.playlist, track))
+                is app.valen.core.PlaylistCreateResult.Failed ->
+                    coordinator.reportPlaylistCreation(created)
+            }
         }
     }
 
@@ -422,22 +432,41 @@ internal fun AddToPlaylistPage(
     val rows = buildList<@Composable () -> Unit> {
         add {
             if (naming) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = Space.step3, end = Space.step2),
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = Space.step3, end = Space.step2, top = Space.step2, bottom = Space.step2),
                 ) {
-                    AddMark()
-                    Spacer(Modifier.width(Space.step3))
-                    NameField(
-                        value = name,
-                        onValue = { name = it },
-                        onDone = { create() },
-                        onCancel = { naming = false; name = "" },
-                        style = MaterialTheme.typography.titleMedium,
-                        label = "Playlist name",
-                        modifier = Modifier.weight(1f),
-                    )
-                    QuietButton(label = "Create", small = true, onClick = { create() })
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        AddMark()
+                        Spacer(Modifier.width(Space.step3))
+                        NameField(
+                            value = name,
+                            onValue = { name = it },
+                            onDone = { create() },
+                            onCancel = { naming = false; name = ""; destination = null },
+                            style = MaterialTheme.typography.titleMedium,
+                            label = "Playlist name",
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuietButton(label = "Create", small = true, onClick = { create() })
+                    }
+                    if (targets.size > 1) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                            verticalArrangement = Arrangement.spacedBy(Space.step1),
+                            modifier = Modifier.padding(top = Space.step1, start = Space.step1),
+                        ) {
+                            targets.forEach { target ->
+                                FilterPill(
+                                    label = target?.label ?: "Valen",
+                                    selected = destination == target,
+                                    onClick = { destination = target },
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
                 Row(
@@ -470,9 +499,10 @@ internal fun AddToPlaylistPage(
                                 scope.launch {
                                     try {
                                         if (inside) {
-                                            playlists.library.removeTrack(list.id, contained!!.key)
-                                            if (list.source != null) coordinator.confirm("Removed from Valen only")
-                                        } else coordinator.reportPlaylistAddition(playlists.addTrack(list, track))
+                                            coordinator.reportPlaylistRemoval(playlists.removeTrack(list, contained!!))
+                                        } else {
+                                            coordinator.reportPlaylistAddition(playlists.addTrack(list, track))
+                                        }
                                     } finally { adding = null }
                                 }
                             }
@@ -482,7 +512,12 @@ internal fun AddToPlaylistPage(
                     PlaylistCover(playlist = list, size = 40.dp, shape = Radii.coverShape, iconSize = 18.dp)
                     Column(Modifier.weight(1f).padding(horizontal = Space.step3)) {
                         Text(list.name, style = MaterialTheme.typography.titleMedium, color = ValenColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (adding == list.id) "Adding…" else playlistDetail(list), style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2, maxLines = 1)
+                        Text(
+                            if (adding == list.id) (if (inside) "Removing…" else "Adding…") else playlistDetail(list),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ValenColors.Text2,
+                            maxLines = 1,
+                        )
                     }
                     CheckMark(inside)
                 }
@@ -621,23 +656,43 @@ private fun MenuHeader(track: Track, liked: Boolean, onLike: () -> Unit, modifie
 /** A quick thing: its glyph in the top corner, its name at the foot, on one raised step. */
 @Composable
 private fun MenuTile(action: Action, fill: Color, modifier: Modifier = Modifier) {
+    MenuTile(
+        icon = action.icon,
+        label = action.label,
+        fill = fill,
+        onClick = action.onClick,
+        modifier = modifier,
+    )
+}
+
+/** A quick menu tile: its glyph at the top, its name at the foot, on one raised step. */
+@Composable
+internal fun MenuTile(
+    icon: ImageVector,
+    label: String,
+    fill: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
     val source = rememberInteraction()
+    val ink = if (enabled) ValenColors.Text else ValenColors.Text3
     Column(
         modifier = modifier
             .height(TileHeight)
-            .pressScale(source)
-            .tap(onClick = action.onClick, shape = Radii.rowShape, source = source, rest = fill)
+            .then(if (enabled) Modifier.pressScale(source) else Modifier)
+            .tap(onClick = onClick, enabled = enabled, shape = Radii.rowShape, source = source, rest = fill)
             .padding(Space.step4),
     ) {
-        Icon(action.icon, contentDescription = null, tint = ValenColors.Text, modifier = Modifier.size(22.dp))
+        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(22.dp))
         Spacer(Modifier.weight(1f))
-        Text(action.label, style = MaterialTheme.typography.titleMedium, color = ValenColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.titleMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
 /** A row of a menu group: a glyph, a name, and whatever it shows at its end. */
 @Composable
-private fun MenuRow(
+internal fun MenuRow(
     icon: ImageVector?,
     label: String,
     onClick: (() -> Unit)?,
@@ -663,7 +718,7 @@ private fun MenuRow(
 }
 
 @Composable
-private fun Chevron() {
+internal fun Chevron() {
     Icon(
         Icons.AutoMirrored.Rounded.KeyboardArrowRight,
         contentDescription = null,
@@ -674,7 +729,7 @@ private fun Chevron() {
 
 /** A sub-page's head: back, and the page's name in the app's voice. */
 @Composable
-private fun PageHead(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun PageHead(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.fillMaxWidth()) {
         IconTap(icon = Icons.AutoMirrored.Rounded.ArrowBack, label = "Back", onClick = onBack, tint = ValenColors.Text)
         Spacer(Modifier.width(Space.step1))

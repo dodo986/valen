@@ -47,10 +47,22 @@ class ProviderRecoveryTest {
             val link = app.valen.core.PlaylistLink(ProviderId.SPOTIFY, "pl", "https://open.spotify.com/playlist/pl")
             val track = Track(ProviderId.SPOTIFY, "track", "Paper stars", "Night Drive")
             h.provider.addTrack(link, track)
+            h.provider.removeTrack(link, track)
+            h.provider.renamePlaylist(link, "Renamed")
+            h.provider.createPlaylist("Created")
             assertEquals(1, h.builds.last().added)
+            assertEquals(1, h.builds.last().removed)
+            assertEquals(1, h.builds.last().renamed)
+            assertEquals(1, h.builds.last().created)
             h.builds.last().writeFailure = true
             assertTrue(runCatching { h.provider.addTrack(link, track) }.isFailure)
+            assertTrue(runCatching { h.provider.removeTrack(link, track) }.isFailure)
+            assertTrue(runCatching { h.provider.renamePlaylist(link, "Renamed") }.isFailure)
+            assertTrue(runCatching { h.provider.createPlaylist("Created") }.isFailure)
             assertEquals(2, h.builds.last().added)
+            assertEquals(2, h.builds.last().removed)
+            assertEquals(2, h.builds.last().renamed)
+            assertEquals(2, h.builds.last().created)
             assertEquals(1, h.builds.size)
         }
     }
@@ -354,12 +366,28 @@ class ProviderRecoveryTest {
     /** One adapter, as the wrapper sees it: a session it reports and a close it can be given. */
     private class FakeProvider : MusicProvider, app.valen.core.ArtistCatalog, app.valen.core.PlaylistCatalog {
         var added = 0
+        var removed = 0
+        var renamed = 0
+        var created = 0
         var writeFailure = false
         override suspend fun playlists() = emptyList<app.valen.core.PlaylistRef>()
         override suspend fun read(link: app.valen.core.PlaylistLink) = app.valen.core.ReadPlaylist("Fixture", emptyList())
         override suspend fun addTrack(link: app.valen.core.PlaylistLink, track: Track) {
             added++
             check(!writeFailure) { "Connection lost after write" }
+        }
+        override suspend fun removeTrack(link: app.valen.core.PlaylistLink, track: Track) {
+            removed++
+            check(!writeFailure) { "Connection lost after write" }
+        }
+        override suspend fun renamePlaylist(link: app.valen.core.PlaylistLink, name: String) {
+            renamed++
+            check(!writeFailure) { "Connection lost after write" }
+        }
+        override suspend fun createPlaylist(name: String): app.valen.core.PlaylistLink {
+            created++
+            check(!writeFailure) { "Connection lost after write" }
+            return app.valen.core.PlaylistLink(ProviderId.SPOTIFY, "created", "https://open.spotify.com/playlist/created")
         }
         override val id = ProviderId.SPOTIFY
         override val provider: ProviderId get() = id

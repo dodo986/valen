@@ -116,6 +116,36 @@ class SpotifyPlaylistCatalog(
         api.playlists.addTracks("spotify:playlist:$id", listOf("spotify:track:${track.id}"))
     }
 
+    override suspend fun removeTrack(link: PlaylistLink, track: Track) {
+        require(link.provider == provider && track.provider == provider)
+        ready()
+        val id = link.playlistId?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("This Spotify playlist has no id")
+        val uri = "spotify:playlist:$id"
+        val targetUri = "spotify:track:${track.id}"
+        val uids = api.playlists.sortedTracks(uri, PlaylistSort.CUSTOM)
+            .filter { it.uri == targetUri }
+            .mapNotNull { it.uid?.takeIf(String::isNotBlank) }
+        if (uids.isNotEmpty()) api.playlists.removeTracks(uri, uids)
+    }
+
+    override suspend fun renamePlaylist(link: PlaylistLink, name: String) {
+        require(link.provider == provider && name.isNotBlank())
+        ready()
+        val id = link.playlistId?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("This Spotify playlist has no id")
+        api.playlists.rename("spotify:playlist:$id", name.trim())
+    }
+
+    override suspend fun createPlaylist(name: String): PlaylistLink {
+        require(name.isNotBlank())
+        ready()
+        val uri = api.playlists.create(name.trim())
+        val id = uri.substringAfterLast(':').takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Spotify did not return a playlist id")
+        return PlaylistLink(provider, id, "https://open.spotify.com/playlist/$id")
+    }
+
     /** The same wait a search does: a search at startup often beats the Web Player's own start. */
     private suspend fun ready() {
         if (!awaitReady()) throw IllegalStateException("Spotify is still starting; try again in a moment")

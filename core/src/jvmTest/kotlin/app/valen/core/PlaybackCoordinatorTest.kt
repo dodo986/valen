@@ -1077,6 +1077,40 @@ class PlaybackCoordinatorTest {
         assertEquals(ProviderId.SOUNDCLOUD, found.single().provider)
         assertEquals("overtonight", found.single().owner)
     }
+
+    @Test
+    fun `batch playNext and enqueue keep queue order, deduplicate and respect shuffle`() = runTest {
+        val ytm = FakeProvider(ProviderId.YOUTUBE_MUSIC)
+        val coordinator = PlaybackCoordinator(listOf(ytm), backgroundScope, settings())
+
+        val a = track(ProviderId.YOUTUBE_MUSIC, "a")
+        val b = track(ProviderId.YOUTUBE_MUSIC, "b")
+        val c = track(ProviderId.YOUTUBE_MUSIC, "c")
+        val d = track(ProviderId.YOUTUBE_MUSIC, "d")
+        val e = track(ProviderId.YOUTUBE_MUSIC, "e")
+
+        // Empty queue starts playing the batch directly.
+        coordinator.enqueue(listOf(a, b, a), from = "Playlist")
+        runCurrent()
+        assertEquals(listOf(a, b), coordinator.queue.value)
+        assertEquals(a, ytm.played)
+
+        // Appending deduplicates existing tracks while preserving unshuffled order.
+        coordinator.setShuffle(true)
+        coordinator.enqueue(listOf(b, c, d))
+        assertEquals(4, coordinator.queue.value.size)
+        assertEquals(listOf(c, d), coordinator.queue.value.takeLast(2))
+
+        // playNext moves e right after the currently playing song (and keeps a untouched).
+        coordinator.playNext(listOf(a, e, d))
+        val queue = coordinator.queue.value
+        assertEquals(a.key, queue[coordinator.index.value].key)
+        assertEquals(listOf(e.key, d.key), queue.subList(coordinator.index.value + 1, coordinator.index.value + 3).map { it.key })
+
+        coordinator.setShuffle(false)
+        val restored = coordinator.queue.value.map { it.key }
+        assertEquals(listOf(a.key, e.key, d.key, b.key, c.key), restored)
+    }
 }
 
 /** Takes play() but changes what it shows only when told to ([show]). */
