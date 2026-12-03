@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -54,8 +55,13 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -83,6 +89,7 @@ import app.valen.ui.components.rise
 import app.valen.ui.menu.PouredPanel
 import app.valen.ui.menu.PouredSheet
 import app.valen.ui.menu.stepFill
+import app.valen.ui.screens.openLink
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
@@ -140,6 +147,11 @@ private val EdgeFade: Dp = 24.dp
 
 /** How long after a release becomes actionable the sheet waits, so it never lands on a page mid-pour. */
 private const val OfferDelayMs = 1_200L
+
+/** Valen's Discord invite, shown at the end of every release's changelog. */
+private const val DiscordInvite = "https://discord.gg/cEhFcZrGNc"
+
+private val DiscordBlurple = Color(0xFF5865F2)
 
 /**
  * The update sheet: a new Valen, what changed in it, the file it brings, and the one press that
@@ -353,7 +365,146 @@ private fun Notes(release: AppRelease, fill: Color, modifier: Modifier = Modifie
                 is NotePiece.Line -> Text(piece.text, style = MaterialTheme.typography.bodyMedium, color = ValenColors.Text2)
             }
         }
+        Spacer(Modifier.height(Space.step1))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(ValenColors.Hairline))
+        DiscordButton()
     }
+}
+
+/** Community link tucked at the foot of the changelog: Discord blurple tile, title, and external arrow. */
+@Composable
+private fun DiscordButton(modifier: Modifier = Modifier) {
+    val uri = LocalUriHandler.current
+    val source = rememberInteraction()
+    val hovered by source.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        if (hovered) DiscordBlurple.copy(alpha = 0.28f) else DiscordBlurple.copy(alpha = 0.16f),
+        Motion.press(),
+        label = "discordButtonBg",
+    )
+    val border by animateColorAsState(
+        if (hovered) DiscordBlurple.copy(alpha = 0.56f) else DiscordBlurple.copy(alpha = 0.32f),
+        Motion.press(),
+        label = "discordButtonBorder",
+    )
+    val arrow by animateColorAsState(
+        if (hovered) ValenColors.Text else ValenColors.Text2,
+        Motion.press(),
+        label = "discordButtonArrow",
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .pressScale(source)
+            .clip(Radii.coverShape)
+            .background(bg)
+            .border(1.dp, border, Radii.coverShape)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                role = Role.Button,
+                onClick = { openLink(uri, DiscordInvite) },
+            )
+            .padding(horizontal = Space.step3, vertical = Space.step2),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(Radii.coverShape)
+                .background(DiscordBlurple),
+        ) {
+            Icon(
+                imageVector = DiscordIcon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.width(Space.step3))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Join the Valen Discord",
+                style = MaterialTheme.typography.titleSmall,
+                color = ValenColors.Text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Release notes, feedback & support",
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(Space.step2))
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+            contentDescription = null,
+            tint = arrow,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+private val DiscordIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "Discord",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.White), pathFillType = PathFillType.EvenOdd) {
+            // Discord Clyde mark (24x24 viewport)
+            moveTo(20.317f, 4.37f)
+            curveToRelative(-1.53f, -0.69f, -3.17f, -1.2f, -4.885f, -1.49f)
+            curveToRelative(-0.03f, -0.005f, -0.06f, 0.009f, -0.075f, 0.036f)
+            curveToRelative(-0.21f, 0.375f, -0.444f, 0.864f, -0.608f, 1.25f)
+            curveToRelative(-1.845f, -0.276f, -3.68f, -0.276f, -5.487f, 0f)
+            curveToRelative(-0.164f, -0.394f, -0.405f, -0.875f, -0.618f, -1.25f)
+            curveToRelative(-0.015f, -0.027f, -0.045f, -0.041f, -0.075f, -0.036f)
+            curveToRelative(-1.714f, 0.29f, -3.354f, 0.8f, -4.885f, 1.49f)
+            curveToRelative(-0.014f, 0.006f, -0.026f, 0.016f, -0.033f, 0.029f)
+            curveTo(0.533f, 9.046f, -0.32f, 13.58f, 0.099f, 18.057f)
+            curveToRelative(0.002f, 0.022f, 0.014f, 0.043f, 0.031f, 0.056f)
+            curveToRelative(2.053f, 1.508f, 4.041f, 2.423f, 5.993f, 3.03f)
+            curveToRelative(0.03f, 0.009f, 0.063f, -0.002f, 0.081f, -0.027f)
+            curveToRelative(0.462f, -0.63f, 0.873f, -1.295f, 1.226f, -1.994f)
+            curveToRelative(0.021f, -0.041f, 0.001f, -0.09f, -0.042f, -0.106f)
+            curveToRelative(-0.653f, -0.248f, -1.274f, -0.55f, -1.872f, -0.892f)
+            curveToRelative(-0.047f, -0.027f, -0.051f, -0.095f, -0.008f, -0.128f)
+            curveToRelative(0.126f, -0.094f, 0.252f, -0.192f, 0.372f, -0.291f)
+            curveToRelative(0.022f, -0.018f, 0.052f, -0.022f, 0.078f, -0.01f)
+            curveToRelative(3.928f, 1.793f, 8.18f, 1.793f, 12.061f, 0f)
+            curveToRelative(0.026f, -0.012f, 0.056f, -0.009f, 0.079f, 0.01f)
+            curveToRelative(0.12f, 0.099f, 0.246f, 0.198f, 0.373f, 0.292f)
+            curveToRelative(0.043f, 0.032f, 0.04f, 0.1f, -0.007f, 0.128f)
+            curveToRelative(-0.598f, 0.349f, -1.22f, 0.645f, -1.873f, 0.891f)
+            curveToRelative(-0.043f, 0.016f, -0.062f, 0.066f, -0.041f, 0.107f)
+            curveToRelative(0.36f, 0.698f, 0.772f, 1.363f, 1.225f, 1.993f)
+            curveToRelative(0.018f, 0.026f, 0.051f, 0.037f, 0.081f, 0.028f)
+            curveToRelative(1.961f, -0.607f, 3.95f, -1.522f, 6.002f, -3.03f)
+            curveToRelative(0.018f, -0.013f, 0.029f, -0.033f, 0.031f, -0.055f)
+            curveToRelative(0.5f, -5.177f, -0.838f, -9.674f, -3.549f, -13.66f)
+            curveToRelative(-0.006f, -0.013f, -0.018f, -0.023f, -0.032f, -0.029f)
+            close()
+            moveTo(8.02f, 15.331f)
+            curveToRelative(-1.183f, 0f, -2.157f, -1.086f, -2.157f, -2.419f)
+            curveToRelative(0f, -1.333f, 0.956f, -2.419f, 2.157f, -2.419f)
+            curveToRelative(1.211f, 0f, 2.176f, 1.095f, 2.157f, 2.419f)
+            curveToRelative(0f, 1.333f, -0.956f, 2.419f, -2.157f, 2.419f)
+            close()
+            moveTo(15.995f, 15.331f)
+            curveToRelative(-1.183f, 0f, -2.157f, -1.086f, -2.157f, -2.419f)
+            curveToRelative(0f, -1.333f, 0.956f, -2.419f, 2.157f, -2.419f)
+            curveToRelative(1.211f, 0f, 2.176f, 1.095f, 2.157f, 2.419f)
+            curveToRelative(0f, 1.333f, -0.946f, 2.419f, -2.157f, 2.419f)
+            close()
+        }
+    }.build()
 }
 
 /** The file the release brings: a tile, its name, and where it stands. */
