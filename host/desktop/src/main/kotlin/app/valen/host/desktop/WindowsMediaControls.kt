@@ -4,10 +4,7 @@ package app.valen.host.desktop
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlayerSnapshot
 import app.valen.core.Track
-import com.sun.jna.Callback
-import com.sun.jna.CallbackReference
 import com.sun.jna.Function
-import com.sun.jna.Library
 import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -16,6 +13,10 @@ import com.sun.jna.platform.win32.Guid
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.LongByReference
 import com.sun.jna.ptr.PointerByReference
+import com.sun.jna.win32.StdCallLibrary
+import com.sun.jna.win32.StdCallLibrary.StdCallCallback
+import com.sun.jna.Callback
+import com.sun.jna.CallbackReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,8 +64,9 @@ class WindowsMediaControls(
             lastError = "Valen's window has no handle yet"
             return false
         }
-        val opened = SmtcSession.open(hwnd) { button -> scope.launch { press(button) } }
-            .onFailure { lastError = it.message }
+        val opened = withContext(Dispatchers.IO) {
+            SmtcSession.open(hwnd) { button -> scope.launch { press(button) } }
+        }.onFailure { lastError = it.message }
             .getOrNull() ?: return false
         session = opened
         watch(opened)
@@ -162,10 +164,17 @@ class WindowsMediaControls(
                         connection.disconnect()
                     }
                 }
-                url.startsWith("file:") -> Files.readAllBytes(Paths.get(URI.create(url)))
-                else -> Paths.get(url).takeIf { Files.isRegularFile(it) }?.let { Files.readAllBytes(it) }
+                url.startsWith("file:") -> readLocalCover(Paths.get(URI.create(url)))
+                else -> readLocalCover(Paths.get(url))
             }
         }.getOrNull()?.takeIf { it.isNotEmpty() && it.size <= MAX_COVER_BYTES }
+
+        private fun readLocalCover(path: java.nio.file.Path): ByteArray? {
+            if (!Files.isRegularFile(path)) return null
+            val size = Files.size(path)
+            if (size <= 0L || size > MAX_COVER_BYTES) return null
+            return Files.readAllBytes(path)
+        }
     }
 }
 
@@ -199,6 +208,8 @@ internal class SmtcSession private constructor(
     private val thread: java.util.concurrent.ExecutorService,
 ) {
     private val dispatcher = thread.asCoroutineDispatcher()
+    @Volatile private var closed = false
+    private var roInitialized = false
     private var controls: Pointer? = null
     private var updater: Pointer? = null
     private var music: Pointer? = null
@@ -236,6 +247,7 @@ internal class SmtcSession private constructor(
      * `CreateRandomAccessStreamOverStream` gives Windows the random-access stream it reads.
      */
     suspend fun cover(bytes: ByteArray): Boolean = onThread {
+        if (bytes.isEmpty()) return@onThread false
         val display = updater ?: return@onThread false
         val memory = Memory(bytes.size.toLong()).apply { write(0, bytes, 0, bytes.size) }
         val stream = WinRt.shlwapi.SHCreateMemStream(memory, bytes.size) ?: return@onThread false
@@ -244,24 +256,26 @@ internal class SmtcSession private constructor(
             if (WinRt.shcore.CreateRandomAccessStreamOverStream(stream, 0, IID_RANDOM_ACCESS_STREAM.pointer, randomAccess) < 0) {
                 return@onThread false
             }
+            val ra = randomAccess.value ?: return@onThread false
             try {
                 val statics = WinRt.factory("Windows.Storage.Streams.RandomAccessStreamReference", IID_STREAM_REFERENCE_STATICS)
                 try {
                     val reference = PointerByReference()
-                    if (comCall(statics, STREAM_REFERENCE_CREATE_FROM_STREAM, randomAccess.value, reference) < 0) return@onThread false
+                    if (comCall(statics, STREAM_REFERENCE_CREATE_FROM_STREAM, ra, reference) < 0) return@onThread false
+                    val ref = reference.value ?: return@onThread false
                     try {
                         succeeded(
-                            comCall(display, UPDATER_PUT_THUMBNAIL, reference.value),
+                            comCall(display, UPDATER_PUT_THUMBNAIL, ref),
                             comCall(display, UPDATER_UPDATE),
                         )
                     } finally {
-                        comRelease(reference.value)
+                        comRelease(ref)
                     }
                 } finally {
                     comRelease(statics)
                 }
             } finally {
-                comRelease(randomAccess.value)
+                comRelease(ra)
             }
         } finally {
             comRelease(stream)
@@ -269,6 +283,7 @@ internal class SmtcSession private constructor(
     }
 
     fun close() {
+        closed = true
         runCatching {
             thread.submit<Unit> {
                 controls?.let { smtc ->
@@ -277,12 +292,25 @@ internal class SmtcSession private constructor(
                 }
                 listOf(music2, music, updater, controls).forEach { it?.let(::comRelease) }
                 music2 = null; music = null; updater = null; controls = null; handler = null
+                if (roInitialized) {
+                    roInitialized = false
+                    WinRt.combase.RoUninitialize()
+                }
             }.get(2, TimeUnit.SECONDS)
         }
-        thread.shutdown()
+        dispatcher.close()
     }
 
-    private suspend fun <T> onThread(block: () -> T): T = withContext(dispatcher) { block() }
+    private suspend fun onThread(block: () -> Boolean): Boolean {
+        if (closed) return false
+        return try {
+            withContext(dispatcher) { if (closed) false else block() }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     companion object {
         // ISystemMediaTransportControls
@@ -345,7 +373,12 @@ internal class SmtcSession private constructor(
             val session = SmtcSession(thread)
             return runCatching {
                 thread.submit<Unit> {
-                    WinRt.combase.RoInitialize(RO_INIT_MULTITHREADED)
+                    val initHr = WinRt.combase.RoInitialize(RO_INIT_MULTITHREADED)
+                    if (initHr >= 0) {
+                        session.roInitialized = true
+                    } else if (initHr != RPC_E_CHANGED_MODE) {
+                        hr(initHr, "RoInitialize")
+                    }
                     val interop = WinRt.factory("Windows.Media.SystemMediaTransportControls", IID_INTEROP)
                     val smtc = try {
                         val out = PointerByReference()
@@ -375,6 +408,7 @@ internal class SmtcSession private constructor(
         }
 
         private const val RO_INIT_MULTITHREADED = 1
+        private const val RPC_E_CHANGED_MODE = 0x80010106.toInt()
 
         private fun flag(value: Boolean) = if (value) 1 else 0
 
@@ -386,19 +420,20 @@ internal class SmtcSession private constructor(
 /** The handful of Windows Runtime entry points, and the vtable call every interface goes through. */
 internal object WinRt {
 
-    interface Combase : Library {
+    interface Combase : StdCallLibrary {
         fun RoInitialize(initType: Int): Int
+        fun RoUninitialize()
         fun RoGetActivationFactory(classId: Pointer, iid: Pointer, factory: PointerByReference): Int
         fun WindowsCreateString(text: WString, length: Int, string: PointerByReference): Int
         fun WindowsDeleteString(string: Pointer): Int
     }
 
-    interface Shlwapi : Library {
+    interface Shlwapi : StdCallLibrary {
         /** A COM stream over a copy of [bytes]; null when out of memory. */
         fun SHCreateMemStream(bytes: Pointer, length: Int): Pointer?
     }
 
-    interface Shcore : Library {
+    interface Shcore : StdCallLibrary {
         fun CreateRandomAccessStreamOverStream(stream: Pointer, options: Int, iid: Pointer, out: PointerByReference): Int
     }
 
@@ -432,7 +467,7 @@ internal object WinRt {
 /** Calls method [slot] of the COM object [obj]; returns its HRESULT. */
 internal fun comCall(obj: Pointer, slot: Int, vararg args: Any?): Int {
     val table = obj.getPointer(0)
-    val method = Function.getFunction(table.getPointer(slot.toLong() * Native.POINTER_SIZE))
+    val method = Function.getFunction(table.getPointer(slot.toLong() * Native.POINTER_SIZE), Function.ALT_CONVENTION)
     return method.invokeInt(arrayOf<Any?>(obj, *args))
 }
 
@@ -464,9 +499,9 @@ private fun hr(result: Int, what: String) {
  */
 internal class ButtonHandler(private val onButton: (Int) -> Unit) {
 
-    fun interface QueryInterface : Callback { fun invoke(self: Pointer, iid: Pointer, out: Pointer): Int }
-    fun interface RefCount : Callback { fun invoke(self: Pointer): Int }
-    fun interface Invoke : Callback { fun invoke(self: Pointer, sender: Pointer?, args: Pointer?): Int }
+    fun interface QueryInterface : StdCallCallback { fun invoke(self: Pointer, iid: Pointer?, out: Pointer?): Int }
+    fun interface RefCount : StdCallCallback { fun invoke(self: Pointer): Int }
+    fun interface Invoke : StdCallCallback { fun invoke(self: Pointer, sender: Pointer?, args: Pointer?): Int }
 
     private val accepted = setOf(
         "{00000000-0000-0000-C000-000000000046}", // IUnknown
@@ -476,7 +511,12 @@ internal class ButtonHandler(private val onButton: (Int) -> Unit) {
 
     // Held in fields: a callback JNA no longer references is collected, and its stub with it.
     private val queryInterface = QueryInterface { self, iid, out ->
-        val asked = Guid.GUID(iid).toGuidString().uppercase()
+        if (out == null) return@QueryInterface E_POINTER
+        if (iid == null) {
+            out.setPointer(0, Pointer.NULL)
+            return@QueryInterface E_NOINTERFACE
+        }
+        val asked = runCatching { Guid.GUID(iid).toGuidString().uppercase() }.getOrNull()
         if (asked in accepted) {
             out.setPointer(0, self)
             0
@@ -506,5 +546,6 @@ internal class ButtonHandler(private val onButton: (Int) -> Unit) {
 
     private companion object {
         const val E_NOINTERFACE = 0x80004002.toInt()
+        const val E_POINTER = 0x80004003.toInt()
     }
 }

@@ -60,14 +60,22 @@ class WindowsMediaControlsTest {
     @Test
     fun `a cover is read from a file path, a file uri, and nothing else odd`() {
         val png = Files.createTempFile("valen-cover", ".png")
+        val empty = Files.createTempFile("valen-cover-empty", ".png")
+        val dir = Files.createTempDirectory("valen-cover-dir")
         try {
             Files.write(png, pngBytes())
             assertNotNull(WindowsMediaControls.fetchCover(png.toString()))
             assertNotNull(WindowsMediaControls.fetchCover(png.toUri().toString()))
+            assertEquals(null, WindowsMediaControls.fetchCover(empty.toString()))
+            assertEquals(null, WindowsMediaControls.fetchCover(empty.toUri().toString()))
+            assertEquals(null, WindowsMediaControls.fetchCover(dir.toString()))
+            assertEquals(null, WindowsMediaControls.fetchCover(dir.toUri().toString()))
             assertEquals(null, WindowsMediaControls.fetchCover(png.resolveSibling("missing-valen-cover.png").toString()))
             assertEquals(null, WindowsMediaControls.fetchCover("not a cover"))
         } finally {
             Files.deleteIfExists(png)
+            Files.deleteIfExists(empty)
+            Files.deleteIfExists(dir)
         }
     }
 

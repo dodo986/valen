@@ -130,8 +130,8 @@ private fun windowRun(cli: Cli) {
             // MPRIS is a Linux bus name: Windows has no session bus, so there the media controls
             // are Windows' own (SMTC), opened on the window once it exists (below).
             val windows = app.valen.core.PlatformDirs.isWindows
-            val mpris = MprisService(coordinator, scope)
-            if (!windows && !mpris.start()) {
+            val mpris = if (!windows) MprisService(coordinator, scope) else null
+            if (mpris != null && !mpris.start()) {
                 System.err.println("valen: MPRIS unavailable: ${mpris.lastError}")
             }
             val media = if (windows) WindowsMediaControls(coordinator, scope) else null
