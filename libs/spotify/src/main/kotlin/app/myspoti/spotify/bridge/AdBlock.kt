@@ -5,36 +5,38 @@ import app.myspoti.spotify.AccountPlan
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 
 /**
- * The ad blocker refuses bundled ad/tracker hosts for the local Web Player and for Spotify
- * Connect playback sent to another device. It never acts for Premium accounts.
- *
- * The old implementation acted only while the app sends the music to
- * another device of the account through Spotify Connect (a speaker, a TV, a receiver picked in
- * the app's device list), where Spotify plays the songs and their ads on that device itself:
- * the app mutes that device for the break (its RemoteAdMute, the Connect volume command), and the
- * Web Player page that controls it is refused the ad hosts of the bundled list ([isBlocked]).
- *
- * Local playback is filtered too; the bundled rules avoid Spotify's own playback and media hosts.
+ * The ad blocker refuses bundled ad/tracker hosts and rewrites `track-playback` ad transitions
+ * for local Web Player playback and for chosen Spotify Connect devices. It never acts for Premium
+ * accounts or while mirroring another player.
  */
 object AdBlock {
     /**
-     * Whether the blocker acts locally or on the selected Connect device. Another device of the account plays ([elsewhere]), and it is the
-     * one the user sent the music to from the app ([activeId] == [chosenId]); not a Jam's device
-     * (`social-connect`) nor a Jam joined as a member ([jamMember], the host's device plays), and
-     * never on a Premium account.
+     * Whether the blocker acts: locally when not [mirroring], or on another device of the account
+     * ([elsewhere]) when it is the one the user sent music to from the app ([activeId] == [chosenId]);
+     * never on a Jam's device (`social-connect`), never when joined as a Jam member ([jamMember]),
+     * and never on a Premium account.
      */
     fun activeFor(
         elsewhere: Boolean, activeId: String?, chosenId: String?, jamMember: Boolean,
         premium: Boolean = AccountPlan.isPremium,
+        mirroring: Boolean = false,
     ): Boolean =
-        !premium && (!elsewhere || (activeId != null && activeId == chosenId &&
-            !activeId.startsWith("social-connect") && !jamMember))
+        !premium && !jamMember && (
+            (!elsewhere && !mirroring) ||
+                (elsewhere && activeId != null && activeId == chosenId && !activeId.startsWith("social-connect"))
+        )
 
     private val _active = MutableStateFlow(false)
 
-    /** The blocker acts now (see [activeFor]); set by the app as the device that plays changes. */
+    /** The blocker acts now (see [activeFor]); set by the app as the device or plan changes. */
     val active: StateFlow<Boolean> = _active.asStateFlow()
 
     /** Sets [active]: [on] is [activeFor] of the device that plays now. */
@@ -75,11 +77,81 @@ object AdBlock {
         return Rules(ads, trackers)
     }
 
-    /** Every host a rule names, for a host that filters by URL pattern before asking [isBlocked] (the desktop one). */
+    /** Every host a rule names. */
     val hosts: List<String> get() = (rules.ads + rules.trackers).map { it.host }.distinct()
 
-    /** Whether the page is refused [url]: an ad or tracker host of the list, only while the blocker is [active]. */
-    fun isBlocked(url: String): Boolean = isBlocked(url, _active.value)
+    /**
+     * CDP `Fetch.enable` URL patterns covering every rule's host and subdomains while keeping
+     * path-scoped rules (like `scdn.co/mp3-ad/` and `spotifycdn.com/cdn/js/retargeting-pixels.`)
+     * restricted to their paths so song audio and artwork are never paused.
+     */
+    fun cdpUrlPatterns(): List<String> {
+        val all = rules.ads + rules.trackers
+        val hostOnly = all.filter { it.path == null }.map { it.host }.toSet()
+        return all.filter { rule ->
+            // Drop subdomains already covered by a host-only parent rule.
+            val coveredByParent = hostOnly.any { parent ->
+                parent != rule.host && rule.host.endsWith(".$parent")
+            }
+            !coveredByParent
+        }.flatMap { rule ->
+            val suffix = if (rule.path == null) "/*" else "${rule.path}*"
+            listOf("*://${rule.host}$suffix", "*://*.${rule.host}$suffix")
+        }.distinct()
+    }
+
+    /** Whether the page is refused [url]: an ad or tracker host of the list, only while [active] and non-Premium. */
+    fun isBlocked(url: String): Boolean = isBlocked(url, _active.value && !AccountPlan.isPremium)
+
+    /**
+     * Rewrites `track-playback` state machines so any non-ad state whose `advance` transition
+     * points to an ad state advances directly to `skip_next` instead (when `skip_next` is not
+     * an ad). Returns the exact original [body] reference when unchanged.
+     */
+    fun withoutAds(body: String): String = withoutAds(body, _active.value && !AccountPlan.isPremium)
+
+    /**
+     * Shared cross-platform `track-playback` reply processor: rewrites Shape 1 ad transitions via
+     * [withoutAds], then feeds the resulting reply to [AdSchedule.record] so Shape 2 due ads
+     * are detected for pre-end bypass.
+     */
+    fun processTrackPlayback(body: String): String {
+        val rewritten = withoutAds(body)
+        AdSchedule.record(rewritten)
+        return rewritten
+    }
+
+    internal fun withoutAds(body: String, blocking: Boolean): String {
+        if (!blocking || "\"state_machine\"" !in body || !AD_HINT.containsMatchIn(body)) return body
+        return runCatching {
+            val root = Json.parseToJsonElement(body).jsonObject
+            val machine = root["state_machine"] as? JsonObject ?: return body
+            val tracks = machine["tracks"] as? JsonArray ?: return body
+            val states = machine["states"] as? JsonArray ?: return body
+            fun index(o: JsonObject?, key: String) = (o?.get(key) as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            fun stateAt(i: Int) = states.getOrNull(i) as? JsonObject
+            fun trackOf(i: Int) = index(stateAt(i), "track")?.let { tracks.getOrNull(it) as? JsonObject }
+            fun isAd(i: Int) = AdSchedule.isAdTrack(trackOf(i))
+            var changed = false
+            val newStates = states.mapIndexed { idx, el ->
+                val st = el as? JsonObject ?: return@mapIndexed el
+                if (isAd(idx)) return@mapIndexed el
+                val transitions = st["transitions"] as? JsonObject ?: return@mapIndexed el
+                val advance = transitions["advance"] as? JsonObject ?: return@mapIndexed el
+                val advIdx = index(advance, "state_index") ?: return@mapIndexed el
+                if (!isAd(advIdx)) return@mapIndexed el
+                val skipNext = transitions["skip_next"] as? JsonObject ?: return@mapIndexed el
+                val skipIdx = index(skipNext, "state_index") ?: return@mapIndexed el
+                if (isAd(skipIdx)) return@mapIndexed el
+                changed = true
+                val newTransitions = LinkedHashMap(transitions).apply { put("advance", skipNext) }
+                JsonObject(LinkedHashMap(st).apply { put("transitions", JsonObject(newTransitions)) })
+            }
+            if (!changed) return body
+            val newMachine = JsonObject(LinkedHashMap(machine).apply { put("states", JsonArray(newStates)) })
+            JsonObject(LinkedHashMap(root).apply { put("state_machine", newMachine) }).toString()
+        }.getOrDefault(body)
+    }
 
     internal fun isBlocked(url: String, blocking: Boolean): Boolean {
         if (!blocking) return false
@@ -90,5 +162,6 @@ object AdBlock {
         return rules.ads.any { it.matches(host, path) } || rules.trackers.any { it.matches(host, path) }
     }
 
+    private val AD_HINT = Regex("\"AD\"|spotify:ad:|\"is_advertisement\"|\"ad_id\"")
     private const val LIST = "/bridge/page-filter.txt"
 }

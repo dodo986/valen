@@ -1,13 +1,24 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.android
 
+import app.myspoti.spotify.AccountPlan
+import app.myspoti.spotify.bridge.AdBlock
+import app.myspoti.spotify.bridge.AdSchedule
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpotifyRelayTest {
+    @After
+    fun resetAdState() {
+        AdBlock.setActive(false)
+        AccountPlan.set(null)
+        AdSchedule.clear()
+    }
 
     @Test fun `relays playback commands, states, and play reports only`() {
         assertTrue(SpotifyRelay.isRelayed("https://gew4-spclient.spotify.com/connect-state/v1/player/command/from/a/to/b"))
@@ -99,5 +110,33 @@ class SpotifyRelayTest {
         assertTrue(SpotifySignInHandoff.readyToClose(true, WebPlayerHost.PLAYER_URL, 1_000L, 1_000L))
         assertFalse(SpotifySignInHandoff.readyToClose(true, WebPlayerHost.LOGIN_URL, 2_000L, 1_000L))
         assertTrue(SpotifySignInHandoff.readyToClose(true, WebPlayerHost.LOGIN_URL, 4_000L, 1_000L))
+    }
+
+    @Test fun `processRelayBody rewrites Shape 1 track-playback reply and records Shape 2 due ad`() {
+        AdBlock.setActive(true)
+        val url = "https://gew4-spclient.spotify.com/track-playback/v1/devices/d/state"
+
+        val shape1 = """{"state_machine":{"tracks":[{"content_type":"TRACK","metadata":{"uri":"spotify:track:1"}},{"content_type":"AD","metadata":{"uri":"spotify:ad:1"}},{"content_type":"TRACK","metadata":{"uri":"spotify:track:2"}}],"states":[{"track":0,"transitions":{"advance":{"state_index":1},"skip_next":{"state_index":2}}},{"track":1,"transitions":{}},{"track":2,"transitions":{}}]},"updated_state_ref":{"state_index":0,"paused":false}}"""
+        val rewritten = SpotifyRelay.processRelayBody(200, url, shape1)
+        assertTrue(rewritten.contains("\"advance\":{\"state_index\":2}"))
+        assertNull(AdSchedule.due.value)
+
+        val shape2 = """{"state_machine":{"tracks":[{"content_type":"TRACK","metadata":{"uri":"spotify:track:1"}},{"content_type":"AD","metadata":{"uri":"spotify:ad:1"}},{"content_type":"TRACK","metadata":{"uri":"spotify:track:2"}}],"states":[{"track":0,"transitions":{"advance":{"state_index":1},"skip_next":{"state_index":1},"show_next":{"state_index":2}}},{"track":1,"transitions":{"advance":{"state_index":2}}},{"track":2,"transitions":{}}]},"updated_state_ref":{"state_index":0,"paused":false}}"""
+        val kept = SpotifyRelay.processRelayBody(200, url, shape2)
+        assertSame(shape2, kept)
+        assertEquals("spotify:track:1", AdSchedule.due.value?.songUri)
+        assertEquals("spotify:track:2", AdSchedule.due.value?.nextUri)
+    }
+
+    @Test fun `processRelayBody leaves non-2xx, non-track-playback, and Premium replies unchanged`() {
+        AdBlock.setActive(true)
+        val url = "https://gew4-spclient.spotify.com/track-playback/v1/devices/d/state"
+        val shape1 = """{"state_machine":{"tracks":[{"content_type":"TRACK","metadata":{"uri":"spotify:track:1"}},{"content_type":"AD","metadata":{"uri":"spotify:ad:1"}},{"content_type":"TRACK","metadata":{"uri":"spotify:track:2"}}],"states":[{"track":0,"transitions":{"advance":{"state_index":1},"skip_next":{"state_index":2}}},{"track":1,"transitions":{}},{"track":2,"transitions":{}}]},"updated_state_ref":{"state_index":0,"paused":false}}"""
+
+        assertSame(shape1, SpotifyRelay.processRelayBody(500, url, shape1))
+        assertSame(shape1, SpotifyRelay.processRelayBody(200, "https://gew4-spclient.spotify.com/connect-state/v1/devices/d", shape1))
+
+        AccountPlan.set(true)
+        assertSame(shape1, SpotifyRelay.processRelayBody(200, url, shape1))
     }
 }

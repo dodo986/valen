@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.providers.spotify
 
+import app.myspoti.spotify.AccountPlan
+import app.myspoti.spotify.bridge.AdBlock
+import app.myspoti.spotify.bridge.AdSchedule
 import app.myspoti.spotify.bridge.BridgeHost
 import app.valen.core.ProviderEvent
 import app.valen.core.ProviderSignIn
@@ -18,13 +21,21 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CopyOnWriteArrayList
 
 class SpotifyProviderPlaybackTest {
+    @AfterEach
+    fun resetAdState() {
+        AdBlock.setActive(false)
+        AccountPlan.set(null)
+        AdSchedule.clear()
+    }
     private class FakeBridgeHost : BridgeHost {
         val scripts = CopyOnWriteArrayList<String>()
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 32)
@@ -164,6 +175,69 @@ class SpotifyProviderPlaybackTest {
             assertTrue(drmEvent is ProviderEvent.Failed && "protected audio" in drmEvent.message)
 
             responder.cancel()
+            collector.cancel()
+            provider.close()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `activates AdBlock for connected free session and disables on Premium or disconnect`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val host = FakeBridgeHost()
+            val signIn = object : ProviderSignIn {
+                val mutable = MutableStateFlow<SessionState>(SessionState.Connected("tester"))
+                override val state: StateFlow<SessionState> = mutable
+                override suspend fun connect() {}
+                override suspend fun disconnect() { mutable.value = SessionState.SignedOut }
+            }
+            val provider = SpotifyProvider(host, signIn, scope)
+            assertTrue(AdBlock.active.value)
+
+            AccountPlan.set(true)
+            assertFalse(AdBlock.active.value)
+
+            AccountPlan.set(false)
+            assertTrue(AdBlock.active.value)
+
+            provider.disconnect()
+            assertFalse(AdBlock.active.value)
+            provider.close()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `onAdDueBypass emits TrackEnded once without duplicate from watchPlayback`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val host = FakeBridgeHost()
+            val provider = SpotifyProvider(host, FakeSignIn(), scope)
+            val events = CopyOnWriteArrayList<ProviderEvent>()
+            val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                provider.events.collect { events += it }
+            }
+
+            host.messages.tryEmit("""{"type":"ready","version":1}""")
+            val now = System.currentTimeMillis()
+            val trackState = """{"track":{"kind":"track","uri":"spotify:track:track123","uid":"u1","name":"Song","durationMs":180000,"artists":[{"uri":"spotify:artist:1","name":"Artist"}]},"contextUri":"spotify:track:track123","next":null,"isPaused":false,"isBuffering":false,"positionMs":179000,"timestamp":$now,"restrictions":{}}"""
+            host.messages.tryEmit("""{"type":"state","state":$trackState}""")
+
+            assertTrue(provider.api.player.onAdDueBypass?.invoke("spotify:track:track123", null) == true)
+            withTimeout(2_000) {
+                while (events.isEmpty()) kotlinx.coroutines.delay(5)
+            }
+            assertEquals(listOf(ProviderEvent.TrackEnded("${ProviderId.SPOTIFY.name}:track123")), events.toList())
+
+            // Even if the page later reports that track123 stopped at its end, watchPlayback must not emit a duplicate.
+            val endedState = """{"track":{"kind":"track","uri":"spotify:track:track123","uid":"u1","name":"Song","durationMs":180000,"artists":[{"uri":"spotify:artist:1","name":"Artist"}]},"contextUri":"spotify:track:track123","next":null,"isPaused":true,"isBuffering":false,"positionMs":180000,"timestamp":$now,"restrictions":{}}"""
+            host.messages.tryEmit("""{"type":"state","state":$endedState}""")
+            kotlinx.coroutines.delay(50)
+            assertEquals(1, events.count { it is ProviderEvent.TrackEnded })
+
             collector.cancel()
             provider.close()
         } finally {

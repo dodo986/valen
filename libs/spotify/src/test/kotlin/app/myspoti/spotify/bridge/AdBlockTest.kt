@@ -5,20 +5,23 @@ import app.myspoti.spotify.AccountPlan
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
-/** The ad blocker for Spotify Connect devices: when it acts, and what the bundled list refuses then. */
+/** The ad blocker for local playback and Spotify Connect devices: when it acts, and what it filters or rewrites. */
 class AdBlockTest {
-    @AfterEach fun forget() { AdBlock.setActive(false); AccountPlan.set(null) }
+    @AfterEach fun forget() { AdBlock.setActive(false); AccountPlan.set(null); AdSchedule.clear() }
 
     private val adAudio = "https://adstudio-assets.scdn.co/mp3/d0448345e619692e0b13626ad4994d4b824f7107.mp3"
     private val tracker = "https://www.googletagmanager.com/gtm.js?id=x"
 
-    @Test fun `the blocker acts only when a remote Connect device the app sent the music to is the active player`() {
-        // The phone's own page plays (the account's player, or the listen-sync mirror): off.
+    @Test fun `the blocker acts on local playback and on a chosen Connect device`() {
         assertTrue(AdBlock.activeFor(elsewhere = false, activeId = null, chosenId = null, jamMember = false, premium = false))
         assertTrue(AdBlock.activeFor(elsewhere = false, activeId = "speaker", chosenId = "speaker", jamMember = false, premium = false))
+        assertFalse(AdBlock.activeFor(elsewhere = false, activeId = null, chosenId = null, jamMember = false, premium = false, mirroring = true))
+        assertFalse(AdBlock.activeFor(elsewhere = false, activeId = null, chosenId = null, jamMember = false, premium = true))
+        assertFalse(AdBlock.activeFor(elsewhere = false, activeId = null, chosenId = null, jamMember = true, premium = false))
         // Projected to the speaker picked in the app: on.
         assertTrue(AdBlock.activeFor(elsewhere = true, activeId = "speaker", chosenId = "speaker", jamMember = false, premium = false))
         // Another device took playback by itself (the desktop app), or none was picked here: off.
@@ -28,6 +31,37 @@ class AdBlockTest {
         assertFalse(AdBlock.activeFor(elsewhere = true, activeId = "social-connect-x", chosenId = "social-connect-x", jamMember = false, premium = false))
         assertFalse(AdBlock.activeFor(elsewhere = true, activeId = "speaker", chosenId = "speaker", jamMember = true, premium = false))
         assertFalse(AdBlock.activeFor(elsewhere = true, activeId = "speaker", chosenId = "speaker", jamMember = false, premium = true))
+    }
+
+    @Test fun `withoutAds rewrites advance to skip_next when advance points to an ad`() {
+        val body = """{"state_machine":{"tracks":[{"content_type":"TRACK","metadata":{"uri":"spotify:track:1"}},{"content_type":"AD","metadata":{"uri":"spotify:ad:1"}},{"content_type":"TRACK","metadata":{"uri":"spotify:track:2"}}],"states":[{"track":0,"transitions":{"advance":{"state_index":1},"skip_next":{"state_index":2}}},{"track":1,"transitions":{}},{"track":2,"transitions":{}}]}}"""
+        assertSame(body, AdBlock.withoutAds(body, blocking = false))
+        val rewritten = AdBlock.withoutAds(body, blocking = true)
+        assertTrue("\"advance\":{\"state_index\":2}" in rewritten, rewritten)
+    }
+
+    @Test fun `withoutAds leaves state machine unchanged when skip_next also points to an ad or when Premium`() {
+        val body = """{"state_machine":{"tracks":[{"content_type":"TRACK","metadata":{"uri":"spotify:track:1"}},{"content_type":"AD","metadata":{"uri":"spotify:ad:1"}}],"states":[{"track":0,"transitions":{"advance":{"state_index":1},"skip_next":{"state_index":1}}},{"track":1,"transitions":{}}]}}"""
+        assertSame(body, AdBlock.withoutAds(body, blocking = true))
+
+        val shape1 = """{"state_machine":{"tracks":[{"content_type":"TRACK","metadata":{"uri":"spotify:track:1"}},{"content_type":"AD","metadata":{"uri":"spotify:ad:1"}},{"content_type":"TRACK","metadata":{"uri":"spotify:track:2"}}],"states":[{"track":0,"transitions":{"advance":{"state_index":1},"skip_next":{"state_index":2}}},{"track":1,"transitions":{}},{"track":2,"transitions":{}}]}}"""
+        AdBlock.setActive(true)
+        AccountPlan.set(true)
+        assertSame(shape1, AdBlock.withoutAds(shape1))
+    }
+
+    @Test fun `processTrackPlayback clears due ad on Shape 1 rewrite and records due ad on Shape 2`() {
+        AdBlock.setActive(true)
+        val shape1 = """{"state_machine":{"tracks":[{"content_type":"TRACK","metadata":{"uri":"spotify:track:1"}},{"content_type":"AD","metadata":{"uri":"spotify:ad:1"}},{"content_type":"TRACK","metadata":{"uri":"spotify:track:2"}}],"states":[{"track":0,"transitions":{"advance":{"state_index":1},"skip_next":{"state_index":2}}},{"track":1,"transitions":{}},{"track":2,"transitions":{}}]},"updated_state_ref":{"state_index":0,"paused":false}}"""
+        val rewritten = AdBlock.processTrackPlayback(shape1)
+        assertTrue("\"advance\":{\"state_index\":2}" in rewritten)
+        assertEquals(null, AdSchedule.due.value)
+
+        val shape2 = """{"state_machine":{"tracks":[{"content_type":"TRACK","metadata":{"uri":"spotify:track:1"}},{"content_type":"AD","metadata":{"uri":"spotify:ad:1"}},{"content_type":"TRACK","metadata":{"uri":"spotify:track:2"}}],"states":[{"track":0,"transitions":{"advance":{"state_index":1},"skip_next":{"state_index":1},"show_next":{"state_index":2}}},{"track":1,"transitions":{"advance":{"state_index":2}}},{"track":2,"transitions":{}}]},"updated_state_ref":{"state_index":0,"paused":false}}"""
+        val kept = AdBlock.processTrackPlayback(shape2)
+        assertSame(shape2, kept)
+        assertEquals("spotify:track:1", AdSchedule.due.value?.songUri)
+        assertEquals("spotify:track:2", AdSchedule.due.value?.nextUri)
     }
 
     @Test fun `while the blocker is off the page is refused nothing, ads and trackers alike`() {
@@ -50,9 +84,16 @@ class AdBlockTest {
         assertTrue(AdBlock.isBlocked("https://cdn.adxcel.com/a.mp3"))
         assertTrue(AdBlock.isBlocked("https://media.amillionads.com/x.mp3"))
         assertTrue(AdBlock.isBlocked("https://audio-ak.scdn.co/mp3-ad/abc"))
-        // The trackers of the list too, on a Connect device only.
+        // The trackers of the list too.
         assertTrue(AdBlock.isBlocked(tracker))
         assertTrue(AdBlock.isBlocked("https://www.google-analytics.com/collect"))
+        assertTrue(AdBlock.isBlocked("https://sb.scorecardresearch.com/b"))
+        // Newly added ad verification and tracker domains.
+        assertTrue(AdBlock.isBlocked("https://pixel.adsafeprotected.com/jload"))
+        assertTrue(AdBlock.isBlocked("https://z.moatads.com/v1.js"))
+        assertTrue(AdBlock.isBlocked("https://cdn.doubleverify.com/dvtp_src.js"))
+        assertTrue(AdBlock.isBlocked("https://cm.g.doubleclick.net/pixel"))
+        assertTrue(AdBlock.isBlocked("https://metrics.omtrdc.net/b/ss/"))
         // Never the songs, the covers or Spotify's own endpoints (a client that never calls them stands out).
         assertFalse(AdBlock.isBlocked("https://audio-fa.scdn.co/audio/abc"))
         assertFalse(AdBlock.isBlocked("https://audio-ak.scdn.co/mp3/abc"))
@@ -67,12 +108,34 @@ class AdBlockTest {
         assertFalse(AdBlock.isBlocked("https://notadxcel.com/a.mp3"))
     }
 
-    @Test fun `a Premium account never turns it on`() {
+    @Test fun `a Premium account never turns it on and immediately disables an active blocker`() {
+        AdBlock.setActive(true)
+        assertTrue(AdBlock.isBlocked(adAudio))
         AccountPlan.set(true)
+        assertFalse(AdBlock.isBlocked(adAudio))
+        assertFalse(AdBlock.isBlocked(tracker))
         AdBlock.setActive(true)
         assertFalse(AdBlock.active.value)
         assertFalse(AdBlock.isBlocked(adAudio))
         assertFalse(AdBlock.isBlocked(tracker))
+    }
+
+    @Test fun `cdpUrlPatterns cover subdomains and keep path rules narrow`() {
+        val patterns = AdBlock.cdpUrlPatterns()
+        assertTrue("*://2mdn.net/*" in patterns)
+        assertTrue("*://*.2mdn.net/*" in patterns)
+        assertTrue("*://scdn.co/mp3-ad/*" in patterns)
+        assertTrue("*://*.scdn.co/mp3-ad/*" in patterns)
+        assertTrue("*://*.spotifycdn.com/cdn/js/retargeting-pixels.*" in patterns)
+        // Song audio & artwork on scdn.co / spotifycdn.com must never match a broad host pattern.
+        assertFalse("*://scdn.co/*" in patterns)
+        assertFalse("*://*.scdn.co/*" in patterns)
+        assertFalse("*://spotifycdn.com/*" in patterns)
+        assertFalse("*://*.spotifycdn.com/*" in patterns)
+        // Subdomains of doubleclick.net are already covered by doubleclick.net.
+        assertTrue("*://doubleclick.net/*" in patterns)
+        assertTrue("*://*.doubleclick.net/*" in patterns)
+        assertFalse("*://pubads.g.doubleclick.net/*" in patterns)
     }
 
     @Test fun `the EasyPrivacy path rule refuses the retargeting script only`() {

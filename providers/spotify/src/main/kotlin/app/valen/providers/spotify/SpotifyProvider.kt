@@ -12,7 +12,10 @@ import app.valen.core.ArtistCatalog
 import app.myspoti.api.ItemKind
 import app.myspoti.api.NowPlaying
 import app.myspoti.api.PlayerState
+import app.myspoti.spotify.AccountPlan
 import app.myspoti.spotify.SpotifyApi
+import app.myspoti.spotify.bridge.AdBlock
+import app.myspoti.spotify.bridge.AdSchedule
 import app.myspoti.spotify.bridge.BridgeHost
 import app.myspoti.spotify.bridge.PageDevice
 import app.myspoti.spotify.gql.ClientTokenStore
@@ -31,6 +34,7 @@ import app.valen.core.SocialPerson
 import app.valen.core.SocialProfile
 import app.valen.core.SocialProfileCatalog
 import app.valen.core.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +50,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.OkHttpClient
 
 /**
@@ -182,14 +187,70 @@ class SpotifyProvider(
 
     @Volatile private var playGen = 0L
     private var retryLostJob: Job? = null
+    @Volatile private var endedByAdBypassUri: String? = null
 
     override val player: StateFlow<PlayerSnapshot?> = api.player.state
         .map { it?.toSnapshot() }
         .stateIn(ownScope, SharingStarted.Eagerly, null)
 
+    private fun syncAdBlock() {
+        val connected = session.value is SessionState.Connected
+        val on = connected && AdBlock.activeFor(
+            elsewhere = api.player.playsElsewhere.value,
+            activeId = null,
+            chosenId = null,
+            jamMember = api.jam.member,
+            premium = AccountPlan.isPremium,
+            mirroring = false,
+        )
+        AdBlock.setActive(on)
+    }
+
     init {
+        val bypassTrackEnded: (String?) -> Boolean = { songUri ->
+            if (songUri != null && (songUri.startsWith("spotify:track:") || songUri.startsWith("spotify:episode:"))) {
+                val id = songUri.substringAfterLast(':')
+                endedByAdBypassUri = songUri
+                _events.tryEmit(ProviderEvent.TrackEnded("${ProviderId.SPOTIFY.name}:$id"))
+                true
+            } else {
+                false
+            }
+        }
+        api.player.onAdDueBypass = { songUri, _ -> bypassTrackEnded(songUri) }
+        api.player.onAdStuckRecovered = { songUri -> bypassTrackEnded(songUri) }
+        syncAdBlock()
+
         ownScope.launch { watchPlayback() }
         ownScope.launch { watchSession() }
+        ownScope.launch {
+            session.collect { state ->
+                if (state is SessionState.Connected) {
+                    syncAdBlock()
+                } else {
+                    AccountPlan.set(null)
+                    AdSchedule.clear()
+                    AdBlock.setActive(false)
+                }
+            }
+        }
+        ownScope.launch { api.player.playsElsewhere.collect { syncAdBlock() } }
+        ownScope.launch { AccountPlan.premium.collect { syncAdBlock() } }
+        ownScope.launch {
+            api.ready.filter { it }.collect {
+                if (session.value is SessionState.Connected) {
+                    try {
+                        api.raw.gql("accountAttributes", buildJsonObject {})
+                            .let(AccountPlan::fromAnswer)
+                            ?.let(AccountPlan::set)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                    syncAdBlock()
+                }
+            }
+        }
         // Spotify's own answer when it will not play: Orpheon's wording, shown as it is.
         ownScope.launch {
             api.player.refused.collect { _events.emit(ProviderEvent.Failed("Spotify refused to play this")) }
@@ -210,6 +271,9 @@ class SpotifyProvider(
     override suspend fun connect() = signIn.connect()
 
     override suspend fun disconnect() {
+        AccountPlan.set(null)
+        AdSchedule.clear()
+        AdBlock.setActive(false)
         social.forgetAccount()
         signIn.disconnect()
     }
@@ -223,6 +287,7 @@ class SpotifyProvider(
 
     override suspend fun play(track: Track, startMs: Long) {
         val uri = track.uri ?: "spotify:track:${track.id}"
+        endedByAdBypassUri = null
         val gen = ++playGen
         retryLostJob?.cancel()
         // A page that was just reopened (its browser was closed and is being restarted) is not
@@ -336,7 +401,13 @@ class SpotifyProvider(
             val at = before.positionAt(System.currentTimeMillis())
             val nearEnd = item.durationMs <= 0L || at >= item.durationMs - END_TOLERANCE_MS
             // The song that ended, not the one the page shows now: it may already be on another.
-            if (nearEnd) _events.emit(ProviderEvent.TrackEnded(item.toCore().key))
+            if (nearEnd) {
+                if (item.uri == endedByAdBypassUri) {
+                    endedByAdBypassUri = null
+                } else {
+                    _events.emit(ProviderEvent.TrackEnded(item.toCore().key))
+                }
+            }
         }
     }
 

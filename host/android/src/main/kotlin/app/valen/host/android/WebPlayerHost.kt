@@ -32,6 +32,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.spotify.bridge.BridgeHost
 import app.myspoti.spotify.bridge.PageAuth
 import app.myspoti.spotify.bridge.PageDevice
@@ -60,8 +61,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *   desktop Chrome ([BrowserIdentity]), switched back as soon as Spotify hands the page to the
  *   player. Spotify patched in-app sign-ins, so the sign-in's e-mail-code requests leave from the
  *   app instead of the WebView ([LoginTransport], Revera's fix at c0b705c).
- * - Trimmed against Orpheon's host: no native engine, no ad blocking, no account profiles, no media
- *   proxy. The page here is the player.
+ * - Trimmed against Orpheon's host: no native engine, no account profiles, no media proxy.
+ *   The page here is the player, with bundled ad/tracker host filtering via [AdBlock].
  */
 class WebPlayerHost(private val context: Context) : BridgeHost {
     private val appContext = context.applicationContext
@@ -369,6 +370,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val uri = request.url
                 val url = uri.toString()
+                if (AdBlock.isBlocked(url)) {
+                    Log.d(LOG, "adblock blocked request ${url.substringBefore('#').substringBefore('?').take(120)}")
+                    return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                }
                 if (request.method == "POST" && licenseLimited() && url.contains(LICENSE_PATH)) {
                     if (heldLicenses++ == 0) Log.w(LOG, "audio licence requests answered locally while Spotify is limiting")
                     val left = ((_licenseLimitedUntil.value - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(1)

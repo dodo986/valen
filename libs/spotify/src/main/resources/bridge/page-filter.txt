@@ -1,7 +1,7 @@
 # What the Web Player page is refused (app.myspoti.spotify.bridge.AdBlock).
 #
-# Both sections apply only while the ad blocker acts: the music sent from the app to another
-# device of the account through Spotify Connect. The phone's own page is refused nothing.
+# Both sections apply while the ad blocker acts: local Web Player playback or music sent from the
+# app to a chosen Spotify Connect device on a free account. Premium accounts are refused nothing.
 # One rule a line: a host (its subdomains too), or a host followed by a path prefix.
 #
 # Sources, rules kept only when they name a Spotify Web Player host or path, or an ad host the
@@ -29,15 +29,29 @@ scdn.co/mp3-ad/             # uAssets filters-2020.txt
 2mdn.net                    # uAssets filters-2020.txt (its media), EasyList adservers (the rest); replaces s0.2mdn.net
 adxcel.com                  # uAssets filters-2020.txt
 amillionads.com             # uAssets filters-2020.txt
+doubleclick.net             # EasyList / Myspoti (covers pubads/securepubads/googleads/cm.g/stats.g)
 pubads.g.doubleclick.net    # Myspoti
 securepubads.g.doubleclick.net # Myspoti
 googleads.g.doubleclick.net # Myspoti
+googlesyndication.com       # EasyList adservers (covers pagead2/tpc)
 pagead2.googlesyndication.com # Myspoti
 imasdk.googleapis.com       # Myspoti; also EasyList adservers
+adsafeprotected.com         # EasyList adservers (IAS ad verification)
+moatads.com                 # EasyList adservers (Moat ad verification)
+doubleverify.com            # EasyList adservers (DoubleVerify ad verification)
+adnxs.com                   # EasyList adservers (AppNexus/Xandr)
+rubiconproject.com          # EasyList adservers
+pubmatic.com                # EasyList adservers
+openx.net                   # EasyList adservers
+criteo.com                  # EasyList adservers
+criteo.net                  # EasyList adservers
 
 [trackers]
 googletagmanager.com        # Myspoti
 google-analytics.com        # Myspoti
 scorecardresearch.com       # Myspoti
 fastly-insights.com         # Myspoti
+omtrdc.net                  # EasyPrivacy (Adobe Analytics)
+demdex.net                  # EasyPrivacy (Adobe Audience Manager)
+bounceexchange.com          # EasyPrivacy
 spotifycdn.com/cdn/js/retargeting-pixels. # EasyPrivacy easyprivacy_specific.txt

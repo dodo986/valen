@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.cdp
 
+import app.myspoti.spotify.AccountPlan
 import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.spotify.bridge.BridgeHost
+import app.myspoti.spotify.bridge.MediaManifests
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,15 +16,19 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -34,6 +40,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -252,20 +259,88 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                 "Runtime.bindingCalled" ->
                     if (params["name"]?.jsonPrimitive?.content == binding) incoming.trySend(params["payload"]!!.jsonPrimitive.content)
                 "Fetch.requestPaused" -> {
-                    val requestId = params["requestId"]!!.jsonPrimitive.content
-                    val request = params["request"]!!.jsonObject
-                    val url = request["url"]!!.jsonPrimitive.content
-                    // The device registration goes through as the Web Player sends it (see
-                    // DeviceRegistration.withDeviceName): the desktop host keeps the browser's own name.
-                    val reply = if (AdBlock.isBlocked(url)) {
-                        buildJsonObject { put("id", ids.incrementAndGet()); put("method", "Fetch.failRequest"); putJsonObject("params") { put("requestId", requestId); put("errorReason", "BlockedByClient") } }
-                    } else {
-                        buildJsonObject { put("id", ids.incrementAndGet()); put("method", "Fetch.continueRequest"); putJsonObject("params") { put("requestId", requestId) } }
+                    val requestId = params["requestId"]?.jsonPrimitive?.contentOrNull ?: return
+                    val request = params["request"]?.jsonObject ?: return
+                    val url = request["url"]?.jsonPrimitive?.contentOrNull ?: return
+                    val method = request["method"]?.jsonPrimitive?.contentOrNull ?: "GET"
+                    val statusCode = params["responseStatusCode"]?.jsonPrimitive?.intOrNull
+                    val hasResponseStage = statusCode != null || params["responseErrorReason"] != null
+                    if (!hasResponseStage) {
+                        // The device registration goes through as the Web Player sends it (see
+                        // DeviceRegistration.withDeviceName): the desktop host keeps the browser's own name.
+                        val reply = if (AdBlock.isBlocked(url)) {
+                            buildJsonObject { put("id", ids.incrementAndGet()); put("method", "Fetch.failRequest"); putJsonObject("params") { put("requestId", requestId); put("errorReason", "BlockedByClient") } }
+                        } else {
+                            buildJsonObject { put("id", ids.incrementAndGet()); put("method", "Fetch.continueRequest"); putJsonObject("params") { put("requestId", requestId) } }
+                        }
+                        webSocket.send(reply.toString())
+                        return
                     }
-                    webSocket.send(reply.toString())
+                    val shouldInspect = AdBlock.active.value && !AccountPlan.isPremium &&
+                        params["responseErrorReason"] == null &&
+                        statusCode != null && statusCode in 200..299 &&
+                        statusCode != 204 && statusCode != 205 &&
+                        !method.equals("OPTIONS", ignoreCase = true) &&
+                        !method.equals("HEAD", ignoreCase = true) &&
+                        url.contains("/track-playback/")
+                    if (!shouldInspect) {
+                        continueResponse(webSocket, requestId)
+                        return
+                    }
+                    val responseHeaders = params["responseHeaders"]?.jsonArray
+                    pump.launch {
+                        try {
+                            val bodyReply = send(webSocket, "Fetch.getResponseBody", buildJsonObject { put("requestId", requestId) })
+                            val rawBody = bodyReply["body"]?.jsonPrimitive?.contentOrNull ?: ""
+                            val decoded = if (bodyReply["base64Encoded"]?.jsonPrimitive?.booleanOrNull == true) {
+                                String(Base64.getDecoder().decode(rawBody), Charsets.UTF_8)
+                            } else {
+                                rawBody
+                            }
+                            MediaManifests.record(decoded)
+                            val rewritten = AdBlock.processTrackPlayback(decoded)
+                            if (rewritten !== decoded) {
+                                val encoded = Base64.getEncoder().encodeToString(rewritten.toByteArray(Charsets.UTF_8))
+                                val filteredHeaders = buildJsonArray {
+                                    responseHeaders?.forEach { h ->
+                                        val obj = h as? JsonObject ?: return@forEach
+                                        val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                                        if (!name.equals("content-length", ignoreCase = true) &&
+                                            !name.equals("content-encoding", ignoreCase = true) &&
+                                            !name.equals("transfer-encoding", ignoreCase = true)
+                                        ) {
+                                            add(obj)
+                                        }
+                                    }
+                                }
+                                webSocket.send(buildJsonObject {
+                                    put("id", ids.incrementAndGet())
+                                    put("method", "Fetch.fulfillRequest")
+                                    putJsonObject("params") {
+                                        put("requestId", requestId)
+                                        put("responseCode", statusCode)
+                                        put("responseHeaders", filteredHeaders)
+                                        put("body", encoded)
+                                    }
+                                }.toString())
+                            } else {
+                                continueResponse(webSocket, requestId)
+                            }
+                        } catch (_: Throwable) {
+                            runCatching { continueResponse(webSocket, requestId) }
+                        }
+                    }
                 }
                 "Page.loadEventFired" -> loads.tryEmit(Unit)
             }
+        }
+
+        private fun continueResponse(webSocket: WebSocket, requestId: String) {
+            webSocket.send(buildJsonObject {
+                put("id", ids.incrementAndGet())
+                put("method", "Fetch.continueResponse")
+                putJsonObject("params") { put("requestId", requestId) }
+            }.toString())
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -295,6 +370,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             http: OkHttpClient = defaultHttp,
             startUrl: String = "https://open.spotify.com/",
             binding: String = BINDING,
+            trackPlaybackUrlPattern: String = "https://*.spotify.com/track-playback/*",
         ): CdpHost {
             val targets = withContext(Dispatchers.IO) {
                 http.newCall(Request.Builder().url("$cdpUrl/json/list").build()).execute().use { it.body.string() }
@@ -319,8 +395,16 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                 host.send("Runtime.addBinding", buildJsonObject { put("name", binding) })
                 host.send("Fetch.enable", buildJsonObject {
                     put("patterns", buildJsonArray {
-                        AdBlock.hosts.forEach { h -> add(buildJsonObject { put("urlPattern", "*://$h/*") }) }
-                        add(buildJsonObject { put("urlPattern", "*/track-playback/v1/devices") })
+                        AdBlock.cdpUrlPatterns().forEach { pattern ->
+                            add(buildJsonObject {
+                                put("urlPattern", pattern)
+                                put("requestStage", "Request")
+                            })
+                        }
+                        add(buildJsonObject {
+                            put("urlPattern", trackPlaybackUrlPattern)
+                            put("requestStage", "Response")
+                        })
                     })
                 })
                 return host

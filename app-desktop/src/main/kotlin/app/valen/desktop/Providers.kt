@@ -291,6 +291,10 @@ private suspend fun soundCloudSession(hosts: DesktopHosts): SoundcloudSession? {
 private suspend fun buildSpotify(hosts: DesktopHosts, scope: CoroutineScope): MusicProvider {
     val host = hosts.spotify()
     val provider = SpotifyProvider(host, hosts.spotifySignIn, scope)
+    provider.api.player.reloadHost = {
+        provider.api.onPageStarting()
+        host.reload()
+    }
     // `VALEN_SPOTIFY_LOG=1` prints the Web Player bridge's own lines: a refusal, a device that
     // never joined, a call that timed out. Off in a normal run.
     if (System.getenv("VALEN_SPOTIFY_LOG") != null) {

@@ -17,8 +17,10 @@ import android.util.Log
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.spotify.bridge.DeviceRegistration
 import app.myspoti.spotify.bridge.IpFamily
+import app.myspoti.spotify.bridge.MediaManifests
 import app.myspoti.spotify.bridge.PageAuth
 import app.myspoti.spotify.bridge.PageDevice
 import app.myspoti.spotify.bridge.RelayRoute
@@ -302,7 +304,9 @@ internal class SpotifyRelay(
         if (method == "DELETE" && it.code in 200..299 && url.contains("/track-playback/v1/devices/")) {
             devices.deregistered(url)
         }
-        reply(id, doc, it.code, responseHeaders(it.headers), text)
+        val replyText = processRelayBody(it.code, url, text)
+        if (replyText !== text) Log.i(TAG, "adblock: rewrote track-playback state machine to skip ad transition")
+        reply(id, doc, it.code, responseHeaders(it.headers), replyText)
     }
 
     private fun sayGoodbye(registrationUrl: String, headers: Headers, old: String, seq: Long) {
@@ -406,6 +410,17 @@ internal class SpotifyRelay(
 
         internal fun isRelayed(url: String): Boolean =
             (RELAYED.containsMatchIn(url) || REPORTS.containsMatchIn(url)) && !NOT_RELAYED.containsMatchIn(url)
+
+        /**
+         * Inspects a relayed response and, for successful `track-playback` replies, records its
+         * media manifests and applies [AdBlock.processTrackPlayback] (state-machine ad rewriting
+         * and [app.myspoti.spotify.bridge.AdSchedule] tracking).
+         */
+        internal fun processRelayBody(status: Int, url: String, text: String): String {
+            if (status !in 200..299 || !url.contains("/track-playback/")) return text
+            MediaManifests.record(text)
+            return AdBlock.processTrackPlayback(text)
+        }
 
         internal fun acceptLanguage(tags: List<String>): String = tags.filter { it.isNotBlank() }
             .mapIndexed { i, tag -> if (i == 0) tag else "$tag;q=0.${maxOf(1, 10 - i)}" }
