@@ -1,69 +1,179 @@
-![the valen tag, drawn stroke by stroke](docs/readme/hero.svg)
-
-# NOT READY TO USE, YET.
-
-![linux + android · kotlin · compose multiplatform · spotify · youtube music · soundcloud · gpl-3.0](docs/readme/badges.svg)
-
-[JOIN THE DISCORD](https://discord.gg/cEhFcZrGNc)
-
 <p align="center">
-  <em>One player for Linux, Windows and Android — Spotify, YouTube Music, and SoundCloud in a single app.</em>
+  <img src="docs/readme/hero.svg" alt="Valen — drawn stroke by stroke" width="100%" />
 </p>
 
-Valen is a music player written once in Kotlin for Linux, Windows and Android. One queue, one now-playing screen, one library. You can throw a Spotify track between a SoundCloud set and a YouTube Music album without caring where each file came from—unless you actually want to check.
+<p align="center">
+  <strong>One music player for Linux, Windows, and Android — Spotify, YouTube Music, and SoundCloud behind a single queue.</strong>
+</p>
 
-Check out the [Roadmap (TODO.md)](TODO.md) to see what's coming next.
+<p align="center">
+  <a href="https://github.com/dodo986/valen/releases">
+    <img src="https://img.shields.io/github/v/release/dodo986/valen?include_prereleases&style=for-the-badge&label=release&color=FFA6C2&labelColor=111013" alt="Latest release" />
+  </a>
+  <a href="#install">
+    <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20Android-FFA6C2?style=for-the-badge&labelColor=111013" alt="Platforms: Linux, Windows, Android" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-GPL--3.0-FFA6C2?style=for-the-badge&labelColor=111013" alt="License: GPL-3.0" />
+  </a>
+  <a href="https://discord.gg/cEhFcZrGNc">
+    <img src="https://img.shields.io/badge/discord-join%20the%20server-FFA6C2?style=for-the-badge&logo=discord&logoColor=white&labelColor=111013" alt="Join Discord" />
+  </a>
+</p>
 
-## three services, one queue
+<p align="center">
+  <a href="#screenshots">Screenshots</a> &nbsp;·&nbsp;
+  <a href="#features">Features</a> &nbsp;·&nbsp;
+  <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="#how-it-works">How It Works</a> &nbsp;·&nbsp;
+  <a href="#build-from-source">Build from Source</a> &nbsp;·&nbsp;
+  <a href="TODO.md">Roadmap</a>
+</p>
 
-![a marker line with a drip](docs/readme/divider.svg)
+> [!NOTE]
+> **Valen is in active alpha.** It runs daily across desktop and Android and updates frequently, though rough edges still turn up. Bug reports and ideas are welcome in [Issues](https://github.com/dodo986/valen/issues) or on [Discord](https://discord.gg/cEhFcZrGNc).
 
-The queue belongs to Valen. Spotify, YouTube Music, and SoundCloud sit behind a single interface, so the UI doesn't care which backend is active and no service gets to hijack your queue. Each service plays one track at a time, in the exact order you lined them up.
+<p align="center">
+  <img src="docs/readme/screens/home-desktop.jpg" alt="Valen desktop Home screen showing the widget hub, connected playlists, and floating liquid-glass player dock" width="100%" />
+  <br />
+  <sub><b>Home on desktop</b> — personalized mixes, listening pulse, mood presets, scrollable playlists, and an adaptive accent pulled straight from the playing cover.</sub>
+</p>
 
-Playback runs through each service's **own official player** (Spotify Web Player in a headless bundled Chrome instance on desktop, the YouTube Music web app, and SoundCloud's streams). No DRM is bypassed, Valen never asks for your passwords, and it doesn't store credentials. On desktop, signing in opens the service's login page in your normal default browser and imports the session cookies (`sp_dc`, YouTube Music cookies, or SoundCloud `oauth_token`) into a private local store (`0600`, under `~/.local/share/valen` on Linux and `%APPDATA%\Valen` on Windows). Likes, the queue and playlists created in Valen stay local. Adding a song to a playlist from a connected service also adds it to the original playlist, using your account’s edit permissions.
+<p align="center">
+  <img src="docs/readme/divider.svg" alt="" width="100%" />
+</p>
+
+Valen is written once in Kotlin and Jetpack Compose Multiplatform for Linux, Windows, and Android. Instead of letting each streaming app trap your library and queue in its own silo, Valen owns the queue itself: drop a Spotify track between a SoundCloud upload, a YouTube Music album, and a local FLAC, and everything plays in order from one stage.
+
+Playback runs through each service's **official player** using your own session — Valen never asks for passwords, never stores credentials, and never circumvents DRM.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/readme/screens/now-playing-desktop.jpg" alt="Valen Now Playing stage on desktop with word-synced lyrics and handwritten marker-pen annotations" width="100%" />
+  <br />
+  <sub><b>Now Playing & Lyrics</b> — full-bleed cover art taped to the wall alongside word-synced lyrics with animated marker-pen highlights and tap-to-seek.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/readme/screens/desktop-sound-search.jpg" alt="Valen Sound Notebook with 10-band EQ and Unified Search across Spotify, YouTube Music, SoundCloud, and local files" width="100%" />
+  <br />
+  <sub><b>Sound Notebook & Unified Search</b> — live 10-band EQ with handwritten change notes (left) and unified search across Spotify, YT Music, SoundCloud, and Device files (right).</sub>
+</p>
+
+<p align="center">
+  <img src="docs/readme/screens/desktop-playlists-profile.jpg" alt="Valen Playlists shelf and Profile view with 3D CRT TV avatar, stats, and public playlists" width="100%" />
+  <br />
+  <sub><b>Playlists & Profile</b> — combined local, imported, and cloud playlists (left) alongside your editorial profile, custom 3D CRT TV avatar, and top artists (right).</sub>
+</p>
+
+<p align="center">
+  <img src="docs/readme/screens/phones-showcase.jpg" alt="Valen on phone: Home with unified bottom island, Now Playing, Word-Synced Lyrics, and Your Week recap" width="100%" />
+  <br />
+  <sub><b>Adaptive phone layout</b> — Home with the unified bottom island and mini player, full-screen Now Playing, word-synced lyrics, and <em>Your week</em> story recaps.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/readme/divider.svg" alt="" width="100%" />
+</p>
+
+## Features
+
+### Playback & Queue
+- **One app-owned queue.** Mix Spotify, YouTube Music, SoundCloud, and local files freely — drag to reorder, start track radio, set a sleep timer, or pick up the exact paused queue and timestamp on the next launch.
+- **Offline downloads & smart cache.** Save individual tracks or whole playlists from any song menu, and let Valen automatically cache YouTube Music and SoundCloud plays (capped at 3 GB on desktop, 1.5 GB on Android; long podcasts are skipped so they don't evict your music). An auto-maintained **Offline** playlist tracks everything currently kept on disk.
+- **Native OS media controls.** Integrates with Linux MPRIS (`playerctl`, lock screen, media keys), Windows SMTC (media flyout and lock-screen controls), and Android's foreground media session.
+
+### Library, Discovery & Social
+- **Cross-service playlists & two-way sync.** Paste a Spotify, YouTube Music, or SoundCloud link, or browse playlists from your connected accounts. Playable tracks stay exact while missing ones match strictly across other services (no bad covers or mislabeled remixes). Adding, removing, renaming, or creating a cloud playlist syncs back to the source service using your account permissions.
+- **Personalized Home & Taste Tuner.** Daily Mixes, Artist Mixes, Moods, and *For You* rankings learn from your onboarding picks, full listens, and early skips — or toggle **Private Mode** when you don't want a session logged.
+- **Unified artists & social profiles.** Artist pages merge catalogs and metadata from Spotify and YouTube Music into one view. Customize your profile's 3D CRT TV avatar and banner, browse *Your week* recaps, and view cross-service followers and following lists.
+
+### Sound & Lyrics
+- **The Sound Notebook.** Shape audio with 16 presets (including *Slowed + reverb*, *Nightcore*, *Concert hall*, *8D*, *Lo-fi*, and *Underwater*), a 10-band EQ (plus an Astra-compatible parametric EQ & AutoEQ engine under the hood), independent speed and pitch (or turntable lock), convolution/Freeverb reverb, echo, stereo width, compressor, and peak limiter. Runs through `ffplay` filters on desktop and real-time ExoPlayer DSP on Android; DRM-locked Spotify streams leave the notebook locked cleanly.
+- **Word-synced lyrics.** Pulls timed lyrics from **Lyprio** (with **LiriQo** fallback), **Spotify** (when already active), and **LRCLIB**, highlights lines and individual words as they're sung, lets you tap any line to seek, and scribbles marker-pen strokes onto sung words.
+
+### Desktop & Updates
+- **Customizable Discord Rich Presence.** Enabled out of the box (toggleable in *Settings → Discord*) with a live card preview — customize both text lines, member-list text, cover & badge, time bar, pause behavior, and up to two buttons.
+- **Verified self-updates.** Pulls releases straight from GitHub Releases and verifies sizes and SHA-256 checksums before applying: self-replacing Linux AppImage, silent Windows `.exe` installer, and one-tap Android APK updates.
+
+<p align="center">
+  <img src="docs/readme/divider.svg" alt="" width="100%" />
+</p>
+
+## Install
+
+Download the latest release for your platform from [GitHub Releases](https://github.com/dodo986/valen/releases):
+
+| Platform | Package | Notes |
+| --- | --- | --- |
+| **Windows (x64)** | `Valen-<version>-x64.exe` | Bundles Chrome (Widevine) and FFmpeg — nothing extra to install; updates silently in-app. |
+| **Linux (AppImage, x86_64)** | `Valen-<version>-x86_64.AppImage` | Bundles Chrome for Spotify; requires `ffmpeg` (`ffplay`) on `PATH`. Self-replaces on update. |
+| **Linux (Debian / Ubuntu)** | `Valen-<version>-amd64.deb` | Install with `sudo apt install ./Valen-*.deb`. Requires `ffmpeg` (and Chrome/Chromium for Spotify). |
+| **NixOS / Nix Flake** | `nix run github:dodo986/valen` | Wraps the release AppImage with Nixpkgs Chrome, FFmpeg, and CA certificates; updates via `nix flake update`. |
+| **Android** | `Valen-<version>.apk` | Supports Spotify, YouTube Music, SoundCloud, and local audio; updates in one tap. |
+
+> [!TIP]
+> On Wayland or tiling window managers (Hyprland, niri, sway), Valen automatically configures AWT non-reparenting on startup so Compose resizes cleanly to your window frame.
+
+## How It Works
 
 <details>
-<summary><b>how does it work??</b></summary>
+<summary><b>Under the hood: players, sign-in, and DRM boundaries</b></summary>
 
-- **Spotify** runs through its official Web Player via Chrome DevTools on desktop, and in a WebView on Android (the sign-in is Spotify's own page; Valen never sees the password). A build can leave it out with `valen.android.spotify=false`, and then Spotify tracks fall back to YouTube Music or SoundCloud. Since the Spotify web player pauses if it thinks the tab is hidden, desktop Valen spoofs window focus so you can keep it in the background.
-- **YouTube Music and SoundCloud** run natively on both platforms without a browser: [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) grabs the stream URL, and `ffplay` handles audio on desktop while ExoPlayer takes care of it on Android. A desktop needs FFmpeg (`ffplay`) on `PATH`; the Windows installer carries its own Chrome for Spotify, so nothing else has to be installed.
-- **Spotify streams are never downloaded.** The audio is DRM-protected and Spotify actively flags bulk fetching. If you save a Spotify track for offline use, Valen grabs the matching recording from YouTube Music (or SoundCloud as a fallback) using strict track-matching rules.
-- **Encrypted HLS tracks on SoundCloud are skipped in search** rather than decrypted. Valen will offer the same song from another service instead.
+- **Spotify:** Plays via the official Spotify Web Player inside an isolated headless Chrome instance controlled over CDP (`127.0.0.1:9333`) on desktop, and inside an Android WebView with a focused sign-in relay (`LoginTransport`) on Android. Android builds can also omit Spotify completely with `-Pvalen.android.spotify=false`, falling back to matching YouTube Music or SoundCloud recordings.
+- **YouTube Music & SoundCloud:** Play natively on both desktop and Android with zero browser overhead — [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) and SoundCloud's public client API resolve streams, which play via `ffplay` on desktop and ExoPlayer on Android.
+- **Sessions & privacy:** On desktop, clicking *Connect* opens the service's login page in your regular browser (or Valen's browser on Windows) and imports session cookies (`sp_dc`, YouTube Music cookies, or SoundCloud `oauth_token`) into a private local store (`0600` permissions in `~/.local/share/valen/sessions.json` on Linux, `%APPDATA%\Valen` on Windows). Valen never asks for or stores passwords.
+- **No DRM circumvention:** Spotify streams are never downloaded or processed through Valen's audio effects; saving a Spotify track for offline playback fetches the matching recording from YouTube Music (or SoundCloud) using strict duration and version matching. Encrypted SoundCloud HLS tracks are skipped rather than decrypted.
 
 </details>
 
-## the wall
+## Build from Source
 
-![home on a wide window: a greeting, the playing song, the services](docs/readme/screens/home-desktop.jpg)
+<details>
+<summary><b>Development setup, tests, and packaging commands</b></summary>
 
-<p align="center"><sub>Home screen on desktop, pulling colors from the current cover art.</sub></p>
+Valen keeps its JDK 21, Android SDK, Gradle home, and test Chrome local inside `.tools/`. Source `scripts/env.sh` before running Gradle in a fresh shell:
 
-![home, now playing, lyrics and your week on a phone](docs/readme/screens/phones-a.jpg)
+```bash
+source scripts/env.sh
 
-![a marker line with a drip](docs/readme/divider.svg)
+# Run the desktop app
+./gradlew :app-desktop:run
 
-## the small things
+# Run core & UI test suites (fake services, no network)
+./gradlew :core:jvmTest :ui:jvmTest
 
-- **Downloads.** Save any playlist or individual track right from its menu.
-- **Playlists.** Playlists live inside Valen. Paste a Spotify, YouTube Music, or SoundCloud link—or pull from a connected account—and Valen keeps the exact playable tracks, matches the rest across other services, and flags anything it couldn't find instead of playing a bad cover or remix. Re-importing updates the list in place without wiping your manual edits, and additions, removals, renames, and new cloud playlists are confirmed on the original service before updating locally. Songs from another service are matched to the same recording in the destination catalogue. Sign-in, permission or matching failures are shown instead of silently saving only in Valen.
-- **Disk caching.** YouTube Music and SoundCloud streams cache as you listen, and the next track pre-fetches automatically so replays start instantly. Cache caps at 3 GB on desktop and 1.5 GB on Android, evicting the oldest plays first.
-- **Offline mode.** Valen automatically maintains an "Offline" playlist containing everything currently cached or downloaded on your device. It shows up once you have a song saved, disappears if you clear everything, and can be hidden under Settings → Downloads.
-- **Local files.** Play your local audio files and mix them directly into playlists alongside cloud tracks.
-- **Self-updating.** Both clients pull updates straight from GitHub Releases. The Linux AppImage swaps itself out for the next launch, the Windows installer runs after Valen has closed, and the Android app downloads and triggers the installer in one tap. Everything is verified via SHA-256 before applying. See [RELEASING.md](RELEASING.md).
-- **Unified artist pages.** Artist views combine metadata and catalogs from Spotify and YouTube Music into one page.
-- **Discord.** Your profile says what you're playing, from the first launch (Settings → Discord turns it off), and everything on that card is yours to set — the two lines (with the song's title, artist, album, service, queue place or the line being sung filled in), what the member list says, the cover and Valen's mark, the time bar, what happens when you pause, and two buttons. Settings → Discord previews the card as you change it; Discord draws the buttons for other people only.
-- **Recommendations & Radio.** Home mixes, artist mixes, and "For You" rankings adapt based on your onboarding picks, listen duration, and early skips. Hit "Start radio" on any track to keep similar music rolling.
+# Build Android release APK (app-android/build/outputs/apk/release/)
+./gradlew :app-android:assembleRelease
 
-![a marker line with a drip](docs/readme/divider.svg)
+# Build Linux packages
+./gradlew :app-desktop:packageDeb
+./gradlew :app-desktop:packageAppImage && ./scripts/appimage.sh
+```
 
-## credit
+On Windows, stage Chrome/FFmpeg and build the WiX-wrapped installer with:
 
-Valen is licensed under GPL-3.0. It builds on a lot of great open-source work (see [`NOTICE`](NOTICE) for full details):
+```powershell
+powershell -File scripts/windows-chrome.ps1
+powershell -File scripts/windows-ffmpeg.ps1
+./gradlew :app-desktop:packageExe
+```
+
+See [`packaging/README.md`](packaging/README.md), [`RELEASING.md`](RELEASING.md), [`docs/design-spec.md`](docs/design-spec.md), and [`docs/provider-contract.md`](docs/provider-contract.md) for deeper architecture and release notes.
+
+</details>
+
+## Credits & License
+
+Valen is licensed under the **GNU General Public License v3.0** ([`LICENSE`](LICENSE)). See [`NOTICE`](NOTICE) for full component notices and attributions.
 
 - **[Orpheon](https://github.com/kota-zo/Orpheon)** — Spotify Web Player plumbing, hidden-page scripts, YouTube Music integration, and the base immersive UI style (GPL-3.0).
-- **[Mochy Music](https://github.com/realidkroo/Mochy-Music)** — UI inspiration: tight semi-bold typography, full-bleed fading covers, ambient backdrops, liquid glass, the floating capsule player, queue layout, and playlist-matching logic (GPL-3.0; all code in Valen is written from scratch).
+- **[Revera](https://github.com/caruno-git/Revera)** — Android Spotify sign-in relay and cross-service social profile approach (GPL-3.0).
+- **[Mochy Music](https://github.com/realidkroo/Mochy-Music)** — UI inspiration: tight semi-bold typography, taped full-bleed covers, ambient backdrops, liquid glass, floating capsule bars, queue layout, and track-matching logic (GPL-3.0; implemented from scratch in Valen).
 - **[Metrolist](https://github.com/mostafaalagamy/Metrolist)** — Lyrics handling and the ported Lyprio lyrics provider (GPL-3.0).
 - **[Astra](https://github.com/Boof2015/astra)** — Parametric EQ filter model, presets, and AutoEQ parsing (GPL-3.0).
+- **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — YouTube stream resolution (GPL-3.0).
 
 Valen is not affiliated with Spotify AB, Google/YouTube, or SoundCloud.
 
