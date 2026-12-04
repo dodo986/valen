@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>One music player for Linux, Windows, and Android — Spotify, YouTube Music, and SoundCloud behind a single queue.</strong>
+  <strong>One music player for Linux, Windows, and Android. Compatible with Spotify, YouTube Music and SoundCloud.</strong>
 </p>
 
 <p align="center">
@@ -34,11 +34,11 @@
 </p>
 
 > [!NOTE]
-> **Active alpha.** Valen works daily on desktop and Android and updates often, though rough edges still turn up — feedback is welcome in [Issues](https://github.com/dodo986/valen/issues) or [Discord](https://discord.gg/cEhFcZrGNc).
+> **Active alpha.** Valen works natively on desktop and Android and with frequent updates however, issues may still appear, if they do report them here [Issues](https://github.com/dodo986/valen/issues) or [Discord](https://discord.gg/cEhFcZrGNc).
 
-Valen is written once in Kotlin and Compose Multiplatform. Drop a Spotify track between a SoundCloud upload, a YouTube Music album, and a local audio file — Valen owns the queue and plays everything through each service's official player, with no passwords stored and no DRM bypassed.
+Valen is made with Kotlin and Compose Multiplatform. Mix and match between different providers within the same queue and everything plays through each service's official player with no passwords stored and no DRM bypassed.
 
-## Some Preview
+## Preview
 
 <p align="center">
   <img src="docs/readme/screens/card-desktop.jpg" alt="Valen desktop preview: Home widget hub and Now Playing with word-synced lyrics" width="100%" />
@@ -62,13 +62,13 @@ Valen is written once in Kotlin and Compose Multiplatform. Drop a Spotify track 
 
 ## Highlights
 
-- **One app-owned queue** — mix Spotify, YouTube Music, SoundCloud, and local files freely with drag reorder, track radio, sleep timer, and session restore.
-- **Offline downloads & smart cache** — save tracks or playlists, plus automatic caching (3 GB desktop / 1.5 GB Android, skipping long podcasts) and an auto-maintained **Offline** list.
-- **Playlists & two-way cloud sync** — paste any link or browse account lists; missing tracks match strictly across services, and cloud edits sync back using your permissions.
-- **Sound Notebook** — 16 presets (*Slowed + reverb*, *Nightcore*, *8D*, *Lo-fi*, etc.), 10-band EQ (with an Astra-compatible parametric EQ engine), independent speed & pitch, reverb, echo, width, compressor, and limiter (`ffplay` on desktop, ExoPlayer DSP on Android; locked on DRM Spotify streams).
-- **Word-synced lyrics** — fetched from Lyprio (with LiriQo fallback), Spotify, and LRCLIB, complete with tap-to-seek and marker-pen highlights.
-- **Discovery, profile & Discord** — personalized Home mixes, Taste Tuner, Private Mode, unified artist pages, 3D CRT TV profile, *Your week* recaps, and customizable Discord Rich Presence.
-- **Native controls & verified updates** — Linux MPRIS, Windows SMTC, Android media session, and SHA-256 verified self-updates from GitHub Releases.
+- **One app owned queue** mix Spotify, YouTube Music, SoundCloud, and local files freely with drag reorder, track radio, sleep timer, and session restore.
+- **Offline downloads & smart cache** save tracks or playlists, plus automatic caching (3 GB desktop / 1.5 GB Android, skipping long podcasts) and an auto-maintained **Offline** list.
+- **Playlists & two-way cloud sync** paste any link or browse account lists; missing tracks match strictly across services, and cloud edits sync back using your permissions.
+- **Sound Notebook** 16 presets (*Slowed + reverb*, *Nightcore*, *8D*, *Lo-fi*, etc.), 10-band EQ (with an Astra-compatible parametric EQ engine), independent speed & pitch, reverb, echo, width, compressor, and limiter (`ffplay` on desktop, ExoPlayer DSP on Android; locked on DRM Spotify streams).
+- **Word synced lyrics** fetched from Lyprio (with LiriQo fallback), Spotify, and LRCLIB, complete with tap-to-seek and marker-pen highlights.
+- **Discovery, profile & Discord** personalized Home mixes, Taste Tuner, Private Mode, unified artist pages, 3D CRT TV profile, *Your week* recaps, and customizable Discord Rich Presence.
+- **Native controls & verified updates** Linux MPRIS, Windows SMTC, Android media session with SHA-256 verified auto updates from GitHub Releases.
 
 ## Install
 
@@ -76,15 +76,15 @@ Grab the latest build from [GitHub Releases](https://github.com/dodo986/valen/re
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| **Windows (x64)** | `Valen-<version>-x64.exe` | Bundles Chrome & FFmpeg — nothing extra to install; silent in-app updates. |
-| **Linux (AppImage)** | `Valen-<version>-x86_64.AppImage` | Bundles Chrome for Spotify; needs `ffmpeg` (`ffplay`) on `PATH`. Self-replaces on update. |
+| **Windows (x64)** | `Valen-<version>-x64.exe` | Bundles Chrome & FFmpeg with automatic in app updates. |
+| **Linux (AppImage)** | `Valen-<version>-x86_64.AppImage` | Bundles Chrome for Spotify needs `ffmpeg` (`ffplay`) on `PATH`. Self replaces on update. |
 | **Linux (Debian / Ubuntu)** | `Valen-<version>-amd64.deb` | `sudo apt install ./Valen-*.deb` (needs `ffmpeg`, plus Chrome/Chromium for Spotify). |
-| **NixOS / Nix Flake** | `nix run github:dodo986/valen` | Wraps the AppImage with Chrome, FFmpeg, and CA certs; updates via `nix flake update`. |
-| **Android** | `Valen-<version>.apk` | Spotify, YouTube Music, SoundCloud, and local audio; updates in one tap. |
+| **NixOS / Nix Flake** | `nix run github:dodo986/valen` | Wraps the AppImage with Chrome, FFmpeg, and CA certs updates via `nix flake update`. |
+| **Android** | `Valen-<version>.apk` | Spotify, YouTube Music, SoundCloud, and local audio updates in one tap. |
 
 ## Support
 
-Valen is free and open-source under GPL-3.0. If it makes listening nicer for you and you'd like to chip in toward development, you can donate through my Patreon shop product:
+Valen is free and open source under GPL-3.0. If it makes listening nicer for you and you'd like to chip in toward development, you can donate through my Patreon shop product
 
 <p align="left">
   <a href="https://www.patreon.com/dodo986/posts/valen-donation-177244623">
@@ -125,5 +125,7 @@ Windows packaging (`scripts/windows-chrome.ps1`, `scripts/windows-ffmpeg.ps1`, `
 Licensed under **GPL-3.0** ([`LICENSE`](LICENSE)). See [`NOTICE`](NOTICE) for full notices.
 
 Built with work and inspiration from **[Orpheon](https://github.com/kota-zo/Orpheon)**, **[Revera](https://github.com/caruno-git/Revera)**, **[Mochy Music](https://github.com/realidkroo/Mochy-Music)**, **[Metrolist](https://github.com/mostafaalagamy/Metrolist)**, **[Astra](https://github.com/Boof2015/astra)**, and **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)**. Not affiliated with Spotify AB, Google/YouTube, or SoundCloud.
+
+**You are responsible for the sources you use, and for having the right to use them. Valen does not condone piracy and is not affiliated with any streaming service or content provider.**
 
 *Note: LLMs were used to assist during development, though the architecture, direction, and plenty of the code are my own. If you still want to call it vibecoded, I don't really mind.*
