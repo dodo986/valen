@@ -10,7 +10,7 @@
 - [ ] Better UI/UX and animations.
 - [ ] Ad blocker for Spotify.
 - [ ] Look for bugs in the backend.
-- [ ] Windows media keys / lock-screen controls (SMTC).
+- [x] Windows media keys / lock-screen controls (SMTC).
 
 ## Done
 - [x] Fix Android Spotify sign-in and playback.
