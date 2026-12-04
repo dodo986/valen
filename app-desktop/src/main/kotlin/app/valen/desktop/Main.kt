@@ -37,6 +37,7 @@ import app.valen.core.distinctRecordings
 import app.valen.host.desktop.DesktopHosts
 import app.valen.host.desktop.DiscordPresence
 import app.valen.host.desktop.MprisService
+import app.valen.host.desktop.WindowsMediaControls
 import app.valen.ui.Route
 import app.valen.ui.ValenApp
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +98,7 @@ private fun windowRun(cli: Cli) {
             // The queue and the place in the song, so the next start picks up there.
             boot?.coordinator?.saveSession()
             boot?.mpris?.close()
+            boot?.media?.close()
             hosts.close()
         }
         quit.set {
@@ -125,18 +127,20 @@ private fun windowRun(cli: Cli) {
             updater.follow(coordinator)
             val playlists = buildPlaylists(built, coordinator, scope)
             presence.start(coordinator)
-            // MPRIS is a Linux bus name: Windows has no session bus, and SMTC is not this pass's
-            // work, so the service is only started where it can exist.
+            // MPRIS is a Linux bus name: Windows has no session bus, so there the media controls
+            // are Windows' own (SMTC), opened on the window once it exists (below).
+            val windows = app.valen.core.PlatformDirs.isWindows
             val mpris = MprisService(coordinator, scope)
-            if (!mpris.start() && !app.valen.core.PlatformDirs.isWindows) {
+            if (!windows && !mpris.start()) {
                 System.err.println("valen: MPRIS unavailable: ${mpris.lastError}")
             }
+            val media = if (windows) WindowsMediaControls(coordinator, scope) else null
 
             // Spotify is warmed in the background (its browser is headless); its tile reports the
             // outcome, so a placeholder reason is not worth a line at every start.
             built.failures.filterKeys { it != ProviderId.SPOTIFY }
                 .forEach { (id, reason) -> System.err.println("valen: ${id.label} unavailable: $reason") }
-            boot = Boot(coordinator, playlists, mpris, built)
+            boot = Boot(coordinator, playlists, mpris, media, built)
         }
 
         // Every key nothing in the window took: Valen's shortcuts.
@@ -150,6 +154,10 @@ private fun windowRun(cli: Cli) {
             val ready = boot
             LaunchedEffect(ready) {
                 val b = ready ?: return@LaunchedEffect
+                // Windows' media controls belong to a window, so they open once this one is up.
+                b.media?.let { media ->
+                    if (!media.start(window)) System.err.println("valen: Windows media controls unavailable: ${media.lastError}")
+                }
                 cli.play?.let { play(b.coordinator, it) }
             }
             if (ready == null) {
@@ -244,6 +252,7 @@ private class Boot(
     val coordinator: PlaybackCoordinator,
     val playlists: PlaylistManager,
     val mpris: MprisService?,
+    val media: WindowsMediaControls?,
     val providers: ProviderSet,
 )
 
