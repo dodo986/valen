@@ -10,7 +10,7 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
@@ -36,7 +36,8 @@ class GithubUpdaterTest {
 
     private lateinit var server: HttpServer
     private lateinit var base: String
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeJob = SupervisorJob()
+    private val scope = CoroutineScope(scopeJob + Dispatchers.IO)
     private val http = OkHttpClient()
     private val requests = CopyOnWriteArrayList<String>()
 
@@ -60,8 +61,10 @@ class GithubUpdaterTest {
 
     @AfterEach
     fun down() {
+        runBlocking { scopeJob.cancelAndJoin() }
         server.stop(0)
-        scope.cancel()
+        http.dispatcher.executorService.shutdown()
+        http.connectionPool.evictAll()
     }
 
     private fun answer(ex: HttpExchange) {
