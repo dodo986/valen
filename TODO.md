@@ -1,7 +1,7 @@
 # Valen — TODO
 
 ## Up next
-- [ ] Protect Spotify playback from DMCA (still waiting for Spotify to open source).
+- [ ] Protect Spotify playback from DMCA.
 - [ ] Device sync: one profile across Android and desktop.
 - [ ] [NoteBurner](https://www.noteburner.com/en1/) as a playback source.
 - [ ] Supabase backend + optional online accounts.
