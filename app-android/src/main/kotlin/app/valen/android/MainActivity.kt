@@ -150,6 +150,9 @@ class MainActivity : ComponentActivity() {
         // counted so far goes to disk now.
         runCatching { ValenRuntime.coordinator.stats.flush() }
         runCatching { ValenRuntime.coordinator.saveSession() }
+        // WebView writes cookies to disk lazily: a sign-in kept only in memory is lost when the
+        // system ends the process, and the next start asks for it again.
+        runCatching { ValenRuntime.flushSessions() }
         super.onStop()
     }
 

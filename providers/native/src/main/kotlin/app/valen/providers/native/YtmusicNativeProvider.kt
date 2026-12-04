@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.providers.native
 
+import app.myspoti.api.account.SignedOut
 import app.myspoti.ytmusic.InnerTube
 import app.myspoti.ytmusic.YtmParse
 import app.valen.audio.NativePlayback
@@ -23,6 +24,7 @@ import app.valen.core.SocialPerson
 import app.valen.core.SocialProfile
 import app.valen.core.SocialProfileCatalog
 import app.valen.core.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +39,19 @@ import okhttp3.OkHttpClient
  * its own page on `connect()` and never on a play, so a machine with no browser at all still plays,
  * searches and skips.
  */
+/**
+ * What the provider can ask of the host when YouTube Music stops honouring the saved sign-in: the
+ * host knows where a newer copy of the account's cookies might be (the desktop: the person's own
+ * browser), and how to tell the person.
+ */
+interface SessionRecovery {
+    /** Looks, silently, for a different session than the one refused; true when one is stored now. */
+    suspend fun renew(): Boolean
+
+    /** Nothing could renew the session: it is no longer a sign-in, and the person must be told. */
+    suspend fun expired()
+}
+
 class YtmusicNativeProvider(
     private val signIn: ProviderSignIn,
     private val playback: NativePlayback,
@@ -48,11 +63,53 @@ class YtmusicNativeProvider(
      * screen then says so instead of opening a browser.
      */
     cookies: (suspend () -> String?)? = null,
+    /** Renews a session YouTube refuses; none where the session cannot be renewed from outside. */
+    private val recovery: SessionRecovery? = null,
+    /** The client the account's requests go through; the tests' own where no network is wanted. */
+    accountHttp: OkHttpClient = OkHttpClient(),
 ) : MusicProvider, PlaylistCatalog, ArtistCatalog, ArtistFollows, SocialProfileCatalog {
 
     override val id: ProviderId = ProviderId.YOUTUBE_MUSIC
 
-    private val catalog = YtmusicPlaylistCatalog(api, cookies?.let { InnerTube(OkHttpClient(), it) })
+    private val accountApi: InnerTube? = cookies?.let { InnerTube(accountHttp, it) }
+
+    private val catalog = YtmusicPlaylistCatalog(api, accountApi)
+
+    /**
+     * An account call. When YouTube refuses the session it is not simply failed: a newer copy is
+     * looked for, and the account is asked a plain question — a session that answers it is fine
+     * and the call is made again once; one that does not is expired, which the host publishes, so
+     * the person sees a service to sign in to again rather than lists that never come.
+     */
+    private suspend fun <T> account(call: suspend () -> T): T {
+        try {
+            return call()
+        } catch (refused: SignedOut) {
+            val host = recovery ?: throw refused
+            host.renew()
+            val session = accountApi ?: throw refused
+            val alive = try {
+                session.browse(LIBRARY_CHECK)
+                true
+            } catch (_: SignedOut) {
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Offline or a hiccup says nothing about the session.
+                true
+            }
+            if (!alive) {
+                host.expired()
+                throw IllegalStateException(SESSION_EXPIRED)
+            }
+            try {
+                return call()
+            } catch (_: SignedOut) {
+                throw IllegalStateException("YouTube Music refused that request; check this account can open it")
+            }
+        }
+    }
 
     override val provider: ProviderId get() = id
 
@@ -93,28 +150,28 @@ class YtmusicNativeProvider(
     override suspend fun following(userId: String?): List<SocialPerson> =
         if (session.value is SessionState.Connected) catalog.followedAccounts() else emptyList()
 
-    override suspend fun playlists(): List<PlaylistRef> = catalog.playlists()
+    override suspend fun playlists(): List<PlaylistRef> = account { catalog.playlists() }
 
-    override suspend fun read(link: PlaylistLink): ReadPlaylist = catalog.read(link)
+    override suspend fun read(link: PlaylistLink): ReadPlaylist = account { catalog.read(link) }
 
     override suspend fun addTrack(link: PlaylistLink, track: Track) {
         check(session.value is SessionState.Connected) { "Sign in to ${id.label} to add songs" }
-        catalog.addTrack(link, track)
+        account { catalog.addTrack(link, track) }
     }
 
     override suspend fun removeTrack(link: PlaylistLink, track: Track) {
         check(session.value is SessionState.Connected) { "Sign in to ${id.label} to remove songs" }
-        catalog.removeTrack(link, track)
+        account { catalog.removeTrack(link, track) }
     }
 
     override suspend fun renamePlaylist(link: PlaylistLink, name: String) {
         check(session.value is SessionState.Connected) { "Sign in to ${id.label} to rename playlists" }
-        catalog.renamePlaylist(link, name)
+        account { catalog.renamePlaylist(link, name) }
     }
 
     override suspend fun createPlaylist(name: String): PlaylistLink {
         check(session.value is SessionState.Connected) { "Sign in to ${id.label} to create playlists" }
-        return catalog.createPlaylist(name)
+        return account { catalog.createPlaylist(name) }
     }
 
     override val session: StateFlow<SessionState> get() = signIn.state
@@ -164,4 +221,10 @@ class YtmusicNativeProvider(
     override suspend fun setQuality(quality: AudioQuality) = playback.setQuality(quality)
 
     override suspend fun close() = playback.release()
+
+    private companion object {
+        /** A plain account question: the library's own list of playlists. */
+        const val LIBRARY_CHECK = "FEmusic_liked_playlists"
+        const val SESSION_EXPIRED = "YouTube Music signed you out. Press Retry in Settings to sign in again."
+    }
 }

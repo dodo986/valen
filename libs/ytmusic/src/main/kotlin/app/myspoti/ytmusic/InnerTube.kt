@@ -160,12 +160,33 @@ class InnerTube(
                 if (r.code == 401 || r.code == 403) throw SignedOut(Ytm.PROVIDER)
                 if (!r.isSuccessful) throw IOException("${Ytm.PROVIDER}: $endpoint answered ${r.code}")
                 val text = r.body.string()
-                runCatching { json.parseToJsonElement(text).jsonObject }.getOrElse { throw IOException("${Ytm.PROVIDER}: $endpoint answer is not JSON") }
+                val answer = runCatching { json.parseToJsonElement(text).jsonObject }.getOrElse { throw IOException("${Ytm.PROVIDER}: $endpoint answer is not JSON") }
+                // A session YouTube no longer honours is not always a 401: the same request is
+                // answered 200 as a signed-out visitor, whose library is simply empty. Sent an
+                // account and answered "logged out" is a refusal, not an empty list.
+                if (sapisid != null && loggedOut(answer)) throw SignedOut(Ytm.PROVIDER)
+                answer
             }
         }
     }
 
     companion object {
+        /**
+         * Whether an answer says the request was made signed out (`logged_in` = 0 in its tracking
+         * params). An answer that does not say is not taken to be signed out.
+         */
+        internal fun loggedOut(answer: JsonObject): Boolean {
+            val services = (answer["responseContext"] as? JsonObject)?.get("serviceTrackingParams") as? JsonArray ?: return false
+            for (service in services) {
+                val params = ((service as? JsonObject)?.get("params") as? JsonArray) ?: continue
+                for (param in params) {
+                    val p = param as? JsonObject ?: continue
+                    if (p["key"]?.jsonPrimitive?.contentOrNull == "logged_in") return p["value"]?.jsonPrimitive?.contentOrNull == "0"
+                }
+            }
+            return false
+        }
+
         /** The web app's version when the page has not said its own yet (it answers older ones too). */
         const val DEFAULT_CLIENT_VERSION = "1.20251103.01.00"
         /** WEB_REMIX's number in the client-name header. */

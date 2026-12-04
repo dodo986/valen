@@ -44,6 +44,7 @@ import app.valen.providers.native.LocalProvider
 import java.util.concurrent.atomic.AtomicReference
 import app.valen.host.desktop.SoundCloudSignIn
 import app.valen.host.desktop.YtMusicSignIn
+import app.valen.providers.native.SessionRecovery
 import app.valen.providers.native.SoundcloudNativeProvider
 import app.valen.providers.native.YtmusicNativeProvider
 import app.valen.providers.spotify.SpotifyProvider
@@ -131,6 +132,13 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
                     scope,
                     // The account's playlists live in DesktopSessionStore; never launches Chrome.
                     cookies = { hosts.sessions.youtubeCookies() ?: hosts.cookiesFor(YtMusicSignIn.ORIGIN) },
+                    // The saved sign-in is a copy of the person's browser's cookies, which Google
+                    // retires as that browser rotates its own: a refused copy is replaced from the
+                    // browser (silently) before anyone is asked to sign in again.
+                    recovery = object : SessionRecovery {
+                        override suspend fun renew(): Boolean = hosts.ytMusicSignIn.renew()
+                        override suspend fun expired() = hosts.ytMusicSignIn.expire()
+                    },
                 )
             },
         ),

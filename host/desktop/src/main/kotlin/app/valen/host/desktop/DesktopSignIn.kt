@@ -115,16 +115,21 @@ class ExternalSignIn(
         cookieHint: String,
         onImported: suspend (BrowserCookieReader.ImportedSession) -> Unit,
         onCancelled: () -> Unit,
+        /**
+         * A session the service already refused: a browser that still holds that same copy is not a
+         * sign-in, so it is neither imported nor waited on (the login page opens instead).
+         */
+        isStale: (BrowserCookieReader.ImportedSession) -> Boolean = { false },
     ) {
         cancel(activeProvider)
         activeProvider = provider
 
         if (own != null) {
-            beginInOwnBrowser(provider, loginUrl, cookieHint, onImported, onCancelled)
+            beginInOwnBrowser(provider, loginUrl, cookieHint, onImported, onCancelled, isStale)
             return
         }
 
-        val existing = cookies.readFromBrowsers(provider)
+        val existing = cookies.readFromBrowsers(provider)?.takeUnless(isStale)
         if (existing != null) {
             onImported(existing)
             activeProvider = null
@@ -153,8 +158,9 @@ class ExternalSignIn(
                 onCheckNow = {
                     scope.launch {
                         val scan = cookies.scanBrowsers(provider)
-                        if (scan.session != null) {
-                            finish(provider, scan.session, onImported)
+                        val fresh = scan.session?.takeUnless(isStale)
+                        if (fresh != null) {
+                            finish(provider, fresh, onImported)
                         } else {
                             val detail = when {
                                 scan.decryptionFailedProfiles.isNotEmpty() ->
@@ -206,7 +212,7 @@ class ExternalSignIn(
             pollJob = scope.launch {
                 while (isActive && activeProvider == provider) {
                     delay(pollMs)
-                    val found = runCatching { cookies.readFromBrowsers(provider) }.getOrNull()
+                    val found = runCatching { cookies.readFromBrowsers(provider) }.getOrNull()?.takeUnless(isStale)
                     if (found != null) {
                         finish(provider, found, onImported)
                         break
@@ -241,6 +247,7 @@ class ExternalSignIn(
         cookieHint: String,
         onImported: suspend (BrowserCookieReader.ImportedSession) -> Unit,
         onCancelled: () -> Unit,
+        isStale: (BrowserCookieReader.ImportedSession) -> Boolean,
     ) {
         val browser = own ?: return
         val failure = browser.start()
@@ -261,7 +268,7 @@ class ExternalSignIn(
                 onOpenBrowser = { scope.launch { browser.open(loginUrl) } },
                 onCheckNow = {
                     scope.launch {
-                        val found = readOwnCookies(provider)
+                        val found = readOwnCookies(provider)?.takeUnless(isStale)
                         if (found != null) {
                             finish(provider, found, onImported)
                         } else {
@@ -298,7 +305,7 @@ class ExternalSignIn(
         pollJob = scope.launch {
             while (isActive && activeProvider == provider) {
                 delay(pollMs)
-                val found = readOwnCookies(provider)
+                val found = readOwnCookies(provider)?.takeUnless(isStale)
                 if (found != null) {
                     finish(provider, found, onImported)
                     break
@@ -598,6 +605,16 @@ class YtMusicSignIn(
 
     override val needsBrowserForProbe: Boolean get() = external == null
 
+    /**
+     * The cookie header YouTube Music refused. The copy held here is a snapshot of the person's
+     * browser, and Google rotates a live browser's account cookies, which retires every older copy:
+     * a header that was refused stays refused, so it is never claimed as a session again (and a
+     * browser that still holds that very copy is no sign-in either).
+     */
+    @Volatile private var rejected: String? = null
+
+    private val renewing = Mutex()
+
     override suspend fun connect() {
         if (external != null) {
             mutableState.value = SessionState.Connecting
@@ -615,6 +632,7 @@ class YtMusicSignIn(
                         scope.launch { refresh() }
                     }
                 },
+                isStale = { (it as? BrowserCookieReader.ImportedSession.YoutubeMusic)?.cookieHeader == rejected },
             )
             return
         }
@@ -643,6 +661,7 @@ class YtMusicSignIn(
     override suspend fun disconnect() {
         external?.cancel(ProviderId.YOUTUBE_MUSIC)
         signOut {
+            rejected = null
             if (external != null) {
                 external.sessions.clear(ProviderId.YOUTUBE_MUSIC)
             } else {
@@ -653,11 +672,50 @@ class YtMusicSignIn(
         }
     }
 
+    /**
+     * YouTube refused the stored session: looks in the person's browser (silently, no window, no
+     * prompt) for the account's current cookies and keeps them when they differ from the refused
+     * copy. True when a different session is stored now, so the call that failed can be retried.
+     */
+    suspend fun renew(): Boolean {
+        val source = external ?: return false
+        return renewing.withLock {
+            val refused = rejected
+            val stored = source.sessions.youtubeCookies()
+            val scan = try {
+                source.cookies.readFromBrowsers(ProviderId.YOUTUBE_MUSIC)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            val found = scan as? BrowserCookieReader.ImportedSession.YoutubeMusic ?: return@withLock false
+            val header = found.cookieHeader
+            // A copy the browser has too, or the one being refused, would only be refused again.
+            if (header == stored || header == refused) return@withLock false
+            source.sessions.saveYoutubeCookies(header)
+            rejected = null
+            refresh()
+            true
+        }
+    }
+
+    /**
+     * Nothing can renew the stored session: it is set aside, and the service says so (with Retry,
+     * which opens the sign-in) instead of showing a connected account whose lists never load.
+     */
+    suspend fun expire() {
+        val source = external ?: return
+        rejected = source.sessions.youtubeCookies()
+        refresh()
+    }
+
     override suspend fun probe(): SessionState {
         if (external != null) {
             val header = external.sessions.youtubeCookies()
-            if (!header.isNullOrBlank()) return SessionState.Connected()
-            return SessionState.SignedOut
+            if (header.isNullOrBlank()) return SessionState.SignedOut
+            if (header == rejected) return SessionState.Unavailable(SESSION_EXPIRED)
+            return SessionState.Connected()
         }
         val names = tabs.cookieNames(ORIGIN)
         return if (names.any { it in SIGN_IN_COOKIES }) SessionState.Connected() else SessionState.SignedOut
@@ -669,8 +727,12 @@ class YtMusicSignIn(
         const val LOGIN_URL = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true" +
             "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
         private val SIGN_IN_COOKIES = setOf("SAPISID", "__Secure-3PAPISID")
+
+        /** What the service tile says once YouTube has stopped accepting the saved sign-in. */
+        const val SESSION_EXPIRED = "YouTube Music signed you out. Press Retry to sign in again."
     }
 }
+
 
 /**
  * SoundCloud: external-browser sign-in stored in [DesktopSessionStore] (zero Chromium dependency).

@@ -98,6 +98,13 @@ object ValenRuntime {
     /** The hidden page of a service (YouTube Music, SoundCloud), when it was built. */
     fun hiddenHost(id: ProviderId): HiddenPageHost? = hidden[id]
 
+    /** Writes every service's cookies to disk now. */
+    fun flushSessions() {
+        if (!started) return
+        hidden.values.forEach { it.flush() }
+        webPlayer?.let { page -> android.os.Handler(android.os.Looper.getMainLooper()).post { page.flushCookies() } }
+    }
+
     /** The sign-in of a service: its state is the session the UI shows. */
     fun signIn(id: ProviderId): AndroidSignIn? = signIns[id]
 

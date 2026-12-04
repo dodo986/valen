@@ -1,0 +1,21 @@
+{
+  "updatedAt": "2026-12-04T00:00:00Z",
+  "contributors": [
+    {
+      "login": "feelyourwarmth",
+      "avatarUrl": "https://github.com/feelyourwarmth.png?size=160",
+      "profileUrl": "https://github.com/feelyourwarmth",
+      "additions": 3846,
+      "deletions": 363,
+      "commits": 11
+    },
+    {
+      "login": "aethctl",
+      "avatarUrl": "https://github.com/aethctl.png?size=160",
+      "profileUrl": "https://github.com/aethctl",
+      "additions": 755,
+      "deletions": 42,
+      "commits": 9
+    }
+  ]
+}
