@@ -58,6 +58,15 @@ data class SoundcloudSession(
     val refreshToken: String? = null,
 )
 
+/** A SoundCloud user or creator returned by `/me`, `/users/{id}/followings`, and `/users/{id}/followers`. */
+data class SoundcloudUser(
+    val id: String,
+    val name: String,
+    val avatarUrl: String? = null,
+    val followersCount: Int? = null,
+    val followingsCount: Int? = null,
+)
+
 /** The session is refused and cannot be renewed: the person signs in again. */
 class SoundcloudSessionExpired(message: String = "SoundCloud session expired; sign in again") : IllegalStateException(message)
 
@@ -248,14 +257,68 @@ class SoundcloudAudio(
         authenticated(session) { token -> accountPlaylistsWith(token, limit) }
     }
 
-    private fun accountPlaylistsWith(token: String, limit: Int): List<SoundcloudPlaylist> {
-        val userId = try {
-            api("https://api-v2.soundcloud.com/me", token).str("id")
-        } catch (e: SoundcloudUnauthorized) {
-            throw e
-        } catch (_: Exception) {
-            null
+    /** Accounts/artists the signed-in SoundCloud user follows, paginated up to [limit]. */
+    suspend fun accountFollowings(session: SoundcloudSession, limit: Int = 50): List<String> =
+        accountFollowingUsers(session, limit = limit).map { it.name }
+
+    /** Signed-in SoundCloud user profile (`/me`). */
+    suspend fun accountMe(session: SoundcloudSession): SoundcloudUser? = withContext(Dispatchers.IO) {
+        authenticated(session) { token ->
+            api("https://api-v2.soundcloud.com/me", token).asUserOrNull()
         }
+    }
+
+    /** SoundCloud public user profile (`/users/{userId}`). */
+    suspend fun accountUser(session: SoundcloudSession, userId: String): SoundcloudUser? = withContext(Dispatchers.IO) {
+        val cleanId = userId.trim()
+        if (cleanId.isEmpty()) return@withContext null
+        authenticated(session) { token ->
+            api("https://api-v2.soundcloud.com/users/${encode(cleanId)}", token).asUserOrNull()
+        }
+    }
+
+    /** Accounts followed by [userId] (or signed-in account when null), paginated up to [limit]. */
+    suspend fun accountFollowingUsers(
+        session: SoundcloudSession,
+        userId: String? = null,
+        limit: Int = 50,
+    ): List<SoundcloudUser> = withContext(Dispatchers.IO) {
+        authenticated(session) { token -> accountUsersWith(token, userId, "followings", limit) }
+    }
+
+    /** Followers of [userId] (or signed-in account when null), paginated up to [limit]. */
+    suspend fun accountFollowers(
+        session: SoundcloudSession,
+        userId: String? = null,
+        limit: Int = 50,
+    ): List<SoundcloudUser> = withContext(Dispatchers.IO) {
+        authenticated(session) { token -> accountUsersWith(token, userId, "followers", limit) }
+    }
+
+    private fun meUserIdOrNull(token: String): String? = try {
+        api("https://api-v2.soundcloud.com/me", token).str("id")
+    } catch (e: SoundcloudUnauthorized) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun JsonObject.asUserOrNull(): SoundcloudUser? {
+        val name = str("username")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: str("full_name")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val id = str("id")?.trim()?.takeIf { it.isNotEmpty() } ?: name
+        return SoundcloudUser(
+            id = id,
+            name = name,
+            avatarUrl = artwork(str("avatar_url")),
+            followersCount = this["followers_count"]?.jsonPrimitive?.intOrNull,
+            followingsCount = this["followings_count"]?.jsonPrimitive?.intOrNull,
+        )
+    }
+
+    private fun accountPlaylistsWith(token: String, limit: Int): List<SoundcloudPlaylist> {
+        val userId = meUserIdOrNull(token)
         val base = if (userId != null) {
             "https://api-v2.soundcloud.com/users/$userId/playlists"
         } else {
@@ -273,6 +336,27 @@ class SoundcloudAudio(
             path = answer["next_href"]?.jsonPrimitive?.contentOrNull
         }
         return setsWithCovers(rows).distinctBy { it.id }
+    }
+
+    private fun accountUsersWith(token: String, targetUserId: String?, edge: String, limit: Int): List<SoundcloudUser> {
+        val resolvedId = targetUserId?.trim()?.takeIf { it.isNotEmpty() } ?: meUserIdOrNull(token)
+        val base = if (resolvedId != null) {
+            "https://api-v2.soundcloud.com/users/$resolvedId/$edge"
+        } else {
+            "https://api-v2.soundcloud.com/me/$edge"
+        }
+        val out = LinkedHashMap<String, SoundcloudUser>()
+        var path: String? = "$base?limit=${limit.coerceIn(1, 200)}&offset=0&linked_partitioning=1"
+        while (path != null && out.size < limit) {
+            val answer = api(withoutClientId(path), token)
+            for (element in (answer["collection"] as? JsonArray).orEmpty()) {
+                val user = (element as? JsonObject)?.asUserOrNull() ?: continue
+                out.putIfAbsent(user.id, user)
+                if (out.size >= limit) break
+            }
+            path = answer["next_href"]?.jsonPrimitive?.contentOrNull
+        }
+        return out.values.toList()
     }
 
     private val playlistWrites = Mutex()

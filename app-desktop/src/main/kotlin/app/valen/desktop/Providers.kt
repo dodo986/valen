@@ -6,7 +6,11 @@ import app.valen.core.LyricsCatalog
 import app.valen.core.LyricsQuery
 import app.valen.core.LyricsSkipped
 import app.valen.core.ArtistCatalog
+import app.valen.core.ArtistFollows
 import app.valen.core.ServicePlaylist
+import app.valen.core.SocialPerson
+import app.valen.core.SocialProfile
+import app.valen.core.SocialProfileCatalog
 import app.valen.core.Release
 import app.valen.core.ArtistProfile
 import app.valen.core.AudioQuality
@@ -334,7 +338,7 @@ internal class RetryingProvider(
     private val onConnect: (suspend () -> Unit)? = null,
     private val onDisconnect: (suspend () -> Unit)? = null,
     private val externalSession: StateFlow<SessionState>? = null,
-) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog {
+) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog, ArtistFollows, SocialProfileCatalog {
 
     override val provider: ProviderId get() = id
 
@@ -588,6 +592,28 @@ internal class RetryingProvider(
     override suspend fun findReleases(query: String, limit: Int): List<Release> = artists().findReleases(query, limit)
 
     override suspend fun findPlaylists(query: String, limit: Int): List<ServicePlaylist> = artists().findPlaylists(query, limit)
+
+    override suspend fun followedArtists(): List<String> =
+        (ready() as? ArtistFollows)?.followedArtists().orEmpty()
+
+    override suspend fun myProfile(): SocialProfile? =
+        (ready() as? SocialProfileCatalog)?.myProfile()
+
+    override suspend fun userProfile(userId: String): SocialProfile? =
+        (ready() as? SocialProfileCatalog)?.userProfile(userId)
+
+    override suspend fun followers(userId: String?): List<SocialPerson> =
+        (ready() as? SocialProfileCatalog)?.followers(userId).orEmpty()
+
+    override suspend fun following(userId: String?): List<SocialPerson> =
+        (ready() as? SocialProfileCatalog)?.following(userId).orEmpty()
+
+    override suspend fun isFollowingUser(userId: String): Boolean? =
+        (ready() as? SocialProfileCatalog)?.isFollowingUser(userId)
+
+    override suspend fun setFollowingUser(userId: String, follow: Boolean) {
+        (ready() as? SocialProfileCatalog)?.setFollowingUser(userId, follow)
+    }
 
     /**
      * The service's own lyrics, from the adapter already attached and never from one built for

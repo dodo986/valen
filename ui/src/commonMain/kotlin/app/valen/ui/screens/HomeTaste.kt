@@ -19,6 +19,7 @@ import app.valen.core.HomeMood
 import app.valen.core.HomePulse
 import app.valen.core.ListeningLog
 import app.valen.core.PlaybackCoordinator
+import app.valen.core.ProviderId
 import app.valen.core.SmartSource
 import app.valen.core.SmartSpec
 import app.valen.core.Taste
@@ -83,6 +84,10 @@ class HomeFeed {
 
     /** Recipe, mood, or genre currently resolving so the tapped card can show [LiquidWait]. */
     var buildingId by mutableStateOf<String?>(null)
+    var followedByService by mutableStateOf<Map<ProviderId, List<String>>>(emptyMap())
+        private set
+    var loadingFollows by mutableStateOf<ProviderId?>(null)
+        private set
 
     private val mixCache = HashMap<String, List<Track>>()
     private var currentTaste: Taste? = null
@@ -304,6 +309,28 @@ class HomeFeed {
             }
         } finally {
             if (buildingId == "surprise") buildingId = null
+        }
+    }
+
+    /** Loads and caches followed artists for [provider] when non-empty, allowing transient empty replies to retry. */
+    internal suspend fun loadFollowed(provider: ProviderId, coordinator: PlaybackCoordinator): List<String> {
+        followedByService[provider]?.let { return it }
+        loadingFollows = provider
+        return try {
+            val loaded = coordinator.followedArtists(provider)
+            if (loaded.isNotEmpty()) {
+                followedByService = followedByService + (provider to loaded)
+            }
+            loaded
+        } finally {
+            if (loadingFollows == provider) loadingFollows = null
+        }
+    }
+
+    /** Drops cached follows for any service that has signed out. */
+    internal fun pruneDisconnectedFollows(connected: Set<ProviderId>) {
+        if (followedByService.keys.any { it !in connected }) {
+            followedByService = followedByService.filterKeys { it in connected }
         }
     }
 }

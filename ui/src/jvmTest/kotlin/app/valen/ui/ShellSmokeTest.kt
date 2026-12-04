@@ -26,12 +26,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.key.Key
 import app.valen.core.MusicProvider
 import app.valen.core.ArtistCatalog
+import app.valen.core.ArtistFollows
 import app.valen.core.ArtistProfile
+import app.valen.core.PlaylistLink
 import app.valen.core.Release
 import app.valen.core.ReleaseKind
 import app.valen.core.ReleaseTracks
 import app.valen.core.ServiceArtist
 import app.valen.core.ServicePlaylist
+import app.valen.core.SocialAccountKind
+import app.valen.core.SocialPerson
+import app.valen.core.SocialPlaylist
+import app.valen.core.SocialProfile
+import app.valen.core.SocialProfileCatalog
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onFirst
@@ -72,8 +79,91 @@ import org.junit.jupiter.api.Test
 @OptIn(ExperimentalTestApi::class)
 class ShellSmokeTest {
 
-    private class FakeProvider(override val id: ProviderId) : MusicProvider, ArtistCatalog {
+    private class FakeProvider(override val id: ProviderId) : MusicProvider, ArtistCatalog, ArtistFollows, SocialProfileCatalog {
         override val provider: ProviderId get() = id
+
+        private var followingBob = false
+
+        override suspend fun followedArtists(): List<String> = when (id) {
+            ProviderId.SPOTIFY -> listOf("Night Drive", "Glass Harbour")
+            ProviderId.YOUTUBE_MUSIC -> listOf("Neon Coast")
+            ProviderId.SOUNDCLOUD -> listOf("Tape Loop")
+            ProviderId.LOCAL -> emptyList()
+        }
+
+        override suspend fun myProfile(): SocialProfile? = when (id) {
+            ProviderId.SPOTIFY -> SocialProfile(
+                provider = ProviderId.SPOTIFY,
+                id = "dodo",
+                name = "dodo986",
+                followersCount = 8,
+                followingCount = 111,
+                publicPlaylists = listOf(
+                    SocialPlaylist(
+                        provider = ProviderId.SPOTIFY,
+                        id = "pub-1",
+                        title = "Our Playlist #19",
+                        owner = "dodo986",
+                        link = PlaylistLink(ProviderId.SPOTIFY, "pub-1", "https://open.spotify.com/playlist/pub-1"),
+                    ),
+                ),
+                isSelf = true,
+            )
+            ProviderId.YOUTUBE_MUSIC -> SocialProfile(
+                provider = ProviderId.YOUTUBE_MUSIC,
+                id = "me",
+                name = "YouTube Music",
+                followingCount = 1,
+                isSelf = true,
+            )
+            else -> null
+        }
+
+        override suspend fun userProfile(userId: String): SocialProfile? = if (id == ProviderId.SPOTIFY && userId == "bob") {
+            SocialProfile(
+                provider = ProviderId.SPOTIFY,
+                id = "bob",
+                name = "Bob",
+                followersCount = 3,
+                followingCount = 9,
+                publicPlaylists = listOf(
+                    SocialPlaylist(
+                        provider = ProviderId.SPOTIFY,
+                        id = "bob-1",
+                        title = "Bob Mix",
+                        owner = "Bob",
+                        link = PlaylistLink(ProviderId.SPOTIFY, "bob-1", "https://open.spotify.com/playlist/bob-1"),
+                    ),
+                ),
+                isSelf = false,
+            )
+        } else {
+            myProfile()
+        }
+
+        override suspend fun followers(userId: String?): List<SocialPerson> = if (id == ProviderId.SPOTIFY) {
+            listOf(SocialPerson(ProviderId.SPOTIFY, "alice", "Alice", kind = SocialAccountKind.USER))
+        } else {
+            emptyList()
+        }
+
+        override suspend fun following(userId: String?): List<SocialPerson> = when (id) {
+            ProviderId.SPOTIFY -> listOf(
+                SocialPerson(ProviderId.SPOTIFY, "nd", "Night Drive", kind = SocialAccountKind.ARTIST),
+                SocialPerson(ProviderId.SPOTIFY, "bob", "Bob", kind = SocialAccountKind.USER),
+            )
+            ProviderId.YOUTUBE_MUSIC -> listOf(
+                SocialPerson(ProviderId.YOUTUBE_MUSIC, "nc", "Neon Coast", kind = SocialAccountKind.ARTIST),
+            )
+            else -> emptyList()
+        }
+
+        override suspend fun isFollowingUser(userId: String): Boolean? =
+            if (id == ProviderId.SPOTIFY && userId == "bob") followingBob else null
+
+        override suspend fun setFollowingUser(userId: String, follow: Boolean) {
+            if (id == ProviderId.SPOTIFY && userId == "bob") followingBob = follow
+        }
 
         /** Every fake service has the same artist, "Night Drive", with its own songs and releases. */
         private val artist = ServiceArtist(id, "${id.name}-nd", "Night Drive")
@@ -1491,7 +1581,7 @@ class ShellSmokeTest {
                 onNodeWithText("Sign in to Spotify").assertExists()
                 onNodeWithText("Check browser").assertExists()
                 onNodeWithText("Import cookies.txt").assertExists()
-                onNode(hasSetTextAction()).performTextInput("sp_dc=AQ_test")
+                onAllNodes(hasSetTextAction()).onLast().performTextInput("sp_dc=AQ_test")
                 onNodeWithText("Use").performClick()
                 settle(900L)
                 assertEquals("sp_dc=AQ_test", pastedToken)
@@ -1774,6 +1864,29 @@ class ShellSmokeTest {
                 onNodeWithText("Explore").performClick()
                 settle(400)
                 onNodeWithText("Tune your taste").assertExists()
+                onNodeWithText("Search artists...").assertExists()
+                onNodeWithText("Spotify").assertExists()
+                onNodeWithText("YT Music").assertExists()
+                onNodeWithText("SoundCloud").assertExists()
+
+                onNodeWithText("Spotify").performClick()
+                settle(400)
+                onNodeWithText("Glass Harbour").assertExists()
+                onNodeWithText("Glass Harbour").performClick()
+                settle(300)
+                onNodeWithText("Spotify").performClick()
+                settle(300)
+                onNodeWithText("1 selected · mixes updated").assertExists()
+                onNodeWithText("Glass Harbour").performClick()
+                settle(300)
+                onNodeWithText("Pick artists to shape your mixes").assertExists()
+
+                onNode(hasSetTextAction()).performTextInput("night")
+                settle(500)
+                onNodeWithText("Night Drive").assertExists()
+                onNodeWithContentDescription("Clear artist search").performClick()
+                settle(200)
+
                 scrollHomeTo("Explore by sound")
                 onNodeWithText("Explore by sound").assertExists()
 
@@ -1782,6 +1895,57 @@ class ShellSmokeTest {
                 settle(400)
                 scrollHomeTop()
                 onNodeWithText("Press play on something new").assertExists()
+            }
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(120)
+    fun `profile shows social counts followers and following pages and public user profiles`() {
+        for ((width, height) in listOf(390 to 844, 1600 to 900)) {
+            inApp(width, height) { coordinator, playlists ->
+                runBlocking {
+                    coordinator.connect(ProviderId.SPOTIFY)
+                    coordinator.connect(ProviderId.YOUTUBE_MUSIC)
+                }
+                setContent { ValenApp(coordinator, playlists, "profile") }
+                settleUntil(5_000) { runCatching { onNodeWithText("8 Followers").assertExists() }.isSuccess }
+                onNodeWithText("111 Following").assertExists()
+                onNodeWithText("Public playlists").assertExists()
+
+                // Open Followers, inspect Alice, switch services to YT Music Following, then back to Spotify & Bob.
+                onNodeWithText("8 Followers").performClick()
+                settle(400)
+                settleUntil(5_000) { runCatching { onNodeWithText("Alice").assertExists() }.isSuccess }
+
+                onNodeWithText("Following").performClick()
+                settle(400)
+                onNodeWithText("Night Drive").assertExists()
+                onNodeWithText("Bob").assertExists()
+
+                onNodeWithText("YT Music").performClick()
+                settle(400)
+                settleUntil(5_000) { runCatching { onNodeWithText("Neon Coast").assertExists() }.isSuccess }
+
+                onNodeWithText("Spotify").performClick()
+                settle(400)
+                onNode(hasSetTextAction()).performTextInput("bob")
+                settle(200)
+                onNodeWithText("Bob").performClick()
+                settle(400)
+
+                // Bob's public profile loads counts, public playlists, and Follow/Following toggle.
+                settleUntil(5_000) { runCatching { onNodeWithText("Bob Mix").assertExists() }.isSuccess }
+                onNodeWithText("Follow").performClick()
+                settle(300)
+                onNodeWithText("Following").assertExists()
+
+                // Navigate back through Following -> Profile.
+                onNodeWithContentDescription("Back").performClick()
+                settle(300)
+                onNodeWithContentDescription("Back").performClick()
+                settle(300)
+                onNodeWithText("8 Followers").assertExists()
             }
         }
     }

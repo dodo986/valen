@@ -1,16 +1,27 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.profile
 
-import app.valen.ui.typing
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import app.valen.ui.components.ScrollPage
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,8 +29,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -44,10 +59,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +72,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.core.ListeningLog
 import app.valen.core.PlaybackCoordinator
+import app.valen.core.ProviderId
+import app.valen.core.SessionState
+import app.valen.core.SocialProfile
+import app.valen.ui.LocalAppScope
+import app.valen.ui.SystemBack
+import app.valen.ui.artist.BrowsePage
+import app.valen.ui.artist.LocalBrowser
+import app.valen.ui.artwork.ArtworkTones
+import app.valen.ui.artwork.rememberSettledTones
+import app.valen.ui.components.AmbientWash
+import app.valen.ui.components.ArtistBubble
 import app.valen.ui.components.Artwork
 import app.valen.ui.components.ArtworkSquare
 import app.valen.ui.components.ContentColumn
@@ -63,8 +91,12 @@ import app.valen.ui.components.KineticText
 import app.valen.ui.components.PageBottom
 import app.valen.ui.components.PrimaryButton
 import app.valen.ui.components.QuietButton
+import app.valen.ui.components.ScrollPage
+import app.valen.ui.components.SectionHeader
 import app.valen.ui.components.Tag
 import app.valen.ui.components.arrive
+import app.valen.ui.components.bleed
+import app.valen.ui.components.glyph
 import app.valen.ui.components.hoverLift
 import app.valen.ui.components.markerSwipe
 import app.valen.ui.components.pasted
@@ -76,57 +108,306 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import app.valen.ui.theme.timeStyle
+import app.valen.ui.typing
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlin.math.hypot
 
 /**
- * The profile. A banner across the top of the page; standing in front of it, centred, a 3D
- * colour television showing the profile picture; the name under it; and further down, what the
- * listening done here adds up to — time, the days of the last week, and the most played artist,
- * song, album and playlist.
- *
- * Both pictures are the person's own, chosen with the system's picker and kept in Valen's folder;
- * the name is typed straight onto the page.
+ * The profile. An editorial public-profile header with Valen's 3D CRT television standing in front
+ * of a full-bleed atmospheric banner, editable name, interactive Followers & Following counts from
+ * a connected social service, Top artists, Public playlists, and personal listening statistics.
  */
 @Composable
 fun ProfileScreen(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier) {
     val settings by coordinator.settings.collectAsState()
     val log by coordinator.stats.log.collectAsState()
+    val sessions by coordinator.sessions.collectAsState()
+    val reduced = LocalReducedMotion.current
+
+    val socialProviders = remember(sessions, coordinator) {
+        coordinator.socialProviders()
+    }
+    var chosenProvider by remember { mutableStateOf<ProviderId?>(null) }
+    val selectedProvider = chosenProvider?.takeIf { it in socialProviders } ?: socialProviders.firstOrNull()
+
+    var socialProfiles by remember { mutableStateOf<Map<ProviderId, SocialProfile>>(emptyMap()) }
+    LaunchedEffect(socialProviders) {
+        if (socialProfiles.keys.any { it !in socialProviders }) {
+            socialProfiles = socialProfiles.filterKeys { it in socialProviders }
+        }
+    }
+    LaunchedEffect(selectedProvider) {
+        val target = selectedProvider ?: return@LaunchedEffect
+        val loaded = try {
+            coordinator.mySocialProfile(target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (loaded != null) {
+            socialProfiles = socialProfiles + (target to loaded)
+        }
+    }
+    val socialProfile = selectedProvider?.let { socialProfiles[it] }
+
+    var stack by remember { mutableStateOf<List<ProfileDest>>(emptyList()) }
+    var forward by remember { mutableStateOf(true) }
+    val current: ProfileDest = stack.lastOrNull() ?: ProfileDest.Me
+
+    fun push(dest: ProfileDest) {
+        forward = true
+        val existing = stack.indexOf(dest)
+        stack = if (existing >= 0) stack.take(existing + 1) else stack + dest
+    }
+
+    fun pop() {
+        if (stack.isEmpty()) return
+        forward = false
+        stack = stack.dropLast(1)
+    }
+
+    SystemBack(enabled = stack.isNotEmpty()) { pop() }
+
+    AnimatedContent(
+        targetState = current,
+        transitionSpec = {
+            if (reduced) {
+                fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+            } else {
+                val enter = fadeIn(Motion.enter()) +
+                    slideInHorizontally(Motion.enter()) { w -> if (forward) w / 8 else -w / 8 } +
+                    scaleIn(Motion.enter(), initialScale = 0.985f)
+                val exit = fadeOut(Motion.exit()) +
+                    slideOutHorizontally(Motion.exit()) { w -> if (forward) -w / 8 else w / 8 } +
+                    scaleOut(Motion.exit(), targetScale = 0.985f)
+                enter togetherWith exit
+            } using SizeTransform(clip = false) { _, _ -> Motion.liquid() }
+        },
+        label = "profileNavigation",
+        modifier = modifier.fillMaxSize(),
+    ) { dest ->
+        when (dest) {
+            ProfileDest.Me -> MyProfilePage(
+                coordinator = coordinator,
+                name = settings.profileName,
+                avatar = settings.avatar,
+                banner = settings.banner,
+                privateMode = settings.privateMode,
+                log = log,
+                socialProvider = selectedProvider,
+                socialProviders = socialProviders,
+                social = socialProfile,
+                canConnectSpotify = ProviderId.SPOTIFY in coordinator.services &&
+                    sessions[ProviderId.SPOTIFY] !is SessionState.Connected,
+                onSelectProvider = { chosenProvider = it },
+                onOpenFollows = { tab, provider, p ->
+                    val owner = settings.profileName.ifBlank { p?.name?.takeIf { n -> n.isNotBlank() } ?: provider.short }
+                    push(
+                        ProfileDest.Follows(
+                            provider = provider,
+                            userId = null,
+                            ownerName = owner,
+                            initialTab = tab,
+                            followersCount = p?.followersCount,
+                            followingCount = p?.followingCount,
+                            availableProviders = socialProviders,
+                        ),
+                    )
+                },
+            )
+            is ProfileDest.Follows -> FollowsPage(
+                dest = dest,
+                coordinator = coordinator,
+                onBack = { pop() },
+                onOpenUser = { person ->
+                    push(ProfileDest.User(person.provider, person.id, person.name, person.imageUrl))
+                },
+            )
+            is ProfileDest.User -> PublicUserProfilePage(
+                dest = dest,
+                coordinator = coordinator,
+                onBack = { pop() },
+                onOpenFollows = { tab, profile ->
+                    push(
+                        ProfileDest.Follows(
+                            provider = profile.provider,
+                            userId = profile.id,
+                            ownerName = profile.name,
+                            initialTab = tab,
+                            followersCount = profile.followersCount,
+                            followingCount = profile.followingCount,
+                        ),
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MyProfilePage(
+    coordinator: PlaybackCoordinator,
+    name: String,
+    avatar: String?,
+    banner: String?,
+    privateMode: Boolean,
+    log: ListeningLog,
+    socialProvider: ProviderId?,
+    socialProviders: List<ProviderId>,
+    social: SocialProfile?,
+    canConnectSpotify: Boolean,
+    onSelectProvider: (ProviderId) -> Unit,
+    onOpenFollows: (FollowTab, ProviderId, SocialProfile?) -> Unit,
+) {
     val chrome = LocalChrome.current
+    val scope = LocalAppScope.current
+    val browser = LocalBrowser.current
     val pickAvatar = rememberPicturePicker(PictureKind.Avatar) { coordinator.setAvatar(it) }
     val pickBanner = rememberPicturePicker(PictureKind.Banner) { coordinator.setBanner(it) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val heroPicture = avatar ?: social?.imageUrl
+    val tones = rememberSettledTones(banner ?: heroPicture)
+    val topArtists = remember(log) { log.topArtists(10) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val compact = chrome.compact
-        val bannerHeight = if (compact) 200.dp else (maxHeight * 0.4f).coerceIn(240.dp, 440.dp)
+        val bannerHeight = if (compact) 180.dp else 236.dp
         val room = maxWidth - chrome.start - chrome.gutter * 2
-        val tvWidth = if (compact) room.coerceAtMost(440.dp) else (room * 0.5f).coerceIn(360.dp, 620.dp)
-        // The set stands in front of the banner: this much of it overlaps the banner's foot.
-        val overlap = if (compact) 110.dp else bannerHeight * 0.6f
+        val tvWidth = if (compact) room.coerceIn(156.dp, 200.dp) else 204.dp
+        val overlap = if (compact) 78.dp else 98.dp
+        val bubbleSize = if (compact) 104.dp else 132.dp
+        val cardSize = if (compact) 140.dp else 168.dp
 
         ScrollPage(key = "profile", modifier = Modifier.fillMaxSize()) {
-            Banner(url = settings.banner, modifier = Modifier.fillMaxWidth().height(bannerHeight))
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = chrome.start + chrome.gutter, end = chrome.gutter)
-                    .pullUp(overlap),
-            ) {
-                CrtTv(picture = settings.avatar, onTune = pickAvatar, modifier = Modifier.width(tvWidth).arrive(0, ItemArrival.Slap))
-                Spacer(Modifier.height(Space.step6))
-                Identity(
-                    name = settings.profileName,
-                    onName = coordinator::setProfileName,
-                    onPicture = pickAvatar,
-                    onBanner = pickBanner,
-                    // Removing forgets Valen's copy as well as the choice.
-                    onRemovePicture = settings.avatar?.let { uri -> { forgetPicture(uri); coordinator.setAvatar(null) } },
-                    onRemoveBanner = settings.banner?.let { uri -> { forgetPicture(uri); coordinator.setBanner(null) } },
-                )
+            Banner(url = banner, tones = tones, modifier = Modifier.fillMaxWidth().height(bannerHeight))
+
+            Box(modifier = Modifier.fillMaxWidth().pullUp(overlap)) {
+                ContentColumn {
+                    if (compact) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            CrtTv(
+                                picture = heroPicture,
+                                onTune = pickAvatar,
+                                modifier = Modifier.width(tvWidth).arrive(0, ItemArrival.Slap),
+                            )
+                            Spacer(Modifier.height(Space.step4))
+                            EditorialIdentity(
+                                name = name,
+                                fallbackName = social?.name,
+                                centered = true,
+                                socialProvider = socialProvider,
+                                socialProviders = socialProviders,
+                                social = social,
+                                canConnectSpotify = canConnectSpotify,
+                                hasPicture = avatar != null,
+                                hasBanner = banner != null,
+                                onName = coordinator::setProfileName,
+                                onPicture = pickAvatar,
+                                onBanner = pickBanner,
+                                onRemovePicture = avatar?.let { uri -> { forgetPicture(uri); coordinator.setAvatar(null) } },
+                                onRemoveBanner = banner?.let { uri -> { forgetPicture(uri); coordinator.setBanner(null) } },
+                                onSelectProvider = onSelectProvider,
+                                onOpenFollows = onOpenFollows,
+                                onConnectSpotify = { scope.launch { coordinator.connect(ProviderId.SPOTIFY) } },
+                            )
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(Space.step6),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            CrtTv(
+                                picture = heroPicture,
+                                onTune = pickAvatar,
+                                modifier = Modifier.width(tvWidth).arrive(0, ItemArrival.Slap),
+                            )
+                            EditorialIdentity(
+                                name = name,
+                                fallbackName = social?.name,
+                                centered = false,
+                                socialProvider = socialProvider,
+                                socialProviders = socialProviders,
+                                social = social,
+                                canConnectSpotify = canConnectSpotify,
+                                hasPicture = avatar != null,
+                                hasBanner = banner != null,
+                                onName = coordinator::setProfileName,
+                                onPicture = pickAvatar,
+                                onBanner = pickBanner,
+                                onRemovePicture = avatar?.let { uri -> { forgetPicture(uri); coordinator.setAvatar(null) } },
+                                onRemoveBanner = banner?.let { uri -> { forgetPicture(uri); coordinator.setBanner(null) } },
+                                onSelectProvider = onSelectProvider,
+                                onOpenFollows = onOpenFollows,
+                                onConnectSpotify = { scope.launch { coordinator.connect(ProviderId.SPOTIFY) } },
+                                modifier = Modifier.weight(1f).padding(bottom = Space.step1),
+                            )
+                        }
+                    }
+                }
             }
-            Spacer(Modifier.height(Space.step16))
+
+            Spacer(Modifier.height(Space.step8))
+
+            if (topArtists.isNotEmpty()) {
+                ContentColumn {
+                    SectionHeader(title = "Top artists")
+                    Text(
+                        text = "Only visible to you",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ValenColors.Text3,
+                    )
+                    Spacer(Modifier.height(Space.step3))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                        contentPadding = PaddingValues(horizontal = chrome.gutter),
+                        modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                    ) {
+                        itemsIndexed(topArtists, key = { _, (artist, _) -> artist }) { idx, (artist, _) ->
+                            ArtistBubble(
+                                name = artist,
+                                artwork = log.artworkFor(artist),
+                                size = bubbleSize,
+                                onClick = { browser.open(BrowsePage.Artist(artist)) },
+                                modifier = Modifier.arrive(idx.coerceAtMost(8)),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(Space.step8))
+            }
+
+            if (social != null && social.publicPlaylists.isNotEmpty()) {
+                ContentColumn {
+                    SectionHeader(title = "Public playlists")
+                    Spacer(Modifier.height(Space.step3))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                        contentPadding = PaddingValues(horizontal = chrome.gutter),
+                        modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                    ) {
+                        itemsIndexed(social.publicPlaylists, key = { _, pl -> pl.id }) { idx, pl ->
+                            SocialPlaylistCard(
+                                playlist = pl,
+                                size = cardSize,
+                                onClick = {
+                                    pl.toServicePlaylist()?.let { browser.open(BrowsePage.Listing(it)) }
+                                },
+                                modifier = Modifier.arrive(idx.coerceAtMost(8)),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(Space.step8))
+            }
+
             ContentColumn {
-                Stats(log = log, privateMode = settings.privateMode)
+                Stats(log = log, privateMode = privateMode)
                 // "Your week" beside the listening it is told from, once it is turned on.
                 app.valen.ui.recap.WeekCard(coordinator = coordinator, modifier = Modifier.padding(top = Space.step8))
             }
@@ -142,21 +423,46 @@ private fun Modifier.pullUp(by: Dp): Modifier = layout { measurable, constraints
     layout(placeable.width, placeable.height - up) { placeable.place(0, -up) }
 }
 
-/** The name, centred under the set and gone over with a marker, and the two ways to change the pictures. */
+/** Editorial identity block: eyebrow, editable marker-swiped name, social counts, and compact media actions. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Identity(
+private fun EditorialIdentity(
     name: String,
+    fallbackName: String?,
+    centered: Boolean,
+    socialProvider: ProviderId?,
+    socialProviders: List<ProviderId>,
+    social: SocialProfile?,
+    canConnectSpotify: Boolean,
+    hasPicture: Boolean,
+    hasBanner: Boolean,
     onName: (String) -> Unit,
     onPicture: () -> Unit,
     onBanner: () -> Unit,
     onRemovePicture: (() -> Unit)?,
     onRemoveBanner: (() -> Unit)?,
+    onSelectProvider: (ProviderId) -> Unit,
+    onOpenFollows: (FollowTab, ProviderId, SocialProfile?) -> Unit,
+    onConnectSpotify: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var typed by remember { mutableStateOf(name) }
     val compact = LocalChrome.current.compact
-    val style = (if (compact) MaterialTheme.typography.displaySmall else MaterialTheme.typography.displayMedium)
-        .copy(color = ValenColors.Text, textAlign = TextAlign.Center)
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+    val style = (if (compact) MaterialTheme.typography.displaySmall else MaterialTheme.typography.displayLarge)
+        .copy(color = ValenColors.Text, textAlign = if (centered) TextAlign.Center else TextAlign.Start)
+
+    Column(
+        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = "Profile",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ValenColors.Text2,
+            maxLines = 1,
+            modifier = Modifier.arrive(1),
+        )
+        Spacer(Modifier.height(Space.step1))
         BasicTextField(
             value = typed,
             onValueChange = {
@@ -167,42 +473,64 @@ private fun Identity(
             textStyle = style,
             cursorBrush = SolidColor(ValenColors.Primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            // As wide as the name, so it sits in the middle and the marker goes over the name only.
             modifier = Modifier
                 .typing()
                 .width(IntrinsicSize.Max)
-                .widthIn(min = 200.dp, max = 560.dp)
+                .widthIn(min = if (centered) 200.dp else 160.dp, max = 560.dp)
                 .markerSwipe(active = typed.isNotBlank(), color = ValenColors.Container, seed = 986)
                 .arrive(1, ItemArrival.Rise),
             decorationBox = { field ->
-                Box(contentAlignment = Alignment.Center) {
-                    if (typed.isEmpty()) Text("Your name", style = style.copy(color = ValenColors.Text3), maxLines = 1)
+                Box(contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart) {
+                    if (typed.isEmpty()) {
+                        Text(
+                            text = fallbackName?.takeIf { it.isNotBlank() } ?: "Your name",
+                            style = style.copy(color = ValenColors.Text3),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     field()
                 }
             },
         )
-        Spacer(Modifier.height(Space.step3))
-        Text(
-            text = "Tap the set to put your picture on it — a GIF plays on the tube. Pictures are copied into Valen's own folder and stay on this device.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = ValenColors.Text2,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 460.dp).arrive(2),
-        )
-        Spacer(Modifier.height(Space.step5))
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.step2), modifier = Modifier.arrive(3)) {
-            PrimaryButton(label = "Change picture", icon = Icons.Rounded.Image, onClick = onPicture)
-            QuietButton(label = "Change banner", icon = Icons.Rounded.Wallpaper, onClick = onBanner)
+        Spacer(Modifier.height(Space.step2))
+        if (socialProvider != null) {
+            SocialCountStrip(
+                playlistsCount = social?.publicPlaylists?.size?.takeIf { it > 0 },
+                followersCount = social?.followersCount,
+                followingCount = social?.followingCount,
+                centered = centered,
+                onFollowers = { onOpenFollows(FollowTab.Followers, socialProvider, social) },
+                onFollowing = { onOpenFollows(FollowTab.Following, socialProvider, social) },
+                showFollowersButton = true,
+                showFollowingButton = true,
+                modifier = Modifier.arrive(2),
+            )
+            Spacer(Modifier.height(Space.step4))
+        } else if (canConnectSpotify) {
+            Box(modifier = Modifier.arrive(2)) {
+                QuietButton(
+                    label = "Connect Spotify for followers & following",
+                    icon = ProviderId.SPOTIFY.glyph(),
+                    small = true,
+                    onClick = onConnectSpotify,
+                )
+            }
+            Spacer(Modifier.height(Space.step3))
         }
-        if (onRemovePicture != null || onRemoveBanner != null) {
-            Spacer(Modifier.height(Space.step2))
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.step2), modifier = Modifier.arrive(4)) {
-                if (onRemovePicture != null) {
-                    QuietButton(label = "Remove picture", icon = Icons.Rounded.Delete, small = true, onClick = onRemovePicture)
-                }
-                if (onRemoveBanner != null) {
-                    QuietButton(label = "Remove banner", icon = Icons.Rounded.Delete, small = true, onClick = onRemoveBanner)
-                }
+
+        FlowRow(
+            horizontalArrangement = if (centered) Arrangement.spacedBy(Space.step2, Alignment.CenterHorizontally) else Arrangement.spacedBy(Space.step2),
+            verticalArrangement = Arrangement.spacedBy(Space.step2),
+            modifier = Modifier.arrive(3),
+        ) {
+            PrimaryButton(label = "Change picture", icon = Icons.Rounded.Image, small = true, onClick = onPicture)
+            QuietButton(label = "Change banner", icon = Icons.Rounded.Wallpaper, small = true, onClick = onBanner)
+            if (hasPicture && onRemovePicture != null) {
+                QuietButton(label = "Remove picture", icon = Icons.Rounded.Delete, small = true, onClick = onRemovePicture)
+            }
+            if (hasBanner && onRemoveBanner != null) {
+                QuietButton(label = "Remove banner", icon = Icons.Rounded.Delete, small = true, onClick = onRemoveBanner)
             }
         }
     }
@@ -489,22 +817,23 @@ private fun dateOf(ms: Long): String {
 }
 
 /**
- * The wall behind the set: the chosen banner, or a screentone in the one colour with the tag
- * across it. Either fades into the page at its foot.
+ * The wall behind the header: the chosen banner, or an ambient wash + screentone in the profile's
+ * tones with the Valen tag watermark. Fades cleanly into [ValenColors.Background] at its foot.
  */
 @Composable
-private fun Banner(url: String?, modifier: Modifier = Modifier) {
+private fun Banner(url: String?, tones: ArtworkTones, modifier: Modifier = Modifier) {
     Box(modifier = modifier.clipToBounds().background(ValenColors.Background)) {
         if (url != null) {
             PictureImage(uri = url, modifier = Modifier.fillMaxSize())
         } else {
+            AmbientWash(tones = tones, drift = false, fade = 0.78f, modifier = Modifier.fillMaxSize())
             Screentone(modifier = Modifier.fillMaxSize())
             Tag(
-                ink = ValenColors.Primary.copy(alpha = 0.22f),
-                mist = ValenColors.Primary.copy(alpha = 0.3f),
+                ink = ValenColors.Primary.copy(alpha = 0.18f),
+                mist = ValenColors.Primary.copy(alpha = 0.25f),
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .fillMaxWidth(0.4f)
+                    .fillMaxWidth(0.36f)
                     .padding(end = Space.step10)
                     .graphicsLayer { rotationZ = -6f },
             )
@@ -514,8 +843,8 @@ private fun Banner(url: String?, modifier: Modifier = Modifier) {
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to ValenColors.Background.copy(alpha = 0.1f),
-                        0.5f to ValenColors.Background.copy(alpha = 0.35f),
+                        0f to ValenColors.Background.copy(alpha = 0.08f),
+                        0.55f to ValenColors.Background.copy(alpha = 0.42f),
                         1f to ValenColors.Background,
                     ),
                 ),
@@ -526,7 +855,7 @@ private fun Banner(url: String?, modifier: Modifier = Modifier) {
 /** A screentone: dots on a grid, largest in the top right, fading out toward the left. */
 @Composable
 private fun Screentone(modifier: Modifier = Modifier, pitch: Dp = 14.dp) {
-    val dot = ValenColors.Container
+    val dot = ValenColors.Container.copy(alpha = 0.72f)
     Spacer(
         modifier.drawBehind {
             val step = pitch.toPx()

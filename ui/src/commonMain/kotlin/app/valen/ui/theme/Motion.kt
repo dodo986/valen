@@ -449,6 +449,11 @@ object Motion {
     /** Queue rows passing each other: stiff and well damped, so nothing wobbles. */
     val QueueReorder: SpringSpec<IntOffset> = SpringSpec(stiffness = 520f, dampingRatio = 0.83f)
 
+    /** Home sections sliding smoothly into new vertical positions when switching filter pills. */
+    val HomeSectionPlacement: SpringSpec<IntOffset> = SpringSpec(stiffness = 340f, dampingRatio = 0.82f)
+    val HomeFilterSlideDistance = 18.dp
+    val HomeFilterRiseDistance = 10.dp
+
     /** The selection pill sliding between segments or tabs: one soft settle, no bounce back. */
     fun <T> chrome(): SpringSpec<T> = SpringSpec(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.82f)
 

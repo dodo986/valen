@@ -3,8 +3,6 @@
 // :libs:spotify (https://github.com/kota-zo/Orpheon); see NOTICE.
 package app.valen.providers.spotify
 
-import app.myspoti.api.LibrarySort
-import app.myspoti.api.LibraryFilter
 import app.valen.core.Lyrics
 import app.valen.core.LyricsCatalog
 import app.valen.core.LyricsQuery
@@ -29,6 +27,9 @@ import app.valen.core.ProviderId
 import app.valen.core.ProviderSignIn
 import app.valen.core.ReadPlaylist
 import app.valen.core.SessionState
+import app.valen.core.SocialPerson
+import app.valen.core.SocialProfile
+import app.valen.core.SocialProfileCatalog
 import app.valen.core.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -69,7 +70,7 @@ class SpotifyProvider(
     private val tokenStore: ClientTokenStore? = null,
     private val waitForDevice: suspend () -> Boolean = { true },
     private val playWaitMs: Long = PLAY_WAIT_MS,
-) : MusicProvider, PlaylistCatalog, ArtistFollows, ArtistCatalog, LyricsCatalog {
+) : MusicProvider, PlaylistCatalog, ArtistFollows, ArtistCatalog, LyricsCatalog, SocialProfileCatalog {
 
     override val id: ProviderId = ProviderId.SPOTIFY
 
@@ -77,6 +78,10 @@ class SpotifyProvider(
     val api: SpotifyApi = SpotifyApi(host, scope, http, userAgent = userAgent, deviceId = deviceId, tokenStore = tokenStore)
 
     private val catalog = SpotifyPlaylistCatalog(api, http) { awaitReady(BOOT_WAIT_MS) }
+
+    private val social = SpotifySocial(api.users, api.library) {
+        session.value is SessionState.Connected && awaitReady(BOOT_WAIT_MS)
+    }
 
     /**
      * Waits for the Web Player to be ready, first waking it when it is not up. A page that has to
@@ -145,11 +150,20 @@ class SpotifyProvider(
     /** The Web Player plays for a signed-in account only. */
     override val playsSignedOut: Boolean get() = false
 
-    /** The artists the account follows, from its library, most recent first. */
-    override suspend fun followedArtists(): List<String> {
-        awaitReady(BOOT_WAIT_MS)
-        return api.library.items(LibraryFilter.ARTISTS, LibrarySort.RECENTS, null, 0, 50).items.map { it.name }
-    }
+    /** The artists the account follows, from Revera's social following list with library fallback. */
+    override suspend fun followedArtists(): List<String> = social.followedArtists()
+
+    override suspend fun myProfile(): SocialProfile? = social.myProfile()
+
+    override suspend fun userProfile(userId: String): SocialProfile? = social.userProfile(userId)
+
+    override suspend fun followers(userId: String?): List<SocialPerson> = social.followers(userId)
+
+    override suspend fun following(userId: String?): List<SocialPerson> = social.following(userId)
+
+    override suspend fun isFollowingUser(userId: String): Boolean? = social.isFollowingUser(userId)
+
+    override suspend fun setFollowingUser(userId: String, follow: Boolean) = social.setFollowingUser(userId, follow)
 
     /** Child of the caller's scope, so [close] stops this adapter's watchers and snapshot flow. */
     private val job = SupervisorJob(scope.coroutineContext[Job])
@@ -195,7 +209,10 @@ class SpotifyProvider(
 
     override suspend fun connect() = signIn.connect()
 
-    override suspend fun disconnect() = signIn.disconnect()
+    override suspend fun disconnect() {
+        social.forgetAccount()
+        signIn.disconnect()
+    }
 
     override suspend fun search(query: String, limit: Int): List<Track> {
         // A search at startup often beat the Web Player's own start: give it a moment instead of
@@ -338,6 +355,7 @@ class SpotifyProvider(
             delay(LOST_AFTER_MS)
             if (!api.ready.value) {
                 wasReady = false
+                social.forgetAccount()
                 _events.emit(ProviderEvent.SessionLost)
             }
         }

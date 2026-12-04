@@ -493,6 +493,126 @@ class PlaybackCoordinator(
     )
 
     /**
+     * Artists the user follows on [provider] (when that provider is connected and supports
+     * [ArtistFollows]), most recent first. Returns empty when signed out or on failure.
+     */
+    suspend fun followedArtists(provider: ProviderId): List<String> {
+        val adapter = byId[provider] as? ArtistFollows ?: return emptyList()
+        if (sessions.value[provider] !is SessionState.Connected) return emptyList()
+        return try {
+            adapter.followedArtists()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy(Taste::artistKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Finds artist names matching [query] across artist catalogs, supplemented by primary track
+     * credits from [unifiedSearch] so services without artist pages (like SoundCloud) still
+     * surface matching artists.
+     */
+    suspend fun searchArtists(query: String, limit: Int = 12): List<String> {
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) return emptyList()
+        return coroutineScope {
+            val catalogDeferred = async {
+                runCatching { artists.search(cleaned, limit) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrDefault(emptyList())
+                    .map { it.name }
+            }
+            val tracksDeferred = async {
+                runCatching { unifiedSearch(cleaned).tracks }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrDefault(emptyList())
+                    .map { it.artist }
+            }
+            val found = LinkedHashMap<String, String>()
+            for (name in catalogDeferred.await()) {
+                val trimmed = name.trim()
+                if (trimmed.isNotEmpty()) found.putIfAbsent(Taste.artistKey(trimmed), trimmed)
+            }
+            val needle = cleaned.lowercase()
+            for (credit in tracksDeferred.await()) {
+                val primary = (artistsIn(credit).firstOrNull()?.let(Taste::cleanName) ?: "").trim()
+                if (primary.isNotEmpty() && needle in primary.lowercase()) {
+                    found.putIfAbsent(Taste.artistKey(primary), primary)
+                }
+            }
+            found.values.take(limit)
+        }
+    }
+
+    /** Every connected service with followers/following lists: Spotify, then YouTube Music, then SoundCloud. */
+    fun socialProviders(): List<ProviderId> {
+        val current = sessions.value
+        val candidates = listOf(ProviderId.SPOTIFY) + ProviderId.services.filter { it != ProviderId.SPOTIFY }
+        return candidates.distinct().filter { id ->
+            byId[id] is SocialProfileCatalog && current[id] is SessionState.Connected
+        }
+    }
+
+    /** First connected service that exposes public profiles, followers, and following lists. */
+    fun socialProvider(): ProviderId? = socialProviders().firstOrNull()
+
+    private inline fun <T> withSocialCatalog(
+        provider: ProviderId,
+        fallback: T,
+        block: (SocialProfileCatalog) -> T,
+    ): T {
+        val catalog = byId[provider] as? SocialProfileCatalog ?: return fallback
+        if (sessions.value[provider] !is SessionState.Connected) return fallback
+        return try {
+            block(catalog)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    /** Signed-in social profile for [provider] (or the active [socialProvider] when null). */
+    suspend fun mySocialProfile(provider: ProviderId? = null): SocialProfile? {
+        val target = provider ?: socialProvider() ?: return null
+        return withSocialCatalog(target, null) { it.myProfile() }
+    }
+
+    /** Public profile for [userId] on [provider], or null if unavailable. */
+    suspend fun socialProfile(provider: ProviderId, userId: String): SocialProfile? =
+        withSocialCatalog(provider, null) { it.userProfile(userId) }
+
+    /** Followers for [userId] (or the signed-in user when null) on [provider]. */
+    suspend fun socialFollowers(provider: ProviderId, userId: String? = null): List<SocialPerson> =
+        withSocialCatalog(provider, emptyList()) { it.followers(userId) }
+
+    /** Accounts followed by [userId] (or the signed-in user when null) on [provider]. */
+    suspend fun socialFollowing(provider: ProviderId, userId: String? = null): List<SocialPerson> =
+        withSocialCatalog(provider, emptyList()) { it.following(userId) }
+
+    /** Whether the signed-in account follows [userId] on [provider]; null when unknown. */
+    suspend fun isFollowingSocialUser(provider: ProviderId, userId: String): Boolean? =
+        withSocialCatalog(provider, null) { it.isFollowingUser(userId) }
+
+    /** Follows or unfollows [userId] on [provider]; returns true when the write succeeded. */
+    suspend fun setFollowingSocialUser(provider: ProviderId, userId: String, follow: Boolean): Boolean {
+        val catalog = byId[provider] as? SocialProfileCatalog ?: return false
+        if (sessions.value[provider] !is SessionState.Connected) return false
+        return try {
+            catalog.setFollowingUser(userId, follow)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * The song menu's "Less like this": the artists this song credits are left out of everything
      * Valen makes for the person, until it is undone here (or from another song of theirs).
      */

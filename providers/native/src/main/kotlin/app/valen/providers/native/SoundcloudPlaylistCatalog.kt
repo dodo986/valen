@@ -11,6 +11,9 @@ import app.valen.core.PlaylistSearch
 import app.valen.core.ProviderId
 import app.valen.core.ReadPlaylist
 import app.valen.core.ServicePlaylist
+import app.valen.core.SocialAccountKind
+import app.valen.core.SocialPerson
+import app.valen.core.SocialProfile
 import app.valen.core.Track
 import kotlinx.coroutines.CancellationException
 
@@ -55,6 +58,55 @@ class SoundcloudPlaylistCatalog(
                 link = PlaylistLink(provider, set.id, set.permalink ?: return@mapNotNull null),
             )
         }
+
+    /** Accounts followed by the signed-in SoundCloud user; empty if signed out. */
+    suspend fun followedArtists(): List<String> {
+        val signedIn = sessionOrNull() ?: return emptyList()
+        return audio.accountFollowings(signedIn)
+    }
+
+    suspend fun myProfile(): SocialProfile? {
+        val signedIn = sessionOrNull() ?: return null
+        val user = audio.accountMe(signedIn) ?: return null
+        return SocialProfile(
+            provider = provider,
+            id = user.id,
+            name = user.name,
+            imageUrl = user.avatarUrl,
+            followersCount = user.followersCount,
+            followingCount = user.followingsCount,
+            isSelf = true,
+        )
+    }
+
+    suspend fun userProfile(userId: String): SocialProfile? {
+        val signedIn = sessionOrNull() ?: return null
+        val me = audio.accountMe(signedIn)
+        val user = audio.accountUser(signedIn, userId) ?: return null
+        return SocialProfile(
+            provider = provider,
+            id = user.id,
+            name = user.name,
+            imageUrl = user.avatarUrl,
+            followersCount = user.followersCount,
+            followingCount = user.followingsCount,
+            isSelf = me?.id == user.id,
+        )
+    }
+
+    suspend fun followers(userId: String? = null): List<SocialPerson> {
+        val signedIn = sessionOrNull() ?: return emptyList()
+        return audio.accountFollowers(signedIn, userId).map { u ->
+            SocialPerson(provider, u.id, u.name, u.avatarUrl, SocialAccountKind.USER)
+        }
+    }
+
+    suspend fun following(userId: String? = null): List<SocialPerson> {
+        val signedIn = sessionOrNull() ?: return emptyList()
+        return audio.accountFollowingUsers(signedIn, userId).map { u ->
+            SocialPerson(provider, u.id, u.name, u.avatarUrl, SocialAccountKind.ARTIST)
+        }
+    }
 
     override suspend fun playlists(): List<PlaylistRef> {
         val signedIn = sessionOrNull()

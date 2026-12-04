@@ -6,6 +6,7 @@ import app.myspoti.ytmusic.YtmParse
 import app.valen.audio.NativePlayback
 import app.valen.core.AudioQuality
 import app.valen.core.ArtistCatalog
+import app.valen.core.ArtistFollows
 import app.valen.core.MusicProvider
 import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLink
@@ -18,6 +19,9 @@ import app.valen.core.SoundEffects
 import app.valen.core.ProviderSignIn
 import app.valen.core.ReadPlaylist
 import app.valen.core.SessionState
+import app.valen.core.SocialPerson
+import app.valen.core.SocialProfile
+import app.valen.core.SocialProfileCatalog
 import app.valen.core.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharedFlow
@@ -44,7 +48,7 @@ class YtmusicNativeProvider(
      * screen then says so instead of opening a browser.
      */
     cookies: (suspend () -> String?)? = null,
-) : MusicProvider, PlaylistCatalog, ArtistCatalog {
+) : MusicProvider, PlaylistCatalog, ArtistCatalog, ArtistFollows, SocialProfileCatalog {
 
     override val id: ProviderId = ProviderId.YOUTUBE_MUSIC
 
@@ -66,6 +70,28 @@ class YtmusicNativeProvider(
     override suspend fun artist(id: String) = artists.artist(id)
 
     override suspend fun release(id: String) = artists.release(id)
+
+    override suspend fun followedArtists(): List<String> =
+        if (session.value is SessionState.Connected) catalog.followedArtists() else emptyList()
+
+    override suspend fun myProfile(): SocialProfile? {
+        if (session.value !is SessionState.Connected) return null
+        val following = catalog.followedAccounts()
+        return SocialProfile(
+            provider = id,
+            id = "me",
+            name = "YouTube Music",
+            followingCount = following.size,
+            isSelf = true,
+        )
+    }
+
+    override suspend fun userProfile(userId: String): SocialProfile? = null
+
+    override suspend fun followers(userId: String?): List<SocialPerson> = emptyList()
+
+    override suspend fun following(userId: String?): List<SocialPerson> =
+        if (session.value is SessionState.Connected) catalog.followedAccounts() else emptyList()
 
     override suspend fun playlists(): List<PlaylistRef> = catalog.playlists()
 

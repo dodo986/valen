@@ -296,4 +296,284 @@ class YtmusicPlaylistCatalogTest {
         val failure = assertThrows(IllegalStateException::class.java) { runBlocking { YtmusicPlaylistCatalog(api).read(link) } }
         assertTrue(failure.message.orEmpty().contains("ambiguous"))
     }
+
+    private fun artistRow(name: String, browseId: String, pageType: String): JsonElement = buildJsonObject {
+        putJsonObject("musicResponsiveListItemRenderer") {
+            putJsonObject("navigationEndpoint") {
+                putJsonObject("browseEndpoint") {
+                    put("browseId", browseId)
+                    putJsonObject("browseEndpointContextSupportedConfigs") {
+                        putJsonObject("browseEndpointContextMusicConfig") {
+                            put("pageType", pageType)
+                        }
+                    }
+                }
+            }
+            putJsonArray("flexColumns") {
+                add(buildJsonObject {
+                    putJsonObject("musicResponsiveListItemFlexColumnRenderer") {
+                        putJsonObject("text") { putJsonArray("runs") { add(buildJsonObject { put("text", name) }) } }
+                    }
+                })
+            }
+        }
+    }
+
+    @Test
+    fun `followedArtists reads corpus artists across continuations deduplicates and stays empty signed out`() = runBlocking {
+        assertEquals(emptyList<String>(), YtmusicPlaylistCatalog(client(emptyMap(), mutableListOf())).followedArtists())
+
+        val asked = mutableListOf<String>()
+        val page1 = buildJsonObject {
+            putJsonObject("contents") {
+                putJsonObject("sectionListRenderer") {
+                    putJsonArray("contents") {
+                        add(buildJsonObject {
+                            putJsonObject("musicShelfRenderer") {
+                                putJsonArray("contents") {
+                                    add(artistRow("Daft Punk", "UCdaft", "MUSIC_PAGE_TYPE_ARTIST"))
+                                    add(artistRow("daft punk", "UCdaft2", "MUSIC_PAGE_TYPE_ARTIST"))
+                                    add(token("artists-p2"))
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        val page2 = buildJsonObject {
+            putJsonObject("continuationContents") {
+                putJsonObject("musicShelfContinuation") {
+                    putJsonArray("contents") {
+                        add(artistRow("overtonight", "UCovr", "MUSIC_PAGE_TYPE_USER_CHANNEL"))
+                    }
+                }
+            }
+        }
+        val emptyTrackArtists = buildJsonObject { putJsonObject("contents") {} }
+        val account = client(
+            mapOf(
+                "FEmusic_library_corpus_artists" to page1,
+                "artists-p2" to page2,
+                "FEmusic_library_corpus_track_artists" to emptyTrackArtists,
+            ),
+            asked,
+            signedIn = true,
+        )
+        val result = YtmusicPlaylistCatalog(client(emptyMap(), mutableListOf()), account).followedArtists()
+        assertEquals(listOf("Daft Punk", "overtonight"), result)
+        assertEquals(listOf("FEmusic_library_corpus_artists", "artists-p2", "FEmusic_library_corpus_track_artists"), asked)
+    }
+
+    @Test
+    fun `followedArtists falls back to corpus track artists and parses library artist rows`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val emptyPage = buildJsonObject { putJsonObject("contents") {} }
+        val trackArtists = buildJsonObject {
+            putJsonObject("contents") {
+                putJsonObject("sectionListRenderer") {
+                    putJsonArray("contents") {
+                        add(buildJsonObject {
+                            putJsonObject("musicShelfRenderer") {
+                                putJsonArray("contents") {
+                                    add(artistRow("Glass Harbour", "MPLAUCglass", "MUSIC_PAGE_TYPE_LIBRARY_ARTIST"))
+                                    add(artistRow("Neon Coast", "MPLAUCneon", "MUSIC_PAGE_TYPE_LIBRARY_ARTIST"))
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        val account = client(
+            mapOf(
+                "FEmusic_library_corpus_artists" to emptyPage,
+                "FEmusic_library_corpus_track_artists" to trackArtists,
+            ),
+            asked,
+            signedIn = true,
+        )
+        val result = YtmusicPlaylistCatalog(client(emptyMap(), mutableListOf()), account).followedArtists()
+        assertEquals(listOf("Glass Harbour", "Neon Coast"), result)
+        assertEquals(listOf("FEmusic_library_corpus_artists", "FEmusic_library_corpus_track_artists"), asked)
+    }
+
+    @Test
+    fun `followedAccounts scans gridRenderer itemSectionRenderer nested flexColumn links and strips MPLA prefix`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val corpusArtists = buildJsonObject {
+            putJsonObject("contents") {
+                putJsonObject("sectionListRenderer") {
+                    putJsonArray("contents") {
+                        add(buildJsonObject {
+                            putJsonObject("gridRenderer") {
+                                putJsonArray("items") {
+                                    add(buildJsonObject {
+                                        putJsonObject("musicTwoRowItemRenderer") {
+                                            putJsonObject("title") {
+                                                putJsonArray("runs") {
+                                                    add(buildJsonObject {
+                                                        put("text", "Grid Artist")
+                                                        putJsonObject("navigationEndpoint") {
+                                                            putJsonObject("browseEndpoint") {
+                                                                put("browseId", "UCgrid01")
+                                                            }
+                                                        }
+                                                    })
+                                                }
+                                            }
+                                        }
+                                    })
+                                }
+                            }
+                        })
+                        add(buildJsonObject {
+                            putJsonObject("itemSectionRenderer") {
+                                putJsonArray("contents") {
+                                    add(buildJsonObject {
+                                        putJsonObject("musicResponsiveListItemRenderer") {
+                                            putJsonArray("flexColumns") {
+                                                add(buildJsonObject {
+                                                    putJsonObject("musicResponsiveListItemFlexColumnRenderer") {
+                                                        putJsonObject("text") {
+                                                            putJsonArray("runs") {
+                                                                add(buildJsonObject {
+                                                                    put("text", "Flex Link Artist")
+                                                                    putJsonObject("navigationEndpoint") {
+                                                                        putJsonObject("browseEndpoint") {
+                                                                            put("browseId", "MPLAUCflex02")
+                                                                        }
+                                                                    }
+                                                                })
+                                                            }
+                                                        }
+                                                    }
+                                                })
+                                            }
+                                        }
+                                    })
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        val trackArtists = buildJsonObject {
+            putJsonObject("contents") {
+                putJsonObject("sectionListRenderer") {
+                    putJsonArray("contents") {
+                        add(buildJsonObject {
+                            putJsonObject("musicShelfRenderer") {
+                                putJsonArray("contents") {
+                                    add(artistRow("Merged Track Artist", "MPLAUCmerged03", "MUSIC_PAGE_TYPE_LIBRARY_ARTIST"))
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        val account = client(
+            mapOf(
+                "FEmusic_library_corpus_artists" to corpusArtists,
+                "FEmusic_library_corpus_track_artists" to trackArtists,
+            ),
+            asked,
+            signedIn = true,
+        )
+        val accounts = YtmusicPlaylistCatalog(client(emptyMap(), mutableListOf()), account).followedAccounts()
+        assertEquals(listOf("Flex Link Artist", "Grid Artist", "Merged Track Artist"), accounts.map { it.name })
+        assertEquals(listOf("UCflex02", "UCgrid01", "UCmerged03"), accounts.map { it.id })
+    }
+
+    @Test
+    fun `followedAccounts falls back to library subscriptions and landing artist chips`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val emptyPage = buildJsonObject { putJsonObject("contents") {} }
+        val landing = buildJsonObject {
+            putJsonObject("contents") {
+                putJsonObject("sectionListRenderer") {
+                    putJsonArray("contents") {
+                        add(buildJsonObject {
+                            putJsonObject("chipCloudRenderer") {
+                                putJsonArray("chips") {
+                                    add(buildJsonObject {
+                                        putJsonObject("chipCloudChipRenderer") {
+                                            putJsonObject("text") { put("simpleText", "Subscriptions") }
+                                            putJsonObject("navigationEndpoint") {
+                                                putJsonObject("browseEndpoint") {
+                                                    put("browseId", "FEmusic_custom_subs")
+                                                }
+                                            }
+                                        }
+                                    })
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        val customSubs = buildJsonObject {
+            putJsonObject("contents") {
+                putJsonObject("sectionListRenderer") {
+                    putJsonArray("contents") {
+                        add(buildJsonObject {
+                            putJsonObject("musicShelfRenderer") {
+                                putJsonArray("contents") {
+                                    add(buildJsonObject {
+                                        putJsonObject("musicResponsiveListItemRenderer") {
+                                            putJsonObject("onTap") {
+                                                putJsonObject("innertubeCommand") {
+                                                    putJsonObject("browseEndpoint") {
+                                                        put("browseId", "UCsub99")
+                                                    }
+                                                }
+                                            }
+                                            putJsonArray("flexColumns") {
+                                                add(buildJsonObject {
+                                                    putJsonObject("musicResponsiveListItemFlexColumnRenderer") {
+                                                        putJsonObject("text") {
+                                                            putJsonArray("runs") {
+                                                                add(buildJsonObject { put("text", "Subscribed Artist") })
+                                                            }
+                                                        }
+                                                    }
+                                                })
+                                            }
+                                        }
+                                    })
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        val account = client(
+            mapOf(
+                "FEmusic_library_corpus_artists" to emptyPage,
+                "FEmusic_library_corpus_track_artists" to emptyPage,
+                "FEmusic_library_subscriptions" to emptyPage,
+                "FEmusic_library_landing" to landing,
+                "FEmusic_custom_subs" to customSubs,
+            ),
+            asked,
+            signedIn = true,
+        )
+        val accounts = YtmusicPlaylistCatalog(client(emptyMap(), mutableListOf()), account).followedAccounts()
+        assertEquals(listOf("Subscribed Artist"), accounts.map { it.name })
+        assertEquals(listOf("UCsub99"), accounts.map { it.id })
+        assertEquals(
+            listOf(
+                "FEmusic_library_corpus_artists",
+                "FEmusic_library_corpus_track_artists",
+                "FEmusic_library_subscriptions",
+                "FEmusic_library_landing",
+                "FEmusic_custom_subs",
+            ),
+            asked,
+        )
+    }
 }

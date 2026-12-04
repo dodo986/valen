@@ -1,14 +1,30 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,13 +45,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
@@ -52,20 +75,37 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -77,14 +117,15 @@ import app.valen.core.HomeMixKind
 import app.valen.core.HomeMixRecipe
 import app.valen.core.HomeMood
 import app.valen.core.HomePulse
+import app.valen.core.ProviderId
 import app.valen.core.QuickAccessItem
+import app.valen.core.Taste
 import app.valen.core.Track
 import app.valen.ui.components.Artwork
 import app.valen.ui.components.ContentColumn
 import app.valen.ui.components.FilterPill
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.LiquidWait
-import app.valen.ui.components.PickChip
 import app.valen.ui.components.PlayingBars
 import app.valen.ui.components.PlaylistCover
 import app.valen.ui.components.PrimaryButton
@@ -94,6 +135,8 @@ import app.valen.ui.components.ShelfCard
 import app.valen.ui.components.Tag
 import app.valen.ui.components.bleed
 import app.valen.ui.components.cardTransform
+import app.valen.ui.components.glyph
+import app.valen.ui.components.pressScale
 import app.valen.ui.components.rememberInteraction
 import app.valen.ui.components.tap
 import app.valen.ui.components.taped
@@ -108,9 +151,15 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import app.valen.ui.theme.timeStyle
+import app.valen.ui.typing
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
-/** Horizontal filter pills to narrow Home into Mixes, Artists, Playlists, or Explore. */
+/** Horizontal filter pills with a single liquid sliding pill indicator across the rail. */
 @Composable
 fun HomeFilterRail(
     selected: HomeFilter,
@@ -118,21 +167,182 @@ fun HomeFilterRail(
     modifier: Modifier = Modifier,
 ) {
     val chrome = LocalChrome.current
+    val reduced = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
+    val bounds = remember { mutableStateMapOf<HomeFilter, Pair<Float, Float>>() }
+    var viewportWidth by remember { mutableIntStateOf(0) }
+
+    val pillLeft = remember { Animatable(0f) }
+    val pillRight = remember { Animatable(0f) }
+    val pillBulge = remember { Animatable(0f) }
+    var restWidth by remember { mutableFloatStateOf(0f) }
+    var initialized by remember { mutableStateOf(false) }
+
+    val targetBounds = bounds[selected]
+    LaunchedEffect(selected, targetBounds, reduced) {
+        val (targetLeft, targetRight) = targetBounds ?: return@LaunchedEffect
+        val targetWidth = (targetRight - targetLeft).coerceAtLeast(1f)
+        restWidth = targetWidth
+        if (!initialized || reduced) {
+            initialized = true
+            pillLeft.snapTo(targetLeft)
+            pillRight.snapTo(targetRight)
+            pillBulge.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val movingRight = targetLeft >= pillLeft.value
+        coroutineScope {
+            launch { pillLeft.animateTo(targetLeft, if (movingRight) Motion.liquidTrail() else Motion.liquidLead()) }
+            launch { pillRight.animateTo(targetRight, if (movingRight) Motion.liquidLead() else Motion.liquidTrail()) }
+            launch {
+                delay(110L)
+                pillBulge.snapTo(1f)
+                pillBulge.animateTo(0f, Motion.jelly())
+            }
+            if (viewportWidth > 0) {
+                launch {
+                    val padPx = with(density) { chrome.gutter.toPx() }
+                    val minScroll = (targetLeft - padPx).roundToInt().coerceAtLeast(0)
+                    val maxScroll = (targetRight + padPx - viewportWidth).roundToInt().coerceIn(0, scrollState.maxValue)
+                    val desired = when {
+                        targetLeft - padPx < scrollState.value -> minScroll
+                        targetRight + padPx > scrollState.value + viewportWidth -> maxScroll
+                        else -> scrollState.value
+                    }
+                    if (desired != scrollState.value) {
+                        scrollState.animateScrollTo(desired, Motion.standard())
+                    }
+                }
+            }
+        }
+    }
+
+    val primary = ValenColors.Primary
+    val sheen = ValenColors.GlassSpecular.copy(alpha = 0.24f)
     ContentColumn(modifier = modifier) {
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(Space.step2),
-            contentPadding = PaddingValues(horizontal = chrome.gutter),
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .bleed(chrome.gutter),
+                .bleed(chrome.gutter)
+                .onSizeChanged { viewportWidth = it.width }
+                .horizontalScroll(scrollState),
         ) {
-            items(HomeFilter.entries, key = { it.name }) { filter ->
-                FilterPill(
-                    label = filter.label,
-                    selected = filter == selected,
-                    onClick = { onSelect(filter) },
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                modifier = Modifier
+                    .padding(horizontal = chrome.gutter)
+                    .drawBehind {
+                        if (!initialized) return@drawBehind
+                        val l = pillLeft.value
+                        val r = pillRight.value
+                        val w = (r - l).coerceAtLeast(1f)
+                        val stretch = ((w - restWidth) / restWidth.coerceAtLeast(1f)).coerceIn(0f, 1.5f)
+                        val baseH = 36.dp.toPx()
+                        val h = (baseH * (1f - 0.11f * stretch.coerceAtMost(1f) + 0.045f * pillBulge.value))
+                            .coerceIn(baseH * 0.72f, size.height)
+                        val top = (size.height - h) / 2f
+                        val cr = CornerRadius(h / 2f, h / 2f)
+                        drawRoundRect(
+                            color = primary,
+                            topLeft = Offset(l, top),
+                            size = Size(w, h),
+                            cornerRadius = cr,
+                        )
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                0f to sheen,
+                                0.55f to Color.Transparent,
+                                startY = top,
+                                endY = top + h,
+                            ),
+                            topLeft = Offset(l, top),
+                            size = Size(w, h),
+                            cornerRadius = cr,
+                        )
+                    },
+            ) {
+                HomeFilter.entries.forEach { filter ->
+                    HomeFilterChip(
+                        label = filter.label,
+                        selected = filter == selected,
+                        compact = chrome.compact,
+                        reduced = reduced,
+                        onClick = { onSelect(filter) },
+                        modifier = Modifier.onGloballyPositioned { coords ->
+                            val x = coords.positionInParent().x
+                            val next = x to (x + coords.size.width.toFloat())
+                            if (bounds[filter] != next) bounds[filter] = next
+                        },
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeFilterChip(
+    label: String,
+    selected: Boolean,
+    compact: Boolean,
+    reduced: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val source = rememberInteraction()
+    val hovered = if (compact) false else source.collectIsHoveredAsState().value
+    val fill by animateColorAsState(
+        targetValue = when {
+            selected -> Color.Transparent
+            hovered -> ValenColors.FillStrong
+            else -> ValenColors.Fill
+        },
+        animationSpec = Motion.press(),
+        label = "homeChipFill",
+    )
+    val ink by animateColorAsState(
+        targetValue = if (selected) ValenColors.OnPrimary else ValenColors.Text,
+        animationSpec = Motion.standard(),
+        label = "homeChipInk",
+    )
+    val lens = animateFloatAsState(
+        targetValue = if (selected && !reduced) 1.04f else 1f,
+        animationSpec = Motion.liquid(),
+        label = "homeChipLens",
+    )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(Layout.hitTarget)
+            .pressScale(source)
+            .clickable(interactionSource = source, indication = null, role = Role.Checkbox, onClick = onClick),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .height(36.dp)
+                .clip(Radii.pillShape)
+                .drawBehind {
+                    val c = fill
+                    if (c.alpha > 0.005f) {
+                        val cr = CornerRadius(size.height / 2f, size.height / 2f)
+                        drawRoundRect(color = c, cornerRadius = cr)
+                    }
+                }
+                .padding(horizontal = Space.step4),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = ink,
+                maxLines = 1,
+                modifier = Modifier.graphicsLayer {
+                    val s = lens.value
+                    scaleX = s
+                    scaleY = s
+                },
+            )
         }
     }
 }
@@ -741,12 +951,24 @@ fun HomeWidgetsStrip(
     onOpenMix: () -> Unit,
     onOpenImport: () -> Unit,
     modifier: Modifier = Modifier,
+    followedByService: Map<ProviderId, List<String>> = emptyMap(),
+    connectedServices: Set<ProviderId> = emptySet(),
+    availableServices: List<ProviderId> = listOf(ProviderId.SPOTIFY, ProviderId.YOUTUBE_MUSIC, ProviderId.SOUNDCLOUD),
+    loadingFollows: ProviderId? = null,
+    onLoadFollows: (ProviderId) -> Unit = {},
+    onConnectService: (ProviderId) -> Unit = {},
+    onSearchArtists: suspend (String) -> List<String> = { emptyList() },
 ) {
     val chrome = LocalChrome.current
-    val hasPulse = pulse != null && pulse.totalPlays > 0
-    val cardHeight = 228.dp
+    val showPulse = pulse != null && pulse.totalPlays > 0 && !showTasteStarter
+    val cardHeight = 276.dp
 
     if (chrome.compact) {
+        val leadWidth by animateDpAsState(
+            targetValue = if (showPulse) 296.dp else 316.dp,
+            animationSpec = Motion.liquid(),
+            label = "leadWidgetWidth",
+        )
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(Space.step3),
             contentPadding = PaddingValues(horizontal = chrome.gutter),
@@ -754,23 +976,23 @@ fun HomeWidgetsStrip(
                 .fillMaxWidth()
                 .bleed(chrome.gutter),
         ) {
-            if (hasPulse && !showTasteStarter) {
-                item(key = "w-pulse") {
-                    ListeningPulseWidget(
-                        pulse = pulse,
-                        todayEpochDay = todayEpochDay,
-                        onOpenProfile = onOpenProfile,
-                        modifier = Modifier.width(296.dp).height(cardHeight),
-                    )
-                }
-            } else {
-                item(key = "w-taste") {
-                    TasteStarterWidget(
-                        picked = favouriteArtists,
-                        onToggle = onToggleStarterArtist,
-                        modifier = Modifier.width(308.dp).height(cardHeight),
-                    )
-                }
+            item(key = "w-lead") {
+                LeadingHomeWidgetSlot(
+                    showPulse = showPulse,
+                    pulse = pulse,
+                    favouriteArtists = favouriteArtists,
+                    todayEpochDay = todayEpochDay,
+                    followedByService = followedByService,
+                    connectedServices = connectedServices,
+                    availableServices = availableServices,
+                    loadingFollows = loadingFollows,
+                    onOpenProfile = onOpenProfile,
+                    onToggleStarterArtist = onToggleStarterArtist,
+                    onLoadFollows = onLoadFollows,
+                    onConnectService = onConnectService,
+                    onSearchArtists = onSearchArtists,
+                    modifier = Modifier.width(leadWidth).height(cardHeight),
+                )
             }
             item(key = "w-mood") {
                 MoodTunerWidget(
@@ -796,20 +1018,22 @@ fun HomeWidgetsStrip(
             horizontalArrangement = Arrangement.spacedBy(Space.step3),
             modifier = modifier.fillMaxWidth(),
         ) {
-            if (hasPulse && !showTasteStarter) {
-                ListeningPulseWidget(
-                    pulse = pulse,
-                    todayEpochDay = todayEpochDay,
-                    onOpenProfile = onOpenProfile,
-                    modifier = Modifier.weight(1f).height(cardHeight),
-                )
-            } else {
-                TasteStarterWidget(
-                    picked = favouriteArtists,
-                    onToggle = onToggleStarterArtist,
-                    modifier = Modifier.weight(1f).height(cardHeight),
-                )
-            }
+            LeadingHomeWidgetSlot(
+                showPulse = showPulse,
+                pulse = pulse,
+                favouriteArtists = favouriteArtists,
+                todayEpochDay = todayEpochDay,
+                followedByService = followedByService,
+                connectedServices = connectedServices,
+                availableServices = availableServices,
+                loadingFollows = loadingFollows,
+                onOpenProfile = onOpenProfile,
+                onToggleStarterArtist = onToggleStarterArtist,
+                onLoadFollows = onLoadFollows,
+                onConnectService = onConnectService,
+                onSearchArtists = onSearchArtists,
+                modifier = Modifier.weight(1f).height(cardHeight),
+            )
             MoodTunerWidget(
                 moods = moods,
                 buildingId = buildingId,
@@ -823,6 +1047,61 @@ fun HomeWidgetsStrip(
                 onMix = onOpenMix,
                 onImport = onOpenImport,
                 modifier = Modifier.weight(1f).height(cardHeight),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LeadingHomeWidgetSlot(
+    showPulse: Boolean,
+    pulse: HomePulse?,
+    favouriteArtists: List<String>,
+    todayEpochDay: Long,
+    followedByService: Map<ProviderId, List<String>>,
+    connectedServices: Set<ProviderId>,
+    availableServices: List<ProviderId>,
+    loadingFollows: ProviderId?,
+    onOpenProfile: () -> Unit,
+    onToggleStarterArtist: (String) -> Unit,
+    onLoadFollows: (ProviderId) -> Unit,
+    onConnectService: (ProviderId) -> Unit,
+    onSearchArtists: suspend (String) -> List<String>,
+    modifier: Modifier = Modifier,
+) {
+    val reduced = LocalReducedMotion.current
+    AnimatedContent(
+        targetState = showPulse && pulse != null,
+        transitionSpec = {
+            if (reduced) {
+                fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+            } else {
+                (fadeIn(Motion.enter()) + scaleIn(Motion.enter(), initialScale = 0.96f)) togetherWith
+                    (fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.96f))
+            } using SizeTransform(clip = false) { _, _ -> Motion.liquid() }
+        },
+        label = "leadingHomeWidget",
+        modifier = modifier,
+    ) { pulseVisible ->
+        if (pulseVisible && pulse != null) {
+            ListeningPulseWidget(
+                pulse = pulse,
+                todayEpochDay = todayEpochDay,
+                onOpenProfile = onOpenProfile,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            TasteStarterWidget(
+                picked = favouriteArtists,
+                onToggle = onToggleStarterArtist,
+                followedByService = followedByService,
+                connectedServices = connectedServices,
+                availableServices = availableServices,
+                loadingFollows = loadingFollows,
+                onLoadFollows = onLoadFollows,
+                onConnectService = onConnectService,
+                onSearchArtists = onSearchArtists,
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }
@@ -955,17 +1234,115 @@ fun ListeningPulseWidget(
     }
 }
 
-/** Interactive artist starter chips right on Home so brand-new users shape their taste immediately. */
+/**
+ * Interactive taste builder card: live artist search across services, followed-account filters
+ * for Spotify / YouTube Music / SoundCloud, and a vertically scrollable chip picker.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TasteStarterWidget(
     picked: List<String>,
     onToggle: (String) -> Unit,
     modifier: Modifier = Modifier,
+    followedByService: Map<ProviderId, List<String>> = emptyMap(),
+    connectedServices: Set<ProviderId> = emptySet(),
+    availableServices: List<ProviderId> = listOf(ProviderId.SPOTIFY, ProviderId.YOUTUBE_MUSIC, ProviderId.SOUNDCLOUD),
+    loadingFollows: ProviderId? = null,
+    onLoadFollows: (ProviderId) -> Unit = {},
+    onConnectService: (ProviderId) -> Unit = {},
+    onSearchArtists: suspend (String) -> List<String> = { emptyList() },
 ) {
-    val starterPool = remember(picked) {
-        (picked + HomeEngine.StarterArtists).distinct().take(6)
+    var query by remember { mutableStateOf("") }
+    var remoteMatches by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var selectedService by remember { mutableStateOf<ProviderId?>(null) }
+    var pendingFollow by remember { mutableStateOf<ProviderId?>(null) }
+
+    val focusManager = LocalFocusManager.current
+    val searchSource = remember { MutableInteractionSource() }
+    val searchFocused by searchSource.collectIsFocusedAsState()
+    val listScroll = rememberScrollState()
+
+    LaunchedEffect(connectedServices, pendingFollow) {
+        val pending = pendingFollow
+        if (pending != null && pending in connectedServices) {
+            pendingFollow = null
+            selectedService = pending
+            if (pending !in followedByService) {
+                onLoadFollows(pending)
+            }
+        }
+        val active = selectedService
+        if (active != null && active !in connectedServices) {
+            selectedService = null
+        }
     }
+
+    LaunchedEffect(query) {
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) {
+            remoteMatches = emptyList()
+            searching = false
+            return@LaunchedEffect
+        }
+        searching = true
+        try {
+            delay(300L)
+            val hits = try {
+                onSearchArtists(cleaned)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (query.trim() == cleaned) {
+                remoteMatches = hits
+            }
+        } finally {
+            if (query.trim() == cleaned) {
+                searching = false
+            }
+        }
+    }
+
+    LaunchedEffect(selectedService, query.isBlank()) {
+        if (listScroll.value > 0) listScroll.scrollTo(0)
+    }
+
+    val pickedKeys = remember(picked) { picked.mapTo(HashSet()) { Taste.artistKey(it) } }
+    val displayed = remember(picked, query, remoteMatches, followedByService, selectedService) {
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) {
+            val needle = trimmed.lowercase()
+            val activeFollows = selectedService?.let { followedByService[it].orEmpty() }.orEmpty()
+            val allFollows = followedByService.values.flatten()
+            val localMatches = (picked + activeFollows + allFollows + HomeEngine.StarterArtists)
+                .distinctBy { Taste.artistKey(it) }
+                .filter { needle in it.lowercase() }
+            (localMatches + remoteMatches).distinctBy { Taste.artistKey(it) }
+        } else {
+            val active = selectedService
+            if (active != null) {
+                followedByService[active].orEmpty().distinctBy { Taste.artistKey(it) }
+            } else {
+                (picked + HomeEngine.StarterArtists).distinctBy { Taste.artistKey(it) }
+            }
+        }
+    }
+
+    val activeService = selectedService
+    val serviceLoading = activeService != null && loadingFollows == activeService
+    val subtitle = when {
+        query.isNotBlank() && searching -> "Searching artists..."
+        query.isNotBlank() && displayed.isEmpty() -> "No matching artists"
+        query.isNotBlank() -> "${displayed.size} match${if (displayed.size == 1) "" else "es"} · tap to add"
+        activeService != null && serviceLoading -> "Loading ${activeService.short} follows..."
+        activeService != null && displayed.isEmpty() -> "No followed accounts found on ${activeService.short}"
+        activeService != null -> "${activeService.short} follows · ${displayed.size}"
+        picked.isEmpty() -> "Pick artists to shape your mixes"
+        else -> "${picked.size} selected · mixes updated"
+    }
+
     Column(
         modifier = modifier
             .clip(Radii.cardShape)
@@ -979,27 +1356,282 @@ fun TasteStarterWidget(
             maxLines = 1,
         )
         Text(
-            text = if (picked.isEmpty()) "Pick artists to shape your mixes" else "${picked.size} selected · mixes updated",
+            text = subtitle,
             style = MaterialTheme.typography.bodySmall,
             color = ValenColors.Text2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(Space.step3))
-        FlowRow(
+        Spacer(Modifier.height(Space.step2))
+
+        val searchBorder by animateColorAsState(
+            targetValue = if (searchFocused) ValenColors.Primary.copy(alpha = 0.55f) else Color.Transparent,
+            animationSpec = Motion.standard(),
+            label = "tasteSearchBorder",
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Space.step2),
-            verticalArrangement = Arrangement.spacedBy(Space.step2),
-            maxLines = 3,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(Radii.pillShape)
+                .background(ValenColors.Fill)
+                .border(1.dp, searchBorder, Radii.pillShape)
+                .padding(horizontal = Space.step3),
         ) {
-            starterPool.forEach { artist ->
-                PickChip(
-                    label = artist,
-                    selected = artist in picked,
-                    onClick = { onToggle(artist) },
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = if (searchFocused) ValenColors.Primary else ValenColors.Text3,
+                modifier = Modifier.size(16.dp),
+            )
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search artists...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ValenColors.Text3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    interactionSource = searchSource,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = ValenColors.Text),
+                    cursorBrush = SolidColor(ValenColors.Primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                    modifier = Modifier.fillMaxWidth().typing(),
                 )
             }
+            if (searching) {
+                LiquidWait(modifier = Modifier.size(14.dp))
+            }
+            if (query.isNotEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { query = "" }
+                        .semantics { contentDescription = "Clear artist search" },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = ValenColors.Text2,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
+
+        if (availableServices.isNotEmpty()) {
+            Spacer(Modifier.height(Space.step2))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                availableServices.forEach { provider ->
+                    val connected = provider in connectedServices
+                    val active = selectedService == provider
+                    val loading = loadingFollows == provider
+                    FollowedServiceChip(
+                        provider = provider,
+                        connected = connected,
+                        active = active,
+                        loading = loading,
+                        onClick = {
+                            if (connected) {
+                                if (selectedService == provider) {
+                                    selectedService = null
+                                } else {
+                                    selectedService = provider
+                                    if (provider !in followedByService) {
+                                        onLoadFollows(provider)
+                                    }
+                                }
+                            } else {
+                                pendingFollow = provider
+                                onConnectService(provider)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(Space.step2))
+        val thumbColor = ValenColors.Text3.copy(alpha = 0.45f)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .drawWithContent {
+                    drawContent()
+                    val max = listScroll.maxValue
+                    if (displayed.isNotEmpty() && max > 0) {
+                        val viewport = size.height
+                        val total = viewport + max
+                        val thumbH = (viewport * (viewport / total)).coerceAtLeast(24.dp.toPx()).coerceAtMost(viewport)
+                        val frac = (listScroll.value.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+                        val topY = frac * (viewport - thumbH)
+                        val thumbW = 3.dp.toPx()
+                        drawRoundRect(
+                            color = thumbColor,
+                            topLeft = Offset(size.width - thumbW, topY),
+                            size = Size(thumbW, thumbH),
+                            cornerRadius = CornerRadius(thumbW / 2f, thumbW / 2f),
+                        )
+                    }
+                },
+        ) {
+            if (displayed.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier.fillMaxSize().padding(vertical = Space.step2),
+                ) {
+                    Text(
+                        text = when {
+                            searching || serviceLoading -> "Fetching artists..."
+                            activeService != null -> "No followed artists found on ${activeService.short}."
+                            else -> "Try another artist name."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ValenColors.Text3,
+                    )
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Space.step1),
+                    verticalArrangement = Arrangement.spacedBy(Space.step1),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(listScroll)
+                        .padding(end = Space.step2),
+                ) {
+                    displayed.forEach { artist ->
+                        val selected = Taste.artistKey(artist) in pickedKeys
+                        TastePickChip(
+                            label = artist,
+                            selected = selected,
+                            onClick = { onToggle(artist) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowedServiceChip(
+    provider: ProviderId,
+    connected: Boolean,
+    active: Boolean,
+    loading: Boolean,
+    onClick: () -> Unit,
+) {
+    val fill by animateColorAsState(
+        targetValue = if (active) ValenColors.Primary else ValenColors.Fill,
+        animationSpec = Motion.standard(),
+        label = "followServiceFill",
+    )
+    val ink by animateColorAsState(
+        targetValue = when {
+            active -> ValenColors.OnPrimary
+            connected -> ValenColors.Text
+            else -> ValenColors.Text3
+        },
+        animationSpec = Motion.standard(),
+        label = "followServiceInk",
+    )
+    val source = rememberInteraction()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step1),
+        modifier = Modifier
+            .height(30.dp)
+            .pressScale(source)
+            .tap(onClick = onClick, shape = Radii.pillShape, rest = fill, role = Role.Checkbox, source = source)
+            .padding(horizontal = Space.step3),
+    ) {
+        if (loading) {
+            LiquidWait(modifier = Modifier.size(13.dp))
+        } else {
+            Icon(
+                imageVector = provider.glyph(),
+                contentDescription = null,
+                tint = ink,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Text(
+            text = provider.short,
+            style = MaterialTheme.typography.labelMedium,
+            color = ink,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun TastePickChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val reduced = LocalReducedMotion.current
+    val fill by animateColorAsState(
+        targetValue = if (selected) ValenColors.Primary else ValenColors.Surface2,
+        animationSpec = Motion.standard(),
+        label = "tastePickFill",
+    )
+    val ink by animateColorAsState(
+        targetValue = if (selected) ValenColors.OnPrimary else ValenColors.Text,
+        animationSpec = Motion.standard(),
+        label = "tastePickInk",
+    )
+    val jump = remember { Animatable(1f) }
+    val first = remember { booleanArrayOf(true) }
+    LaunchedEffect(selected) {
+        if (first[0]) { first[0] = false; return@LaunchedEffect }
+        if (!reduced) {
+            jump.snapTo(if (selected) 1.12f else 0.92f)
+            jump.animateTo(1f, Motion.squish())
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step1),
+        modifier = Modifier
+            .graphicsLayer { scaleX = jump.value; scaleY = jump.value }
+            .height(32.dp)
+            .tap(onClick = onClick, shape = Radii.pillShape, rest = fill, role = Role.Checkbox)
+            .padding(start = Space.step2 + 2.dp, end = Space.step3),
+    ) {
+        Icon(
+            imageVector = if (selected) Icons.Rounded.Check else Icons.Rounded.Add,
+            contentDescription = null,
+            tint = ink,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1585,49 +2217,63 @@ fun ExploreSoundsSection(
 ) {
     if (genres.isEmpty()) return
     val chrome = LocalChrome.current
+    val reduced = LocalReducedMotion.current
     Column(modifier = modifier.fillMaxWidth()) {
         SectionHeader(title = "Explore by sound")
         Spacer(Modifier.height(Space.step2))
-        if (!grid) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(Space.step3),
-                contentPadding = PaddingValues(horizontal = chrome.gutter),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bleed(chrome.gutter),
-            ) {
-                items(genres, key = { it.name }) { genre ->
-                    GenreSticker(
-                        genre = genre,
-                        building = buildingId == "genre:${genre.name}",
-                        onClick = { onPick(genre) },
-                        modifier = Modifier.width(if (chrome.compact) 196.dp else 216.dp),
-                    )
+        AnimatedContent(
+            targetState = grid,
+            transitionSpec = {
+                if (reduced) {
+                    fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+                } else {
+                    (fadeIn(Motion.enter()) + scaleIn(Motion.enter(), initialScale = 0.98f)) togetherWith
+                        (fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.98f))
+                } using SizeTransform(clip = false) { _, _ -> Motion.liquid() }
+            },
+            label = "exploreSoundsLayout",
+        ) { isGrid ->
+            if (!isGrid) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                    contentPadding = PaddingValues(horizontal = chrome.gutter),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bleed(chrome.gutter),
+                ) {
+                    items(genres, key = { it.name }) { genre ->
+                        GenreSticker(
+                            genre = genre,
+                            building = buildingId == "genre:${genre.name}",
+                            onClick = { onPick(genre) },
+                            modifier = Modifier.width(if (chrome.compact) 196.dp else 216.dp),
+                        )
+                    }
                 }
-            }
-        } else {
-            val cols = when {
-                chrome.compact -> 2
-                rail -> 3
-                else -> 4
-            }
-            val rows = remember(genres, cols) { genres.chunked(cols) }
-            Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
-                rows.forEach { row ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(Space.step3),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        row.forEach { genre ->
-                            GenreSticker(
-                                genre = genre,
-                                building = buildingId == "genre:${genre.name}",
-                                onClick = { onPick(genre) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        repeat(cols - row.size) {
-                            Spacer(Modifier.weight(1f))
+            } else {
+                val cols = when {
+                    chrome.compact -> 2
+                    rail -> 3
+                    else -> 4
+                }
+                val rows = remember(genres, cols) { genres.chunked(cols) }
+                Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
+                    rows.forEach { row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            row.forEach { genre ->
+                                GenreSticker(
+                                    genre = genre,
+                                    building = buildingId == "genre:${genre.name}",
+                                    onClick = { onPick(genre) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(cols - row.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }

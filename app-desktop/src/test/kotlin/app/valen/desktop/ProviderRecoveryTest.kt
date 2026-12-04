@@ -77,6 +77,22 @@ class ProviderRecoveryTest {
     }
 
     @Test
+    fun `the wrapper delegates followed artists and social profiles`() = harness { h ->
+        runBlocking {
+            h.provider.connect()
+            assertEquals(listOf("Night Drive"), h.provider.followedArtists())
+            val me = h.provider.myProfile()
+            assertEquals(8, me?.followersCount)
+            assertEquals(111, me?.followingCount)
+            assertEquals(listOf("Alice"), h.provider.followers().map { it.name })
+            assertEquals(listOf("Night Drive", "Bob"), h.provider.following().map { it.name })
+            assertEquals(false, h.provider.isFollowingUser("bob"))
+            h.provider.setFollowingUser("bob", true)
+            assertEquals(true, h.provider.isFollowingUser("bob"))
+        }
+    }
+
+    @Test
     fun `a health check that recovers Chrome rebuilds the adapter in the same command`() {
         var onProbe: () -> Unit = {}
         harness(alive = { onProbe(); true }, pollMs = 60_000) { h ->
@@ -364,7 +380,27 @@ class ProviderRecoveryTest {
     }
 
     /** One adapter, as the wrapper sees it: a session it reports and a close it can be given. */
-    private class FakeProvider : MusicProvider, app.valen.core.ArtistCatalog, app.valen.core.PlaylistCatalog {
+    private class FakeProvider : MusicProvider, app.valen.core.ArtistCatalog, app.valen.core.PlaylistCatalog, app.valen.core.ArtistFollows, app.valen.core.SocialProfileCatalog {
+        private var followingBob = false
+        override suspend fun followedArtists(): List<String> = listOf("Night Drive")
+        override suspend fun myProfile(): app.valen.core.SocialProfile = app.valen.core.SocialProfile(
+            provider = ProviderId.SPOTIFY,
+            id = "me",
+            name = "Me",
+            followersCount = 8,
+            followingCount = 111,
+            isSelf = true,
+        )
+        override suspend fun userProfile(userId: String): app.valen.core.SocialProfile? = null
+        override suspend fun followers(userId: String?) = listOf(app.valen.core.SocialPerson(ProviderId.SPOTIFY, "alice", "Alice"))
+        override suspend fun following(userId: String?) = listOf(
+            app.valen.core.SocialPerson(ProviderId.SPOTIFY, "nd", "Night Drive", kind = app.valen.core.SocialAccountKind.ARTIST),
+            app.valen.core.SocialPerson(ProviderId.SPOTIFY, "bob", "Bob"),
+        )
+        override suspend fun isFollowingUser(userId: String): Boolean = userId == "bob" && followingBob
+        override suspend fun setFollowingUser(userId: String, follow: Boolean) {
+            if (userId == "bob") followingBob = follow
+        }
         var added = 0
         var removed = 0
         var renamed = 0

@@ -1,6 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +50,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +68,7 @@ import app.valen.core.ProviderId
 import app.valen.core.QuickAccessItem
 import app.valen.core.SessionState
 import app.valen.core.SoundPresets
+import app.valen.core.Taste
 import app.valen.core.Track
 import app.valen.core.localEpochDay
 import app.valen.core.recapDue
@@ -99,6 +112,7 @@ import app.valen.ui.components.tilt
 import app.valen.ui.recap.WeekCard
 import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalChrome
+import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
@@ -158,6 +172,7 @@ fun HomeScreen(
 ) {
     val scope = LocalAppScope.current
     val chrome = LocalChrome.current
+    val reduced = LocalReducedMotion.current
     val feed = LocalHomeFeed.current
     val browser = LocalBrowser.current
     val listState = rememberPageList("home")
@@ -179,6 +194,14 @@ fun HomeScreen(
     val log by remember(coordinator) { coordinator.stats.log.homeUpdates() }.collectAsState(coordinator.stats.log.value)
 
     var filter by rememberPageValue("home.filter", HomeFilter.All)
+    var filterTransitioning by remember { mutableStateOf(false) }
+    var filterDir by remember { mutableIntStateOf(1) }
+    LaunchedEffect(filterTransitioning, filter) {
+        if (filterTransitioning) {
+            delay(Motion.StaggerWindowMs)
+            filterTransitioning = false
+        }
+    }
     var tagPlayed by rememberPageValue("home.tag.played", false)
     val animateOpen = remember { !tagPlayed }
     LaunchedEffect(Unit) {
@@ -193,6 +216,12 @@ fun HomeScreen(
 
     val connected = remember(sessions) {
         sessions.filterValues { it is SessionState.Connected }.keys
+    }
+    LaunchedEffect(connected) {
+        feed.pruneDisconnectedFollows(connected)
+    }
+    val availableFollowServices = remember(coordinator.services) {
+        ProviderId.services.filter { it in coordinator.services }
     }
     val savedKeys = remember(saved) { saved.mapNotNullTo(HashSet()) { it.source?.key } }
     val accountRefs = remember(accounts, connected, savedKeys) {
@@ -271,6 +300,9 @@ fun HomeScreen(
     val showArtists = showAll || filter == HomeFilter.Artists
     val showPlaylists = showAll || filter == HomeFilter.Playlists
     val showExplore = showAll || filter == HomeFilter.Explore
+    val fadeInSpec = remember(reduced) { if (reduced) Motion.fade<Float>() else tween(Motion.EnterMs, easing = Motion.Enter) }
+    val fadeOutSpec = remember(reduced) { if (reduced) Motion.fade<Float>() else tween(Motion.ExitMs, easing = Motion.Exit) }
+    val placementSpec = if (reduced) null else Motion.HomeSectionPlacement
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -309,128 +341,179 @@ fun HomeScreen(
             item(key = "filters", contentType = "filters") {
                 HomeFilterRail(
                     selected = filter,
-                    onSelect = { filter = it },
+                    onSelect = { next ->
+                        if (next != filter) {
+                            filterDir = if (next.ordinal > filter.ordinal) 1 else -1
+                            filterTransitioning = true
+                            filter = next
+                        }
+                    },
                     modifier = Modifier.padding(top = Space.step2, bottom = Space.step5),
                 )
             }
 
             if (showRecapCard && showAll) {
                 item(key = "week", contentType = "week") {
-                    ContentColumn {
-                        WeekCard(
-                            coordinator = coordinator,
-                            precomputed = feed.cachedWeekRecap,
-                            modifier = Modifier.padding(bottom = Space.step6),
-                        )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            WeekCard(
+                                coordinator = coordinator,
+                                precomputed = feed.cachedWeekRecap,
+                                modifier = Modifier.padding(bottom = Space.step6),
+                            )
+                        }
                     }
                 }
             }
 
             if ((showAll || filter == HomeFilter.Playlists) && quickItems.isNotEmpty()) {
                 item(key = "quick", contentType = "quick") {
-                    ContentColumn {
-                        HomeQuickGrid(
-                            items = quickItems,
-                            rail = rail,
-                            activeSourceName = uiSettings.activeSourceName,
-                            isPlaying = snapshot?.second == true,
-                            buildingId = feed.buildingId,
-                            onClick = { item ->
-                                when (item) {
-                                    is QuickAccessItem.SavedPlaylist -> playPlaylist(item.playlist)
-                                    is QuickAccessItem.AccountPlaylist -> playAccountPlaylist(item.ref)
-                                    is QuickAccessItem.Mix -> scope.launch { feed.playMix(item.recipe, coordinator) }
-                                    is QuickAccessItem.Artist -> browser.open(BrowsePage.Artist(item.name))
-                                    is QuickAccessItem.Action -> when (item.actionId) {
-                                        "new-mix" -> onRoute(Route.Mix)
-                                        "import" -> onRoute(Route.Import)
-                                        else -> onRoute(Route.Search)
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            HomeQuickGrid(
+                                items = quickItems,
+                                rail = rail,
+                                activeSourceName = uiSettings.activeSourceName,
+                                isPlaying = snapshot?.second == true,
+                                buildingId = feed.buildingId,
+                                onClick = { item ->
+                                    when (item) {
+                                        is QuickAccessItem.SavedPlaylist -> playPlaylist(item.playlist)
+                                        is QuickAccessItem.AccountPlaylist -> playAccountPlaylist(item.ref)
+                                        is QuickAccessItem.Mix -> scope.launch { feed.playMix(item.recipe, coordinator) }
+                                        is QuickAccessItem.Artist -> browser.open(BrowsePage.Artist(item.name))
+                                        is QuickAccessItem.Action -> when (item.actionId) {
+                                            "new-mix" -> onRoute(Route.Mix)
+                                            "import" -> onRoute(Route.Import)
+                                            else -> onRoute(Route.Search)
+                                        }
                                     }
-                                }
-                            },
-                            modifier = Modifier.padding(bottom = Space.step6),
-                        )
+                                },
+                                modifier = Modifier.padding(bottom = Space.step6),
+                            )
+                        }
                     }
                 }
             }
 
             if (showAll || filter == HomeFilter.Mixes || filter == HomeFilter.Explore) {
                 item(key = "widgets", contentType = "widgets") {
-                    ContentColumn {
-                        HomeWidgetsStrip(
-                            pulse = pulse,
-                            moods = moods,
-                            favouriteArtists = uiSettings.favouriteArtists,
-                            showTasteStarter = filter == HomeFilter.Explore ||
-                                ((pulse?.totalPlays ?: 0) < 5 && uiSettings.favouriteArtists.size < 3),
-                            buildingId = feed.buildingId,
-                            soundLabel = uiSettings.soundLabel,
-                            soundActive = uiSettings.soundActive,
-                            todayEpochDay = today,
-                            onOpenProfile = { onRoute(Route.Profile) },
-                            onToggleStarterArtist = { artist ->
-                                val next = if (artist in uiSettings.favouriteArtists) {
-                                    uiSettings.favouriteArtists - artist
-                                } else {
-                                    uiSettings.favouriteArtists + artist
-                                }
-                                coordinator.setFavourites(next, uiSettings.favouriteSongs)
-                            },
-                            onPickMood = { mood -> scope.launch { feed.playMood(mood, coordinator) } },
-                            onOpenSound = { onRoute(Route.Sound) },
-                            onOpenMix = { onRoute(Route.Mix) },
-                            onOpenImport = { onRoute(Route.Import) },
-                            modifier = Modifier.padding(bottom = Space.step8),
-                        )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            HomeWidgetsStrip(
+                                pulse = pulse,
+                                moods = moods,
+                                favouriteArtists = uiSettings.favouriteArtists,
+                                showTasteStarter = filter == HomeFilter.Explore ||
+                                    ((pulse?.totalPlays ?: 0) < 5 && uiSettings.favouriteArtists.size < 3),
+                                buildingId = feed.buildingId,
+                                soundLabel = uiSettings.soundLabel,
+                                soundActive = uiSettings.soundActive,
+                                todayEpochDay = today,
+                                onOpenProfile = { onRoute(Route.Profile) },
+                                onToggleStarterArtist = { artist ->
+                                    val key = Taste.artistKey(artist)
+                                    val existing = uiSettings.favouriteArtists.firstOrNull { Taste.artistKey(it) == key }
+                                    val next = if (existing != null) {
+                                        uiSettings.favouriteArtists - existing
+                                    } else {
+                                        uiSettings.favouriteArtists + artist
+                                    }
+                                    coordinator.setFavourites(next, uiSettings.favouriteSongs)
+                                },
+                                onPickMood = { mood -> scope.launch { feed.playMood(mood, coordinator) } },
+                                onOpenSound = { onRoute(Route.Sound) },
+                                onOpenMix = { onRoute(Route.Mix) },
+                                onOpenImport = { onRoute(Route.Import) },
+                                followedByService = feed.followedByService,
+                                connectedServices = connected,
+                                availableServices = availableFollowServices,
+                                loadingFollows = feed.loadingFollows,
+                                onLoadFollows = { provider -> scope.launch { feed.loadFollowed(provider, coordinator) } },
+                                onConnectService = { provider -> scope.launch { coordinator.connect(provider) } },
+                                onSearchArtists = { query -> coordinator.searchArtists(query) },
+                                modifier = Modifier.padding(bottom = Space.step8),
+                            )
+                        }
                     }
                 }
             }
 
             if ((showMixes || showExplore) && dailyMixes.isNotEmpty()) {
                 item(key = "daily-mixes", contentType = "shelf") {
-                    ContentColumn {
-                        DailyMixShelf(
-                            mixes = dailyMixes,
-                            buildingId = feed.buildingId,
-                            onPlay = { recipe -> scope.launch { feed.playMix(recipe, coordinator) } },
-                            modifier = Modifier.padding(bottom = Space.step8),
-                        )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            DailyMixShelf(
+                                mixes = dailyMixes,
+                                buildingId = feed.buildingId,
+                                onPlay = { recipe -> scope.launch { feed.playMix(recipe, coordinator) } },
+                                modifier = Modifier.padding(bottom = Space.step8),
+                            )
+                        }
                     }
                 }
             }
 
             if ((showAll || showExplore) && forYou.isNotEmpty()) {
                 item(key = "for-you", contentType = "shelf") {
-                    ContentColumn {
-                        SectionHeader(title = "For you")
-                        Spacer(Modifier.height(Space.step2))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                            contentPadding = PaddingValues(horizontal = chrome.gutter),
-                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-                        ) {
-                            itemsIndexed(forYou, key = { _, it -> "fy-" + it.key }) { _, track ->
-                                ShelfCard(
-                                    track = track,
-                                    size = cardSize,
-                                    onClick = { scope.launch { coordinator.play(track, forYou, from = null, generated = true) } },
-                                )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(title = "For you")
+                            Spacer(Modifier.height(Space.step2))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                                contentPadding = PaddingValues(horizontal = chrome.gutter),
+                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            ) {
+                                itemsIndexed(forYou, key = { _, it -> "fy-" + it.key }) { _, track ->
+                                    ShelfCard(
+                                        track = track,
+                                        size = cardSize,
+                                        onClick = { scope.launch { coordinator.play(track, forYou, from = null, generated = true) } },
+                                    )
+                                }
                             }
+                            Spacer(Modifier.height(Space.step8))
                         }
-                        Spacer(Modifier.height(Space.step8))
                     }
                 }
             }
 
             if ((showMixes || showArtists) && artistMixes.isNotEmpty()) {
                 item(key = "featured-mixes", contentType = "posters") {
-                    ContentColumn {
-                        FeaturedMixShelf(
-                            mixes = artistMixes,
-                            buildingId = feed.buildingId,
-                            onPlay = { recipe -> scope.launch { feed.playMix(recipe, coordinator) } },
-                            modifier = Modifier.padding(bottom = Space.step8),
-                        )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            FeaturedMixShelf(
+                                mixes = artistMixes,
+                                buildingId = feed.buildingId,
+                                onPlay = { recipe -> scope.launch { feed.playMix(recipe, coordinator) } },
+                                modifier = Modifier.padding(bottom = Space.step8),
+                            )
+                        }
                     }
                 }
             }
@@ -442,27 +525,33 @@ fun HomeScreen(
             }
             if (showArtists && shownArtists.isNotEmpty()) {
                 item(key = "your-artists", contentType = "artists") {
-                    ContentColumn {
-                        SectionHeader(title = if (artists.isNotEmpty()) "Your artists" else "Artists to start with")
-                        Spacer(Modifier.height(Space.step2))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.step5),
-                            contentPadding = PaddingValues(horizontal = chrome.gutter),
-                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-                        ) {
-                            itemsIndexed(shownArtists, key = { _, it -> "ar-$it" }) { _, artist ->
-                                val art = feed.artistArtwork[artist]
-                                    ?: uiSettings.favouriteSongs.firstOrNull { it.artist.equals(artist, true) }?.artworkUrl
-                                    ?: forYou.firstOrNull { it.artist.contains(artist, true) }?.artworkUrl
-                                ArtistBubble(
-                                    name = artist,
-                                    artwork = art,
-                                    size = if (chrome.compact) 104.dp else 128.dp,
-                                    onClick = { browser.open(BrowsePage.Artist(artist)) },
-                                )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(title = if (artists.isNotEmpty()) "Your artists" else "Artists to start with")
+                            Spacer(Modifier.height(Space.step2))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.step5),
+                                contentPadding = PaddingValues(horizontal = chrome.gutter),
+                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            ) {
+                                itemsIndexed(shownArtists, key = { _, it -> "ar-$it" }) { _, artist ->
+                                    val art = feed.artistArtwork[artist]
+                                        ?: uiSettings.favouriteSongs.firstOrNull { it.artist.equals(artist, true) }?.artworkUrl
+                                        ?: forYou.firstOrNull { it.artist.contains(artist, true) }?.artworkUrl
+                                    ArtistBubble(
+                                        name = artist,
+                                        artwork = art,
+                                        size = if (chrome.compact) 104.dp else 128.dp,
+                                        onClick = { browser.open(BrowsePage.Artist(artist)) },
+                                    )
+                                }
                             }
+                            Spacer(Modifier.height(Space.step8))
                         }
-                        Spacer(Modifier.height(Space.step8))
                     }
                 }
             }
@@ -471,154 +560,228 @@ fun HomeScreen(
             val moreLikeTracks = feed.moreLikeTracks
             if ((showAll || showArtists || showExplore) && moreLikeArtist != null && moreLikeTracks.isNotEmpty()) {
                 item(key = "more-like", contentType = "shelf") {
-                    ContentColumn {
-                        MoreLikeSection(
-                            artist = moreLikeArtist,
-                            avatar = feed.moreLikeAvatar,
-                            tracks = moreLikeTracks,
-                            onOpenArtist = { browser.open(BrowsePage.Artist(moreLikeArtist)) },
-                            onPlay = { track ->
-                                scope.launch { coordinator.play(track, moreLikeTracks, from = null, generated = true) }
-                            },
-                            modifier = Modifier.padding(bottom = Space.step8),
-                        )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            MoreLikeSection(
+                                artist = moreLikeArtist,
+                                avatar = feed.moreLikeAvatar,
+                                tracks = moreLikeTracks,
+                                onOpenArtist = { browser.open(BrowsePage.Artist(moreLikeArtist)) },
+                                onPlay = { track ->
+                                    scope.launch { coordinator.play(track, moreLikeTracks, from = null, generated = true) }
+                                },
+                                modifier = Modifier.padding(bottom = Space.step8),
+                            )
+                        }
                     }
                 }
             }
 
             if (showAll && repeat.size >= 3) {
                 item(key = "on-repeat", contentType = "shelf") {
-                    ContentColumn {
-                        SectionHeader(title = "On repeat")
-                        Spacer(Modifier.height(Space.step2))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                            contentPadding = PaddingValues(horizontal = chrome.gutter),
-                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-                        ) {
-                            itemsIndexed(repeat, key = { _, it -> "or-" + it.key }) { _, track ->
-                                ShelfCard(
-                                    track = track,
-                                    size = cardSize,
-                                    onClick = { scope.launch { coordinator.play(track, repeat, from = null) } },
-                                )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(title = "On repeat")
+                            Spacer(Modifier.height(Space.step2))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                                contentPadding = PaddingValues(horizontal = chrome.gutter),
+                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            ) {
+                                itemsIndexed(repeat, key = { _, it -> "or-" + it.key }) { _, track ->
+                                    ShelfCard(
+                                        track = track,
+                                        size = cardSize,
+                                        onClick = { scope.launch { coordinator.play(track, repeat, from = null) } },
+                                    )
+                                }
                             }
+                            Spacer(Modifier.height(Space.step8))
                         }
-                        Spacer(Modifier.height(Space.step8))
                     }
                 }
             }
 
             if ((showAll || showExplore) && rediscover.isNotEmpty()) {
                 item(key = "rediscover", contentType = "shelf") {
-                    ContentColumn {
-                        SectionHeader(title = "Rediscover")
-                        Spacer(Modifier.height(Space.step2))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                            contentPadding = PaddingValues(horizontal = chrome.gutter),
-                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-                        ) {
-                            itemsIndexed(rediscover, key = { _, it -> "rd-" + it.key }) { _, track ->
-                                ShelfCard(
-                                    track = track,
-                                    size = cardSize,
-                                    onClick = { scope.launch { coordinator.play(track, rediscover, from = null) } },
-                                )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(title = "Rediscover")
+                            Spacer(Modifier.height(Space.step2))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                                contentPadding = PaddingValues(horizontal = chrome.gutter),
+                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            ) {
+                                itemsIndexed(rediscover, key = { _, it -> "rd-" + it.key }) { _, track ->
+                                    ShelfCard(
+                                        track = track,
+                                        size = cardSize,
+                                        onClick = { scope.launch { coordinator.play(track, rediscover, from = null) } },
+                                    )
+                                }
                             }
+                            Spacer(Modifier.height(Space.step8))
                         }
-                        Spacer(Modifier.height(Space.step8))
                     }
                 }
             }
 
             if (showPlaylists && (saved.isNotEmpty() || accountRefs.isNotEmpty())) {
                 item(key = "your-playlists", contentType = "shelf") {
-                    ContentColumn {
-                        SectionHeader(title = "Your playlists", onOpen = { onRoute(Route.Playlists) })
-                        Spacer(Modifier.height(Space.step2))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                            contentPadding = PaddingValues(horizontal = chrome.gutter),
-                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-                        ) {
-                            itemsIndexed(saved, key = { _, it -> it.id }) { _, playlist ->
-                                PlaylistCard(
-                                    playlist = playlist,
-                                    size = cardSize,
-                                    onClick = { playPlaylist(playlist) },
-                                )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(title = "Your playlists", onOpen = { onRoute(Route.Playlists) })
+                            Spacer(Modifier.height(Space.step2))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                                contentPadding = PaddingValues(horizontal = chrome.gutter),
+                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            ) {
+                                itemsIndexed(saved, key = { _, it -> it.id }) { _, playlist ->
+                                    PlaylistCard(
+                                        playlist = playlist,
+                                        size = cardSize,
+                                        onClick = { playPlaylist(playlist) },
+                                    )
+                                }
+                                itemsIndexed(accountRefs, key = { _, it -> "account:${it.sourceKey}" }) { _, ref ->
+                                    PlaylistCard(
+                                        ref = ref,
+                                        size = cardSize,
+                                        onClick = { playAccountPlaylist(ref) },
+                                    )
+                                }
                             }
-                            itemsIndexed(accountRefs, key = { _, it -> "account:${it.sourceKey}" }) { _, ref ->
-                                PlaylistCard(
-                                    ref = ref,
-                                    size = cardSize,
-                                    onClick = { playAccountPlaylist(ref) },
-                                )
-                            }
+                            Spacer(Modifier.height(Space.step8))
                         }
-                        Spacer(Modifier.height(Space.step8))
                     }
                 }
             }
 
             if (showAll && recentTracks.isNotEmpty()) {
                 item(key = "recently-played", contentType = "shelf") {
-                    ContentColumn {
-                        SectionHeader(title = "Recently played")
-                        Spacer(Modifier.height(Space.step2))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                            contentPadding = PaddingValues(horizontal = chrome.gutter),
-                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-                        ) {
-                            itemsIndexed(recentTracks, key = { _, it -> "rp-" + it.key }) { _, track ->
-                                ShelfCard(
-                                    track = track,
-                                    size = cardSize,
-                                    onClick = {
-                                        val context = queue.ifEmpty { recentTracks }
-                                        scope.launch { coordinator.play(track, context) }
-                                    },
-                                )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(title = "Recently played")
+                            Spacer(Modifier.height(Space.step2))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                                contentPadding = PaddingValues(horizontal = chrome.gutter),
+                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            ) {
+                                itemsIndexed(recentTracks, key = { _, it -> "rp-" + it.key }) { _, track ->
+                                    ShelfCard(
+                                        track = track,
+                                        size = cardSize,
+                                        onClick = {
+                                            val context = queue.ifEmpty { recentTracks }
+                                            scope.launch { coordinator.play(track, context) }
+                                        },
+                                    )
+                                }
                             }
+                            Spacer(Modifier.height(Space.step8))
                         }
-                        Spacer(Modifier.height(Space.step8))
                     }
                 }
             }
 
             if (showExplore) {
                 item(key = "explore-sounds", contentType = "sounds") {
-                    ContentColumn {
-                        ExploreSoundsSection(
-                            genres = HomeEngine.ExploreGenres,
-                            buildingId = feed.buildingId,
-                            grid = filter == HomeFilter.Explore,
-                            rail = rail,
-                            onPick = { genre -> scope.launch { feed.playGenre(genre, coordinator) } },
-                            modifier = Modifier.padding(bottom = Space.step8),
-                        )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            ExploreSoundsSection(
+                                genres = HomeEngine.ExploreGenres,
+                                buildingId = feed.buildingId,
+                                grid = filter == HomeFilter.Explore,
+                                rail = rail,
+                                onPick = { genre -> scope.launch { feed.playGenre(genre, coordinator) } },
+                                modifier = Modifier.padding(bottom = Space.step8),
+                            )
+                        }
                     }
                 }
             }
 
             if (showAll && signedOut) {
                 item(key = "services", contentType = "services") {
-                    ContentColumn {
-                        SectionHeader(title = "Services")
-                        Spacer(Modifier.height(Space.step2))
-                        ServiceTiles(
-                            services = coordinator.services,
-                            sessions = sessions,
-                            onConnect = { id -> scope.launch { coordinator.connect(id) } },
-                        )
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(title = "Services")
+                            Spacer(Modifier.height(Space.step2))
+                            ServiceTiles(
+                                services = coordinator.services,
+                                sessions = sessions,
+                                onConnect = { id -> scope.launch { coordinator.connect(id) } },
+                            )
+                        }
                     }
                 }
             }
         }
 
         PageScrollbar(listState, Modifier.align(Alignment.CenterEnd).pageScrollbar())
+    }
+}
+
+@Composable
+private fun HomeSectionSlot(
+    animate: Boolean,
+    direction: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val reduced = LocalReducedMotion.current
+    val initial = if (animate && !reduced) 0f else 1f
+    val anim = remember { Animatable(initial) }
+    LaunchedEffect(Unit) {
+        if (anim.value < 1f) {
+            anim.animateTo(1f, tween(Motion.EnterMs, easing = Motion.Enter))
+        }
+    }
+    Box(
+        modifier = modifier.graphicsLayer {
+            val p = anim.value
+            if (p < 0.999f) {
+                alpha = p
+                translationX = (1f - p) * Motion.HomeFilterSlideDistance.toPx() * direction
+                translationY = (1f - p) * Motion.HomeFilterRiseDistance.toPx()
+                val s = lerp(0.985f, 1f, p)
+                scaleX = s
+                scaleY = s
+            }
+        },
+    ) {
+        content()
     }
 }
 
@@ -648,6 +811,10 @@ private fun Lead(
     onProfile: () -> Unit,
 ) {
     val chrome = LocalChrome.current
+    val reduced = LocalReducedMotion.current
+    var lastTrack by remember { mutableStateOf<Track?>(null) }
+    if (track != null) lastTrack = track
+    val shownTrack = lastTrack
     val baseGreeting = greetingFor(remember { currentHour() })
     val greeting = remember(baseGreeting, profileName) {
         val trimmed = profileName.trim()
@@ -666,26 +833,42 @@ private fun Lead(
             )
         }
         Spacer(Modifier.height(Space.step5))
-        if (track != null) {
-            PhoneHero(
-                track = track,
-                isPlaying = isPlaying,
-                onToggle = onToggle,
-                onOpen = onOpenPlayer,
-            )
-            Spacer(Modifier.height(Space.step4))
-        } else {
-            ContentColumn {
-                PhoneIdleHero(
-                    hasTaste = hasTaste,
-                    leadMix = leadMix,
-                    periodWord = periodWord,
-                    buildingId = buildingId,
-                    onPlayLead = onPlayLead,
-                    onSurprise = onSurprise,
-                    onSearch = onSearch,
-                )
-                Spacer(Modifier.height(Space.step4))
+        AnimatedContent(
+            targetState = track != null,
+            transitionSpec = {
+                if (reduced) {
+                    fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+                } else {
+                    (fadeIn(Motion.enter()) + slideInVertically(Motion.enter()) { it / 16 }) togetherWith
+                        (fadeOut(Motion.exit()) + slideOutVertically(Motion.exit()) { -it / 16 })
+                } using SizeTransform(clip = false) { _, _ -> Motion.liquid() }
+            },
+            label = "phoneHeroSwap",
+        ) { playingHero ->
+            val heroTrack = track ?: shownTrack
+            if (playingHero && heroTrack != null) {
+                Column {
+                    PhoneHero(
+                        track = heroTrack,
+                        isPlaying = isPlaying,
+                        onToggle = onToggle,
+                        onOpen = onOpenPlayer,
+                    )
+                    Spacer(Modifier.height(Space.step4))
+                }
+            } else {
+                ContentColumn {
+                    PhoneIdleHero(
+                        hasTaste = hasTaste,
+                        leadMix = leadMix,
+                        periodWord = periodWord,
+                        buildingId = buildingId,
+                        onPlayLead = onPlayLead,
+                        onSurprise = onSurprise,
+                        onSearch = onSearch,
+                    )
+                    Spacer(Modifier.height(Space.step4))
+                }
             }
         }
     } else {
@@ -697,26 +880,40 @@ private fun Lead(
             strength = if (track != null) 1f else 0.55f,
         ) {
             WideLead(greeting = greeting, animateOpen = animateOpen, onSettings = onSettings) {
-                if (track != null) {
-                    WideHero(
-                        track = track,
-                        back = back,
-                        isPlaying = isPlaying,
-                        rail = rail,
-                        onToggle = onToggle,
-                        onOpen = onOpenPlayer,
-                    )
-                } else {
-                    WideIdleHero(
-                        hasTaste = hasTaste,
-                        leadMix = leadMix,
-                        periodWord = periodWord,
-                        buildingId = buildingId,
-                        connectedCount = connected,
-                        onPlayLead = onPlayLead,
-                        onSurprise = onSurprise,
-                        onSearch = onSearch,
-                    )
+                AnimatedContent(
+                    targetState = track != null,
+                    transitionSpec = {
+                        if (reduced) {
+                            fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+                        } else {
+                            (fadeIn(Motion.enter()) + slideInVertically(Motion.enter()) { it / 16 }) togetherWith
+                                (fadeOut(Motion.exit()) + slideOutVertically(Motion.exit()) { -it / 16 })
+                        } using SizeTransform(clip = false) { _, _ -> Motion.liquid() }
+                    },
+                    label = "wideHeroSwap",
+                ) { playingHero ->
+                    val heroTrack = track ?: shownTrack
+                    if (playingHero && heroTrack != null) {
+                        WideHero(
+                            track = heroTrack,
+                            back = back,
+                            isPlaying = isPlaying,
+                            rail = rail,
+                            onToggle = onToggle,
+                            onOpen = onOpenPlayer,
+                        )
+                    } else {
+                        WideIdleHero(
+                            hasTaste = hasTaste,
+                            leadMix = leadMix,
+                            periodWord = periodWord,
+                            buildingId = buildingId,
+                            connectedCount = connected,
+                            onPlayLead = onPlayLead,
+                            onSurprise = onSurprise,
+                            onSearch = onSearch,
+                        )
+                    }
                 }
             }
         }

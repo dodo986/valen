@@ -4,6 +4,7 @@ package app.valen.providers.native
 import app.valen.audio.NativePlayback
 import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
+import app.valen.core.ArtistFollows
 import app.valen.core.AudioQuality
 import app.valen.core.MusicProvider
 import app.valen.core.PlaylistCatalog
@@ -19,6 +20,9 @@ import app.valen.core.ProviderSignIn
 import app.valen.core.ReadPlaylist
 import app.valen.core.ServicePlaylist
 import app.valen.core.SessionState
+import app.valen.core.SocialPerson
+import app.valen.core.SocialProfile
+import app.valen.core.SocialProfileCatalog
 import app.valen.core.Track
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,13 +43,28 @@ class SoundcloudNativeProvider(
     private val audio: SoundcloudAudio,
     /** The account's session from the browser's cookies, when one is signed in; never stored. */
     session: (suspend () -> SoundcloudSession?)? = null,
-) : MusicProvider, PlaylistCatalog, PlaylistSearch {
+) : MusicProvider, PlaylistCatalog, PlaylistSearch, ArtistFollows, SocialProfileCatalog {
 
     override val id: ProviderId = ProviderId.SOUNDCLOUD
 
     private val catalog = SoundcloudPlaylistCatalog(audio, session)
 
     override val provider: ProviderId get() = id
+
+    override suspend fun followedArtists(): List<String> =
+        if (session.value is SessionState.Connected) catalog.followedArtists() else emptyList()
+
+    override suspend fun myProfile(): SocialProfile? =
+        if (session.value is SessionState.Connected) catalog.myProfile() else null
+
+    override suspend fun userProfile(userId: String): SocialProfile? =
+        if (session.value is SessionState.Connected) catalog.userProfile(userId) else null
+
+    override suspend fun followers(userId: String?): List<SocialPerson> =
+        if (session.value is SessionState.Connected) catalog.followers(userId) else emptyList()
+
+    override suspend fun following(userId: String?): List<SocialPerson> =
+        if (session.value is SessionState.Connected) catalog.following(userId) else emptyList()
 
     override suspend fun playlists(): List<PlaylistRef> = catalog.playlists()
 

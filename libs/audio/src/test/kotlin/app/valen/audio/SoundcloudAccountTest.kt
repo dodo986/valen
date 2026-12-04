@@ -154,4 +154,55 @@ class SoundcloudAccountTest {
         assertNull(resolveCalls[2].header("Authorization"))
         assertEquals(1, refreshCount)
     }
+
+    @Test
+    fun `account followings paginates users followings falls back to full_name and deduplicates`() = runBlocking {
+        val valid = jwt(nowMs / 1000 + 3_600)
+        val source = audio({ request ->
+            when {
+                request.url.host == "soundcloud.com" -> 200 to home
+                request.url.encodedPath == "/me" -> 200 to """{"id":1379887933,"username":"dodo"}"""
+                request.url.encodedPath == "/users/1379887933/followings" -> {
+                    val offset = request.url.queryParameter("offset") ?: "0"
+                    if (offset == "0") {
+                        200 to """{"collection":[{"username":"overtonight","full_name":"Overtonight"},{"username":"","full_name":"  Full Name Only  "},{"username":"overtonight"}],"next_href":"https://api-v2.soundcloud.com/users/1379887933/followings?offset=2&limit=50&client_id=old"}"""
+                    } else {
+                        200 to """{"collection":[{"username":"Tape Loop"},{"username":"Fourth Artist"}],"next_href":null}"""
+                    }
+                }
+                else -> 404 to ""
+            }
+        })
+
+        val followed = source.accountFollowings(SoundcloudSession(valid, "refresh-1"), limit = 3)
+        assertEquals(listOf("overtonight", "Full Name Only", "Tape Loop"), followed)
+        assertEquals(2, requests.count { it.url.encodedPath == "/users/1379887933/followings" })
+    }
+
+    @Test
+    fun `accountMe and accountFollowers read profile counts and followers list`() = runBlocking {
+        val valid = jwt(nowMs / 1000 + 3_600)
+        val source = audio({ request ->
+            when {
+                request.url.host == "soundcloud.com" -> 200 to home
+                request.url.encodedPath == "/me" -> 200 to """{"id":1379887933,"username":"dodo","avatar_url":"https://i1.sndcdn.com/avatars-me-large.jpg","followers_count":14,"followings_count":27}"""
+                request.url.encodedPath == "/users/1379887933/followers" ->
+                    200 to """{"collection":[{"id":42,"username":"Alice","avatar_url":"https://i1.sndcdn.com/avatars-a-large.jpg"}],"next_href":null}"""
+                else -> 404 to ""
+            }
+        })
+
+        val session = SoundcloudSession(valid, "refresh-1")
+        val me = source.accountMe(session)!!
+        assertEquals("1379887933", me.id)
+        assertEquals("dodo", me.name)
+        assertEquals(14, me.followersCount)
+        assertEquals(27, me.followingsCount)
+        assertEquals("https://i1.sndcdn.com/avatars-me-t500x500.jpg", me.avatarUrl)
+
+        val followers = source.accountFollowers(session)
+        assertEquals(listOf("42"), followers.map { it.id })
+        assertEquals(listOf("Alice"), followers.map { it.name })
+        assertEquals(listOf("https://i1.sndcdn.com/avatars-a-t500x500.jpg"), followers.map { it.avatarUrl })
+    }
 }

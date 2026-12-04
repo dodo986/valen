@@ -11,8 +11,12 @@ import app.valen.core.PlaylistLink
 import app.valen.core.PlaylistRef
 import app.valen.core.ProviderId
 import app.valen.core.ReadPlaylist
+import app.valen.core.SocialAccountKind
+import app.valen.core.SocialPerson
+import app.valen.core.Taste
 import app.valen.core.Track
 import app.valen.core.largestArtworkUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -85,6 +89,76 @@ class YtmusicPlaylistCatalog(
             answer = session.browseMore(token)
         }
         return found.values.toList()
+    }
+
+    /** Artists subscribed/followed on the signed-in YouTube Music account; empty if signed out. */
+    suspend fun followedArtists(): List<String> = followedAccounts().map { it.name }
+
+    /**
+     * Subscribed and library artists on the signed-in YouTube Music account, scanning rows, cards,
+     * grids (`gridRenderer`), and sections (`itemSectionRenderer`) across both corpus endpoints.
+     */
+    suspend fun followedAccounts(): List<SocialPerson> {
+        val session = account ?: return emptyList()
+        val seen = LinkedHashMap<String, SocialPerson>()
+        suspend fun readEndpoint(endpoint: String, maxPages: Int, params: String? = null) {
+            var answer: JsonElement = session.browse(endpoint, params)
+            var pages = 0
+            while (seen.size < MAX_FOLLOWED_ARTISTS) {
+                val items = YtmParse.rows(answer) + YtmParse.cards(answer)
+                for (item in items) {
+                    if (item !is YtmParse.Item.ArtistItem) continue
+                    val name = item.artist.name.trim()
+                    if (name.isEmpty()) continue
+                    val id = item.artist.uri.substringAfterLast(':').removePrefix("MPLA").ifBlank { name }
+                    seen.putIfAbsent(
+                        Taste.artistKey(name),
+                        SocialPerson(
+                            provider = provider,
+                            id = id,
+                            name = name,
+                            imageUrl = item.artist.images.largestYoutubeArtwork(),
+                            kind = SocialAccountKind.ARTIST,
+                            uri = item.artist.uri,
+                        ),
+                    )
+                }
+                for (person in deepFollowedArtists(answer)) {
+                    seen.putIfAbsent(Taste.artistKey(person.name), person)
+                }
+                if (seen.size >= MAX_FOLLOWED_ARTISTS) break
+                val token = YtmParse.continuation(answer) ?: break
+                if (++pages >= maxPages) break
+                answer = session.browseMore(token)
+            }
+        }
+        suspend fun tryEndpoint(endpoint: String, maxPages: Int, params: String? = null) {
+            try {
+                readEndpoint(endpoint, maxPages, params)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                System.err.println("valen: ytmusic followedAccounts($endpoint) failed: ${e.message}")
+            }
+        }
+
+        tryEndpoint(SUBSCRIBED_ARTISTS, MAX_FOLLOWED_PAGES)
+        if (seen.size < MAX_FOLLOWED_ARTISTS) {
+            tryEndpoint(CORPUS_TRACK_ARTISTS, MAX_TRACK_ARTIST_PAGES)
+        }
+        if (seen.isEmpty()) {
+            tryEndpoint(SUBSCRIPTIONS, MAX_FOLLOWED_PAGES)
+        }
+        if (seen.isEmpty()) {
+            val discovered = runCatching { discoverArtistChips(session.browse(LIBRARY_LANDING)) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
+            for ((chipBrowseId, chipParams) in discovered) {
+                if (seen.size >= MAX_FOLLOWED_ARTISTS) break
+                tryEndpoint(chipBrowseId, MAX_FOLLOWED_PAGES, chipParams)
+            }
+        }
+        return seen.values.take(MAX_FOLLOWED_ARTISTS)
     }
 
     override suspend fun addTrack(link: PlaylistLink, track: Track) {
@@ -248,6 +322,108 @@ class YtmusicPlaylistCatalog(
         )
     }
 
+    private fun discoverArtistChips(answer: JsonElement): List<Pair<String, String?>> {
+        val skipped = setOf(LIKED_PLAYLISTS, SUBSCRIBED_ARTISTS, CORPUS_TRACK_ARTISTS, SUBSCRIPTIONS)
+        val found = LinkedHashMap<String, String?>()
+        for (chip in YtmParse.deep(answer, "chipCloudChipRenderer")) {
+            val browse = ((chip["navigationEndpoint"] as? JsonObject)?.get("browseEndpoint") as? JsonObject)
+                ?: continue
+            val browseId = browse["browseId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: continue
+            if (browseId in skipped) continue
+            val label = YtmParse.text(chip["text"] as? JsonObject)?.lowercase().orEmpty()
+            val idLower = browseId.lowercase()
+            if ("artist" in idLower || "subscri" in idLower || "artist" in label || "subscri" in label) {
+                val params = browse["params"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                found.putIfAbsent(browseId, params)
+            }
+        }
+        return found.entries.map { it.key to it.value }
+    }
+
+    private fun deepFollowedArtists(answer: JsonElement): List<SocialPerson> {
+        fun parseBrowse(browse: JsonObject?): Pair<String, String?>? {
+            browse ?: return null
+            val browseId = browse["browseId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return null
+            val pageType = ((browse["browseEndpointContextSupportedConfigs"] as? JsonObject)
+                ?.get("browseEndpointContextMusicConfig") as? JsonObject)
+                ?.get("pageType")?.jsonPrimitive?.contentOrNull
+            return browseId to pageType
+        }
+
+        fun browseEndpointOf(obj: JsonObject?): Pair<String, String?>? {
+            if (obj == null) return null
+            val direct = (obj["navigationEndpoint"] as? JsonObject)?.get("browseEndpoint") as? JsonObject
+            parseBrowse(direct)?.let { return it }
+            val onTap = ((obj["onTap"] as? JsonObject)?.get("innertubeCommand") as? JsonObject)
+                ?.get("browseEndpoint") as? JsonObject
+            return parseBrowse(onTap)
+        }
+
+        fun isArtistEndpoint(browseId: String, pageType: String?): Boolean =
+            pageType in ARTIST_PAGE_TYPES || browseId.startsWith("UC") || browseId.startsWith("MPLAUC")
+
+        fun menuBrowseEndpointOf(obj: JsonObject?): Pair<String, String?>? {
+            val items = ((obj?.get("menu") as? JsonObject)?.get("menuRenderer") as? JsonObject)
+                ?.get("items") as? JsonArray ?: return null
+            for (item in items) {
+                val nav = (item as? JsonObject)?.get("menuNavigationItemRenderer") as? JsonObject ?: continue
+                val parsed = browseEndpointOf(nav) ?: continue
+                if (isArtistEndpoint(parsed.first, parsed.second)) return parsed
+            }
+            return null
+        }
+
+        fun runBrowseEndpoint(textObj: JsonObject?): Pair<String, String?>? {
+            val runs = textObj?.get("runs") as? JsonArray ?: return null
+            for (run in runs) {
+                val found = browseEndpointOf(run as? JsonObject)
+                if (found != null) return found
+            }
+            return null
+        }
+
+        fun toPerson(browseId: String, name: String, thumbContainer: JsonObject?): SocialPerson {
+            val id = browseId.removePrefix("MPLA").ifBlank { browseId }
+            val imageUrl = YtmParse.images(thumbContainer).largestYoutubeArtwork()
+            return SocialPerson(
+                provider = provider,
+                id = id,
+                name = name,
+                imageUrl = imageUrl,
+                kind = SocialAccountKind.ARTIST,
+                uri = "${Ytm.PROVIDER}:artist:$id",
+            )
+        }
+
+        val rows = YtmParse.deep(answer, "musicResponsiveListItemRenderer").mapNotNull { row ->
+            val firstCol = (row["flexColumns"] as? JsonArray)?.firstOrNull() as? JsonObject
+            val textObj = (firstCol?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject)
+                ?.get("text") as? JsonObject
+            val name = YtmParse.text(textObj)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val (browseId, pageType) = browseEndpointOf(row)
+                ?: runBrowseEndpoint(textObj)
+                ?: menuBrowseEndpointOf(row)
+                ?: return@mapNotNull null
+            if (!isArtistEndpoint(browseId, pageType)) return@mapNotNull null
+            toPerson(browseId, name, row["thumbnail"] as? JsonObject)
+        }
+
+        val cards = YtmParse.deep(answer, "musicTwoRowItemRenderer").mapNotNull { card ->
+            val titleObj = card["title"] as? JsonObject
+            val name = YtmParse.text(titleObj)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val (browseId, pageType) = browseEndpointOf(card)
+                ?: runBrowseEndpoint(titleObj)
+                ?: menuBrowseEndpointOf(card)
+                ?: return@mapNotNull null
+            if (!isArtistEndpoint(browseId, pageType)) return@mapNotNull null
+            val thumb = (card["thumbnailRenderer"] ?: card["thumbnail"]) as? JsonObject
+            toPerson(browseId, name, thumb)
+        }
+        return rows + cards
+    }
+
     private companion object {
         /** The account library's playlists, as InnerTune and Metrolist read them. */
         const val LIKED_PLAYLISTS = "FEmusic_liked_playlists"
@@ -257,5 +433,20 @@ class YtmusicPlaylistCatalog(
 
         /** The library's own list of playlists; a few pages cover a very large account. */
         const val MAX_LIST_PAGES = 10
+
+        /** Subscribed artists on the account's library; fallback/merge reads corpus track artists and landing chips. */
+        const val SUBSCRIBED_ARTISTS = "FEmusic_library_corpus_artists"
+        const val CORPUS_TRACK_ARTISTS = "FEmusic_library_corpus_track_artists"
+        const val SUBSCRIPTIONS = "FEmusic_library_subscriptions"
+        const val LIBRARY_LANDING = "FEmusic_library_landing"
+        val ARTIST_PAGE_TYPES = setOf(
+            "MUSIC_PAGE_TYPE_ARTIST",
+            "MUSIC_PAGE_TYPE_USER_CHANNEL",
+            "MUSIC_PAGE_TYPE_LIBRARY_ARTIST",
+            "MUSIC_PAGE_TYPE_PRIVATELY_OWNED_ARTIST",
+        )
+        const val MAX_FOLLOWED_ARTISTS = 50
+        const val MAX_FOLLOWED_PAGES = 3
+        const val MAX_TRACK_ARTIST_PAGES = 2
     }
 }
