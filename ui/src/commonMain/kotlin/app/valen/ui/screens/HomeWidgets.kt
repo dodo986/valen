@@ -122,6 +122,7 @@ import app.valen.core.QuickAccessItem
 import app.valen.core.Taste
 import app.valen.core.Track
 import app.valen.ui.components.Artwork
+import app.valen.ui.components.HorizontalShelf
 import app.valen.ui.components.ContentColumn
 import app.valen.ui.components.FilterPill
 import app.valen.ui.components.IconTap
@@ -1833,12 +1834,9 @@ fun DailyMixShelf(
     Column(modifier = modifier.fillMaxWidth()) {
         SectionHeader(title = "Made for you")
         Spacer(Modifier.height(Space.step2))
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(Space.step4),
-            contentPadding = PaddingValues(horizontal = chrome.gutter),
-            modifier = Modifier
-                .fillMaxWidth()
-                .bleed(chrome.gutter),
+        HorizontalShelf(
+            arrowCenterY = cardSize / 2,
+            label = "Made for you",
         ) {
             items(mixes, key = { it.id }) { recipe ->
                 DailyMixCard(
@@ -1991,12 +1989,9 @@ fun FeaturedMixShelf(
     Column(modifier = modifier.fillMaxWidth()) {
         SectionHeader(title = "Mixes for you")
         Spacer(Modifier.height(Space.step2))
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(Space.step4),
-            contentPadding = PaddingValues(horizontal = chrome.gutter),
-            modifier = Modifier
-                .fillMaxWidth()
-                .bleed(chrome.gutter),
+        HorizontalShelf(
+            arrowCenterY = null,
+            label = "Mixes for you",
         ) {
             items(mixes, key = { it.id }) { recipe ->
                 FeaturedMixPoster(
@@ -2187,12 +2182,9 @@ fun MoreLikeSection(
             }
         }
         Spacer(Modifier.height(Space.step2))
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(Space.step4),
-            contentPadding = PaddingValues(horizontal = chrome.gutter),
-            modifier = Modifier
-                .fillMaxWidth()
-                .bleed(chrome.gutter),
+        HorizontalShelf(
+            arrowCenterY = cardSize / 2,
+            label = "More like $artist",
         ) {
             itemsIndexed(tracks, key = { _, it -> "ml-" + it.key }) { _, track ->
                 ShelfCard(
@@ -2234,12 +2226,11 @@ fun ExploreSoundsSection(
             label = "exploreSoundsLayout",
         ) { isGrid ->
             if (!isGrid) {
-                LazyRow(
+                HorizontalShelf(
                     horizontalArrangement = Arrangement.spacedBy(Space.step3),
-                    contentPadding = PaddingValues(horizontal = chrome.gutter),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .bleed(chrome.gutter),
+                    arrowCenterY = null,
+                    arrowSize = 38.dp,
+                    label = "Explore by sound",
                 ) {
                     items(genres, key = { it.name }) { genre ->
                         GenreSticker(

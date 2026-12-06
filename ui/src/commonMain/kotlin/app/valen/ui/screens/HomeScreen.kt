@@ -83,6 +83,7 @@ import app.valen.ui.components.AmbientWash
 import app.valen.ui.components.ArtistBubble
 import app.valen.ui.components.Artwork
 import app.valen.ui.components.ContentColumn
+import app.valen.ui.components.HorizontalShelf
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.KineticText
 import app.valen.ui.components.LocalRepaintSpot
@@ -480,10 +481,9 @@ fun HomeScreen(
                         ContentColumn {
                             SectionHeader(title = "For you")
                             Spacer(Modifier.height(Space.step2))
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                                contentPadding = PaddingValues(horizontal = chrome.gutter),
-                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            HorizontalShelf(
+                                arrowCenterY = cardSize / 2,
+                                label = "For you",
                             ) {
                                 itemsIndexed(forYou, key = { _, it -> "fy-" + it.key }) { _, track ->
                                     ShelfCard(
@@ -531,12 +531,14 @@ fun HomeScreen(
                         modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
                     ) {
                         ContentColumn {
-                            SectionHeader(title = if (artists.isNotEmpty()) "Your artists" else "Artists to start with")
+                            val artistsTitle = if (artists.isNotEmpty()) "Your artists" else "Artists to start with"
+                            val bubbleSize = if (chrome.compact) 104.dp else 128.dp
+                            SectionHeader(title = artistsTitle)
                             Spacer(Modifier.height(Space.step2))
-                            LazyRow(
+                            HorizontalShelf(
                                 horizontalArrangement = Arrangement.spacedBy(Space.step5),
-                                contentPadding = PaddingValues(horizontal = chrome.gutter),
-                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                                arrowCenterY = bubbleSize / 2,
+                                label = artistsTitle,
                             ) {
                                 itemsIndexed(shownArtists, key = { _, it -> "ar-$it" }) { _, artist ->
                                     val art = feed.artistArtwork[artist]
@@ -545,7 +547,7 @@ fun HomeScreen(
                                     ArtistBubble(
                                         name = artist,
                                         artwork = art,
-                                        size = if (chrome.compact) 104.dp else 128.dp,
+                                        size = bubbleSize,
                                         onClick = { browser.open(BrowsePage.Artist(artist)) },
                                     )
                                 }
@@ -591,10 +593,9 @@ fun HomeScreen(
                         ContentColumn {
                             SectionHeader(title = "On repeat")
                             Spacer(Modifier.height(Space.step2))
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                                contentPadding = PaddingValues(horizontal = chrome.gutter),
-                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            HorizontalShelf(
+                                arrowCenterY = cardSize / 2,
+                                label = "On repeat",
                             ) {
                                 itemsIndexed(repeat, key = { _, it -> "or-" + it.key }) { _, track ->
                                     ShelfCard(
@@ -620,10 +621,9 @@ fun HomeScreen(
                         ContentColumn {
                             SectionHeader(title = "Rediscover")
                             Spacer(Modifier.height(Space.step2))
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                                contentPadding = PaddingValues(horizontal = chrome.gutter),
-                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            HorizontalShelf(
+                                arrowCenterY = cardSize / 2,
+                                label = "Rediscover",
                             ) {
                                 itemsIndexed(rediscover, key = { _, it -> "rd-" + it.key }) { _, track ->
                                     ShelfCard(
@@ -649,10 +649,9 @@ fun HomeScreen(
                         ContentColumn {
                             SectionHeader(title = "Your playlists", onOpen = { onRoute(Route.Playlists) })
                             Spacer(Modifier.height(Space.step2))
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                                contentPadding = PaddingValues(horizontal = chrome.gutter),
-                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            HorizontalShelf(
+                                arrowCenterY = cardSize / 2,
+                                label = "Your playlists",
                             ) {
                                 itemsIndexed(saved, key = { _, it -> it.id }) { _, playlist ->
                                     PlaylistCard(
@@ -685,10 +684,9 @@ fun HomeScreen(
                         ContentColumn {
                             SectionHeader(title = "Recently played")
                             Spacer(Modifier.height(Space.step2))
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(Space.step4),
-                                contentPadding = PaddingValues(horizontal = chrome.gutter),
-                                modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            HorizontalShelf(
+                                arrowCenterY = cardSize / 2,
+                                label = "Recently played",
                             ) {
                                 itemsIndexed(recentTracks, key = { _, it -> "rp-" + it.key }) { _, track ->
                                     ShelfCard(

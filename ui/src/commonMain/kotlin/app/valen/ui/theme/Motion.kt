@@ -515,6 +515,13 @@ object Motion {
     const val PulseBarMs = 560
     const val PulseBarStaggerMs = 45
     const val MoodFillMs = 360
+
+    /** Desktop Home shelf horizontal navigation arrows and smooth glide scroll. */
+    const val ShelfScrollMs = 420
+    val ShelfArrowSlide = 14.dp
+    val ShelfArrowRestOffset = 3.dp
+    val ShelfArrowNudge = 2.5.dp
+    const val ShelfArrowHoverScale = 1.10f
 }
 
 /** Set by the host when the operating system asks for less movement. */
