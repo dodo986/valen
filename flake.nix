@@ -16,10 +16,10 @@
         config.allowUnfreePredicate = pkg: nixpkgs.lib.getName pkg == "google-chrome";
       };
       pname = "valen";
-      version = "1.0.0-alpha.31";
+      version = "1.0.0-beta.1";
       src = pkgs.fetchurl {
         url = "https://github.com/dodo986/valen/releases/download/v${version}/Valen-${version}-x86_64.AppImage";
-        hash = "sha256-W95hbq1EBxOlp1L3x+Ia97aQOCHjbiwiJp5c50ev0Mo=";
+        hash = "sha256-3yTRFC7IpMSsm6DWeuIGcM6pgP6g5cbIo//DagBglck=";
       };
       contents = pkgs.appimageTools.extract { inherit pname version src; };
       valen = pkgs.appimageTools.wrapType2 {
