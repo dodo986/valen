@@ -205,4 +205,34 @@ class SoundcloudAccountTest {
         assertEquals(listOf("Alice"), followers.map { it.name })
         assertEquals(listOf("https://i1.sndcdn.com/avatars-a-t500x500.jpg"), followers.map { it.avatarUrl })
     }
+
+    @Test
+    fun `relatedTracks, accountLikes and accountStream read tracks and skip copy-protected entries`() = runBlocking {
+        val valid = jwt(nowMs / 1000 + 3_600)
+        val playableTrack = """{"kind":"track","id":"101","title":"Playable","duration":180000,"user":{"username":"Artist A"},"media":{"transcodings":[{"format":{"protocol":"progressive"}}]}}"""
+        val drmTrack = """{"kind":"track","id":"102","title":"Encrypted","duration":180000,"user":{"username":"Artist B"},"media":{"transcodings":[{"format":{"protocol":"encrypted-hls"}}]}}"""
+        val source = audio({ request ->
+            when {
+                request.url.host == "soundcloud.com" -> 200 to home
+                request.url.encodedPath == "/me" -> 200 to """{"id":1379887933,"username":"dodo"}"""
+                request.url.encodedPath == "/tracks/555/related" ->
+                    200 to """{"collection":[$playableTrack,$drmTrack]}"""
+                request.url.encodedPath == "/users/1379887933/track_likes" ->
+                    200 to """{"collection":[{"track":$playableTrack},{"track":$drmTrack}]}"""
+                request.url.encodedPath == "/stream" ->
+                    200 to """{"collection":[{"type":"track","track":$playableTrack},{"type":"playlist","playlist":{}}]}"""
+                else -> 404 to ""
+            }
+        })
+
+        val session = SoundcloudSession(valid, "refresh-1")
+        val related = source.relatedTracks("555", 10, session)
+        assertEquals(listOf("101"), related.map { it.id })
+
+        val likes = source.accountLikes(session, 10)
+        assertEquals(listOf("101"), likes.map { it.id })
+
+        val stream = source.accountStream(session, 10)
+        assertEquals(listOf("101"), stream.map { it.id })
+    }
 }

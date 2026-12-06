@@ -261,6 +261,57 @@ class SoundcloudAudio(
     suspend fun accountFollowings(session: SoundcloudSession, limit: Int = 50): List<String> =
         accountFollowingUsers(session, limit = limit).map { it.name }
 
+    /** Tracks related to [trackId] on SoundCloud, optionally authenticated with [session]. */
+    suspend fun relatedTracks(
+        trackId: String,
+        limit: Int = 25,
+        session: SoundcloudSession? = null,
+    ): List<SoundcloudTrack> = withContext(Dispatchers.IO) {
+        val cleanId = trackId.trim()
+        if (cleanId.isEmpty() || limit <= 0) return@withContext emptyList()
+        val url = "https://api-v2.soundcloud.com/tracks/${encode(cleanId)}/related?limit=${limit.coerceIn(1, 50)}&offset=0"
+        val json = if (session == null) {
+            api(url)
+        } else {
+            try {
+                authenticated(session) { token -> api(url, token) }
+            } catch (_: SoundcloudSessionExpired) {
+                api(url)
+            }
+        }
+        (json["collection"] as? JsonArray).orEmpty().filterNot { protectedOnly(it) }.mapNotNull { row(it) }
+    }
+
+    /** Tracks liked by the signed-in SoundCloud account. */
+    suspend fun accountLikes(session: SoundcloudSession, limit: Int = 30): List<SoundcloudTrack> = withContext(Dispatchers.IO) {
+        if (limit <= 0) return@withContext emptyList()
+        authenticated(session) { token ->
+            val userId = meUserIdOrNull(token)
+            val base = if (userId != null) {
+                "https://api-v2.soundcloud.com/users/$userId/track_likes"
+            } else {
+                "https://api-v2.soundcloud.com/me/track_likes"
+            }
+            val json = api("$base?limit=${limit.coerceIn(1, 50)}&offset=0&linked_partitioning=1", token)
+            (json["collection"] as? JsonArray).orEmpty().mapNotNull { item ->
+                val track = (item as? JsonObject)?.get("track") ?: return@mapNotNull null
+                if (protectedOnly(track)) null else row(track)
+            }
+        }
+    }
+
+    /** Recent tracks from the signed-in SoundCloud user's stream (followed creators). */
+    suspend fun accountStream(session: SoundcloudSession, limit: Int = 30): List<SoundcloudTrack> = withContext(Dispatchers.IO) {
+        if (limit <= 0) return@withContext emptyList()
+        authenticated(session) { token ->
+            val json = api("https://api-v2.soundcloud.com/stream?limit=${limit.coerceIn(1, 50)}", token)
+            (json["collection"] as? JsonArray).orEmpty().mapNotNull { item ->
+                val track = (item as? JsonObject)?.get("track") ?: return@mapNotNull null
+                if (protectedOnly(track)) null else row(track)
+            }
+        }
+    }
+
     /** Signed-in SoundCloud user profile (`/me`). */
     suspend fun accountMe(session: SoundcloudSession): SoundcloudUser? = withContext(Dispatchers.IO) {
         authenticated(session) { token ->

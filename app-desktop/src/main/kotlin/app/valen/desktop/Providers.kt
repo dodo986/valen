@@ -25,6 +25,7 @@ import app.valen.core.PlayerSnapshot
 import app.valen.core.ProviderEvent
 import app.valen.core.ProviderId
 import app.valen.core.ReadPlaylist
+import app.valen.core.RecommendationCatalog
 import app.valen.core.SessionState
 import app.valen.audio.DiskAudioCache
 import app.valen.audio.FfplayPlayer
@@ -350,7 +351,7 @@ internal class RetryingProvider(
     private val onConnect: (suspend () -> Unit)? = null,
     private val onDisconnect: (suspend () -> Unit)? = null,
     private val externalSession: StateFlow<SessionState>? = null,
-) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog, ArtistFollows, SocialProfileCatalog {
+) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog {
 
     override val provider: ProviderId get() = id
 
@@ -627,6 +628,21 @@ internal class RetryingProvider(
 
     override suspend fun setFollowingUser(userId: String, follow: Boolean) {
         (ready() as? SocialProfileCatalog)?.setFollowingUser(userId, follow)
+    }
+
+    override suspend fun forYou(limit: Int): List<Track> {
+        if (session.value !is SessionState.Connected) return emptyList()
+        return (ready() as? RecommendationCatalog)?.forYou(limit).orEmpty()
+    }
+
+    override suspend fun trackRadio(track: Track, limit: Int): List<Track> {
+        if (session.value !is SessionState.Connected) return emptyList()
+        return (ready() as? RecommendationCatalog)?.trackRadio(track, limit).orEmpty()
+    }
+
+    override suspend fun artistRadio(artistId: String, limit: Int): List<Track> {
+        if (session.value !is SessionState.Connected) return emptyList()
+        return (ready() as? RecommendationCatalog)?.artistRadio(artistId, limit).orEmpty()
     }
 
     /**

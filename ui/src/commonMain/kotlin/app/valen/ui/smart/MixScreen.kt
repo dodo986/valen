@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.valen.core.ArtistFollows
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistManager
 import app.valen.core.ProviderId
@@ -119,7 +120,7 @@ private class SourceInfo(val source: SmartSource, val label: String, val hint: S
 private val Sources = listOf(
     SourceInfo(SmartSource.Favourites, "Favourites", "Artists and songs you picked", Icons.Rounded.Favorite),
     SourceInfo(SmartSource.MostPlayed, "Most played", "What you play most", Icons.AutoMirrored.Rounded.TrendingUp),
-    SourceInfo(SmartSource.SpotifyFollows, "Spotify follows", "Artists you follow", Icons.Rounded.Star),
+    SourceInfo(SmartSource.SpotifyFollows, "Followed artists", "Artists you follow", Icons.Rounded.Star),
     SourceInfo(SmartSource.Artists, "Pick artists", "Choose them yourself", Icons.Rounded.Person),
     SourceInfo(SmartSource.Genres, "Genres", "Build from a sound", Icons.Rounded.GraphicEq),
 )
@@ -139,7 +140,9 @@ fun MixScreen(
 ) {
     val scope = LocalAppScope.current
     val sessions by coordinator.sessions.collectAsState()
-    val spotify = sessions[ProviderId.SPOTIFY] is SessionState.Connected
+    val hasFollows = coordinator.services.any { id ->
+        sessions[id] is SessionState.Connected && coordinator.provider(id) is ArtistFollows
+    }
     var name by remember { mutableStateOf("") }
     var picture by remember { mutableStateOf<String?>(null) }
     val sources = remember { mutableStateListOf(SmartSource.Favourites, SmartSource.MostPlayed) }
@@ -199,10 +202,9 @@ fun MixScreen(
                     Column {
                         Label("Build from")
                         SourceTiles(
-                            // "Spotify follows" only where this build has Spotify at all.
-                            shown = { it != SmartSource.SpotifyFollows || ProviderId.SPOTIFY in coordinator.services },
+                            shown = { it != SmartSource.SpotifyFollows || coordinator.services.isNotEmpty() },
                             selected = { it in sources },
-                            enabled = { it != SmartSource.SpotifyFollows || spotify },
+                            enabled = { it != SmartSource.SpotifyFollows || hasFollows },
                             onToggle = { if (it in sources) sources.remove(it) else sources.add(it) },
                         )
                         if (SmartSource.Artists in sources) {
@@ -338,7 +340,7 @@ private fun SourceTiles(
                 Spacer(Modifier.height(Space.step3))
                 Text(info.label, style = MaterialTheme.typography.titleMedium, color = if (usable) ValenColors.Text else ValenColors.Text3, maxLines = 1)
                 Text(
-                    if (usable) info.hint else "Connect Spotify first",
+                    if (usable) info.hint else "Connect a service first",
                     style = MaterialTheme.typography.bodySmall,
                     color = ValenColors.Text2,
                     maxLines = 1,

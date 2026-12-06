@@ -18,14 +18,21 @@ import app.valen.core.EffectSupport
 import app.valen.core.SoundEffects
 import app.valen.core.ProviderSignIn
 import app.valen.core.ReadPlaylist
+import app.valen.core.RecommendationCatalog
 import app.valen.core.ServicePlaylist
 import app.valen.core.SessionState
 import app.valen.core.SocialPerson
 import app.valen.core.SocialProfile
 import app.valen.core.SocialProfileCatalog
 import app.valen.core.Track
+import app.valen.core.recordingKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * SoundCloud on the desktop with no browser: its own API ([SoundcloudAudio]) for search and the
@@ -43,11 +50,15 @@ class SoundcloudNativeProvider(
     private val audio: SoundcloudAudio,
     /** The account's session from the browser's cookies, when one is signed in; never stored. */
     session: (suspend () -> SoundcloudSession?)? = null,
-) : MusicProvider, PlaylistCatalog, PlaylistSearch, ArtistFollows, SocialProfileCatalog {
+    private val clock: () -> Long = System::currentTimeMillis,
+) : MusicProvider, PlaylistCatalog, PlaylistSearch, ArtistFollows, SocialProfileCatalog, RecommendationCatalog {
 
     override val id: ProviderId = ProviderId.SOUNDCLOUD
 
+    private val accountSession = session
     private val catalog = SoundcloudPlaylistCatalog(audio, session)
+    private val cacheLock = Mutex()
+    private var cachedForYou: Pair<List<Track>, Long>? = null
 
     override val provider: ProviderId get() = id
 
@@ -101,7 +112,94 @@ class SoundcloudNativeProvider(
 
     override suspend fun connect() = signIn.connect()
 
-    override suspend fun disconnect() = signIn.disconnect()
+    override suspend fun disconnect() {
+        cachedForYou = null
+        signIn.disconnect()
+    }
+
+    override suspend fun forYou(limit: Int): List<Track> {
+        if (limit <= 0 || this.session.value !is SessionState.Connected) return emptyList()
+        val signedIn = activeSessionOrNull() ?: return emptyList()
+        cachedForYou?.let { (tracks, at) ->
+            if (clock() - at < FOR_YOU_CACHE_MS && tracks.isNotEmpty()) return tracks.take(limit)
+        }
+        return cacheLock.withLock {
+            cachedForYou?.let { (tracks, at) ->
+                if (clock() - at < FOR_YOU_CACHE_MS && tracks.isNotEmpty()) return@withLock tracks.take(limit)
+            }
+            if (this.session.value !is SessionState.Connected) return@withLock emptyList()
+            val (stream, likes) = coroutineScope {
+                val streamDeferred = async { quietly { audio.accountStream(signedIn, 30) }.orEmpty() }
+                val likesDeferred = async { quietly { audio.accountLikes(signedIn, 30) }.orEmpty() }
+                streamDeferred.await() to likesDeferred.await()
+            }
+            val related = if (likes.isNotEmpty()) {
+                quietly { audio.relatedTracks(likes.first().id, 20, signedIn) }.orEmpty()
+            } else {
+                emptyList()
+            }
+            val buckets = listOf(
+                related.map { it.toValenTrack() },
+                stream.map { it.toValenTrack() },
+                likes.map { it.toValenTrack() },
+            ).filter { it.isNotEmpty() }
+            val merged = interleaveUnique(buckets, limit)
+            if (merged.isNotEmpty()) cachedForYou = merged to clock()
+            merged
+        }
+    }
+
+    override suspend fun trackRadio(track: Track, limit: Int): List<Track> {
+        if (limit <= 0 || this.session.value !is SessionState.Connected || track.provider != ProviderId.SOUNDCLOUD) {
+            return emptyList()
+        }
+        val signedIn = activeSessionOrNull() ?: return emptyList()
+        val seedRec = recordingKey(track.title, track.artist)
+        return quietly {
+            audio.relatedTracks(track.id, (limit + 5).coerceAtMost(50), signedIn)
+                .map { it.toValenTrack() }
+                .filter { it.id != track.id && recordingKey(it.title, it.artist) != seedRec }
+                .distinctBy { recordingKey(it.title, it.artist) }
+                .take(limit)
+        }.orEmpty()
+    }
+
+    private suspend fun activeSessionOrNull(): SoundcloudSession? = try {
+        accountSession?.invoke()?.takeIf { it.accessToken.isNotBlank() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun interleaveUnique(lists: List<List<Track>>, limit: Int): List<Track> {
+        if (lists.isEmpty()) return emptyList()
+        val out = ArrayList<Track>(limit)
+        val seen = HashSet<String>()
+        val longest = lists.maxOf { it.size }
+        for (i in 0 until longest) {
+            for (list in lists) {
+                val track = list.getOrNull(i) ?: continue
+                val rec = recordingKey(track.title, track.artist)
+                if (rec.isEmpty() || !seen.add(rec)) continue
+                out += track
+                if (out.size >= limit) return out
+            }
+        }
+        return out
+    }
+
+    private suspend fun <T> quietly(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private companion object {
+        const val FOR_YOU_CACHE_MS = 10 * 60_000L
+    }
 
     override suspend fun search(query: String, limit: Int): List<Track> {
         if (query.isBlank() || limit <= 0) return emptyList()

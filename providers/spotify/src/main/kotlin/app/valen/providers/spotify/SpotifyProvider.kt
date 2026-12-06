@@ -29,6 +29,7 @@ import app.valen.core.ProviderEvent
 import app.valen.core.ProviderId
 import app.valen.core.ProviderSignIn
 import app.valen.core.ReadPlaylist
+import app.valen.core.RecommendationCatalog
 import app.valen.core.SessionState
 import app.valen.core.SocialPerson
 import app.valen.core.SocialProfile
@@ -75,7 +76,7 @@ class SpotifyProvider(
     private val tokenStore: ClientTokenStore? = null,
     private val waitForDevice: suspend () -> Boolean = { true },
     private val playWaitMs: Long = PLAY_WAIT_MS,
-) : MusicProvider, PlaylistCatalog, ArtistFollows, ArtistCatalog, LyricsCatalog, SocialProfileCatalog {
+) : MusicProvider, PlaylistCatalog, ArtistFollows, ArtistCatalog, LyricsCatalog, SocialProfileCatalog, RecommendationCatalog {
 
     override val id: ProviderId = ProviderId.SPOTIFY
 
@@ -87,6 +88,12 @@ class SpotifyProvider(
     private val social = SpotifySocial(api.users, api.library) {
         session.value is SessionState.Connected && awaitReady(BOOT_WAIT_MS)
     }
+
+    private val recommendations = SpotifyRecommendations(
+        api = { api },
+        isConnected = { session.value is SessionState.Connected },
+        awaitReady = { awaitReady(BOOT_WAIT_MS) },
+    )
 
     /**
      * Waits for the Web Player to be ready, first waking it when it is not up. A page that has to
@@ -174,6 +181,12 @@ class SpotifyProvider(
     override suspend fun isFollowingUser(userId: String): Boolean? = social.isFollowingUser(userId)
 
     override suspend fun setFollowingUser(userId: String, follow: Boolean) = social.setFollowingUser(userId, follow)
+
+    override suspend fun forYou(limit: Int): List<Track> = recommendations.forYou(limit)
+
+    override suspend fun trackRadio(track: Track, limit: Int): List<Track> = recommendations.trackRadio(track, limit)
+
+    override suspend fun artistRadio(artistId: String, limit: Int): List<Track> = recommendations.artistRadio(artistId, limit)
 
     /** Child of the caller's scope, so [close] stops this adapter's watchers and snapshot flow. */
     private val job = SupervisorJob(scope.coroutineContext[Job])
@@ -280,6 +293,7 @@ class SpotifyProvider(
         AdSchedule.clear()
         AdBlock.setActive(false)
         social.forgetAccount()
+        recommendations.clearCache()
         signIn.disconnect()
     }
 
@@ -432,6 +446,7 @@ class SpotifyProvider(
             if (!api.ready.value) {
                 wasReady = false
                 social.forgetAccount()
+                recommendations.clearCache()
                 _events.emit(ProviderEvent.SessionLost)
             }
         }

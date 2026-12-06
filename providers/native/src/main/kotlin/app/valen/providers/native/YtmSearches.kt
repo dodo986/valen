@@ -16,18 +16,28 @@ import kotlinx.serialization.json.JsonObject
  * on (a timeout, a query typed over) never cancels it for the others waiting on the same reply.
  */
 internal class YtmSearches(
-    private val api: InnerTube,
+    private val fetch: suspend (String) -> JsonObject,
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    constructor(
+        api: InnerTube,
+        scope: CoroutineScope,
+        clock: () -> Long = System::currentTimeMillis,
+    ) : this(fetch = { q -> api.search(q) }, scope = scope, clock = clock)
+
     private val kept = LinkedHashMap<String, Pair<Deferred<JsonObject>, Long>>()
+
+    fun clear() {
+        synchronized(kept) { kept.clear() }
+    }
 
     suspend fun answer(query: String): JsonObject {
         val q = query.trim()
         val reply = synchronized(kept) {
             val now = clock()
             kept.entries.removeAll { now - it.value.second > KEEP_MS }
-            kept[q]?.first ?: scope.async { api.search(q) }.also { asked ->
+            kept[q]?.first ?: scope.async { fetch(q) }.also { asked ->
                 kept[q] = asked to now
                 while (kept.size > KEPT) kept.remove(kept.keys.first())
                 // A failed reply is not kept: the next question asks again.

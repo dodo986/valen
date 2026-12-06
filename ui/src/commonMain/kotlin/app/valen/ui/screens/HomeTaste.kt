@@ -20,6 +20,7 @@ import app.valen.core.HomePulse
 import app.valen.core.ListeningLog
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.ProviderId
+import app.valen.core.SessionState
 import app.valen.core.SmartSource
 import app.valen.core.SmartSpec
 import app.valen.core.Taste
@@ -327,6 +328,11 @@ class HomeFeed {
         }
     }
 
+    /** Drops cached mixes (e.g. when a cloud service connects or disconnects). */
+    internal fun clearMixCache() {
+        mixCache.clear()
+    }
+
     /** Drops cached follows for any service that has signed out. */
     internal fun pruneDisconnectedFollows(connected: Set<ProviderId>) {
         if (followedByService.keys.any { it !in connected }) {
@@ -373,6 +379,14 @@ fun SyncHomeFeed(coordinator: PlaybackCoordinator) {
         coordinator.stats.log.homeUpdates()
     }
     val log by homeLog.collectAsState(initial = coordinator.stats.log.value)
+    val connectedProviders by remember(coordinator) {
+        coordinator.sessions.map { map ->
+            map.entries
+                .filter { it.key.isService && it.value is SessionState.Connected }
+                .map { it.key }
+                .sortedBy { it.ordinal }
+        }.distinctUntilChanged()
+    }.collectAsState(emptyList())
     val today = localEpochDay()
     val hour = currentHour()
 
@@ -412,13 +426,17 @@ fun SyncHomeFeed(coordinator: PlaybackCoordinator) {
         feed.tasteFor(tasteKey, log, fullSettings, today, hour)
     }
 
-    val seed = slice.favouriteArtists to slice.favouriteSongs.map { it.key }
+    LaunchedEffect(connectedProviders) {
+        feed.clearMixCache()
+    }
+
+    val seed = Triple(slice.favouriteArtists, slice.favouriteSongs.map { it.key }, connectedProviders)
     LaunchedEffect(seed, log.plays / RemakeAfterPlays) {
         val readyTaste = feed.tasteFor(tasteKey, log, fullSettings, today, hour)
         val now = System.currentTimeMillis()
         val fresh = now - feed.madeAt < StaleMs && log.plays - feed.madeAtPlays < RemakeAfterPlays
         if (feed.madeFrom == seed && fresh && feed.forYou.isNotEmpty()) return@LaunchedEffect
-        if (feed.cachedArtists.isEmpty()) return@LaunchedEffect
+        if (feed.cachedArtists.isEmpty() && connectedProviders.isEmpty()) return@LaunchedEffect
         feed.loading = true
         val made = try {
             runCatching {

@@ -61,8 +61,12 @@ class InnerTube(
 
     suspend fun search(query: String): JsonObject = post("search", body { put("query", query) })
 
-    /** The watch-next list of a song: its own row first (title, artists, album, length). */
-    suspend fun next(videoId: String): JsonObject = post("next", body { put("videoId", videoId); put("isAudioOnly", true) })
+    /** The watch-next list of a song (or its radio when [playlistId] is set). */
+    suspend fun next(videoId: String, playlistId: String? = null): JsonObject = post("next", body {
+        put("videoId", videoId)
+        if (!playlistId.isNullOrBlank()) put("playlistId", playlistId)
+        put("isAudioOnly", true)
+    })
 
     /** The web app's append operation; a missing/failed status must never look like success. */
     suspend fun addPlaylistTrack(playlistId: String, videoId: String) {

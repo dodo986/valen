@@ -380,7 +380,10 @@ class ProviderRecoveryTest {
     }
 
     /** One adapter, as the wrapper sees it: a session it reports and a close it can be given. */
-    private class FakeProvider : MusicProvider, app.valen.core.ArtistCatalog, app.valen.core.PlaylistCatalog, app.valen.core.ArtistFollows, app.valen.core.SocialProfileCatalog {
+    private class FakeProvider : MusicProvider, app.valen.core.ArtistCatalog, app.valen.core.PlaylistCatalog, app.valen.core.ArtistFollows, app.valen.core.SocialProfileCatalog, app.valen.core.RecommendationCatalog {
+        override suspend fun forYou(limit: Int): List<Track> = listOf(Track(ProviderId.SPOTIFY, "fy1", "For You 1", "Artist 1"))
+        override suspend fun trackRadio(track: Track, limit: Int): List<Track> = listOf(Track(ProviderId.SPOTIFY, "tr1", "Track Radio 1", "Artist 2"))
+        override suspend fun artistRadio(artistId: String, limit: Int): List<Track> = listOf(Track(ProviderId.SPOTIFY, "ar1", "Artist Radio 1", "Artist 3"))
         private var followingBob = false
         override suspend fun followedArtists(): List<String> = listOf("Night Drive")
         override suspend fun myProfile(): app.valen.core.SocialProfile = app.valen.core.SocialProfile(
@@ -481,6 +484,40 @@ class ProviderRecoveryTest {
         override suspend fun setQuality(quality: AudioQuality) {}
         override suspend fun close() {
             closed = true
+        }
+    }
+
+    @Test
+    fun `RetryingProvider forwards RecommendationCatalog only when connected and never wakes signed-out host`() = runBlocking {
+        var hostEnsured = 0
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val external = MutableStateFlow<SessionState>(SessionState.SignedOut)
+            val retrying = RetryingProvider(
+                id = ProviderId.SPOTIFY,
+                scope = scope,
+                ensureHost = { hostEnsured++; null },
+                build = { FakeProvider().apply { publish(SessionState.Connected("me")) } },
+                reason = "Spotify did not start",
+                externalSession = external,
+            )
+            // Signed out: must return empty immediately without calling ensureHost/build
+            assertTrue(retrying.forYou(10).isEmpty())
+            assertTrue(retrying.trackRadio(Track(ProviderId.SPOTIFY, "t1", "T", "A"), 10).isEmpty())
+            assertTrue(retrying.artistRadio("a1", 10).isEmpty())
+            assertEquals(0, hostEnsured)
+
+            // Signed in: forwards to delegate
+            external.value = SessionState.Connected("me")
+            kotlinx.coroutines.withTimeout(2_000) {
+                retrying.session.first { it is SessionState.Connected }
+            }
+            assertEquals(listOf("fy1"), retrying.forYou(10).map { it.id })
+            assertEquals(listOf("tr1"), retrying.trackRadio(Track(ProviderId.SPOTIFY, "t1", "T", "A"), 10).map { it.id })
+            assertEquals(listOf("ar1"), retrying.artistRadio("a1", 10).map { it.id })
+            assertEquals(1, hostEnsured)
+        } finally {
+            scope.cancel()
         }
     }
 }

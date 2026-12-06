@@ -211,3 +211,26 @@ mutations are serialized.
 SoundCloud's replace-list endpoint must preserve all original IDs (including unavailable songs) and
 refuse an incomplete list. Other devices editing SoundCloud at the same instant remain a limitation
 of its read/replace API.
+
+## Recommendations
+
+```kotlin
+interface RecommendationCatalog {  // :core, beside ArtistCatalog
+    val provider: ProviderId
+    suspend fun forYou(limit: Int = 30): List<Track> = emptyList()
+    suspend fun trackRadio(track: Track, limit: Int = 25): List<Track> = emptyList()
+    suspend fun artistRadio(artistId: String, limit: Int = 25): List<Track> = emptyList()
+}
+```
+
+Adapters that can read personalized feeds, home picks, or track/artist radio from a logged-in
+account implement `RecommendationCatalog` (Spotify, YouTube Music, SoundCloud).
+
+- **Signed-in only**: all three methods must return `emptyList()` immediately when the service's
+  session is not `SessionState.Connected`, and must never wake a browser or load a WebView when
+  signed out.
+- **No queues invented**: returned tracks are candidates for `PlaybackCoordinator` and `SmartMixer`,
+  which still own the queue and apply Valen's safety gates (`Taste` hidden, disliked, resting,
+  skipped-away, and recording deduplication).
+- **Wrapper forwarding**: `RetryingProvider` implements `RecommendationCatalog` and forwards calls
+  only when `session.value is SessionState.Connected`.

@@ -18,15 +18,20 @@ import app.valen.core.ServicePlaylist
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.JsonObject
 
 /**
- * YouTube Music's artist and album pages for [app.valen.core.ArtistDirectory], read signed out
- * through the web app's own API (its search, its artist and album browse pages).
+ * YouTube Music's artist and album pages for [app.valen.core.ArtistDirectory], read through the
+ * web app's own API (its search, its artist and album browse pages).
  */
 internal class YtmusicArtists(
-    private val api: InnerTube,
-    private val searches: YtmSearches = YtmSearches(api, CoroutineScope(SupervisorJob() + Dispatchers.IO)),
+    private val browse: suspend (String) -> JsonObject,
+    private val searches: YtmSearches,
 ) {
+    constructor(
+        api: InnerTube,
+        searches: YtmSearches = YtmSearches(api, CoroutineScope(SupervisorJob() + Dispatchers.IO)),
+    ) : this(browse = { id -> api.browse(id) }, searches = searches)
 
     suspend fun find(query: String, limit: Int): List<ServiceArtist> =
         YtmParse.search(searches.answer(query))
@@ -49,7 +54,7 @@ internal class YtmusicArtists(
             .take(limit)
 
     suspend fun artist(id: String): ArtistProfile {
-        val page = YtmParse.artist(id, api.browse(id))
+        val page = YtmParse.artist(id, browse(id))
         val artist = page.artist.toService() ?: ServiceArtist(ProviderId.YOUTUBE_MUSIC, id, page.artist.name)
         return ArtistProfile(
             artist = artist,
@@ -63,7 +68,7 @@ internal class YtmusicArtists(
     }
 
     suspend fun release(id: String): ReleaseTracks {
-        val (album, songs) = YtmParse.album(id, api.browse(id))
+        val (album, songs) = YtmParse.album(id, browse(id))
         val release = album.toRelease(album.artists.joinToString(", ") { it.name })
             ?: Release(ProviderId.YOUTUBE_MUSIC, id, album.name, album.artists.joinToString(", ") { it.name })
         return ReleaseTracks(release, songs.mapNotNull { it.toValenTrack() })

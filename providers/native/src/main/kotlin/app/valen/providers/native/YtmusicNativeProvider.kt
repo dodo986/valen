@@ -19,6 +19,7 @@ import app.valen.core.EffectSupport
 import app.valen.core.SoundEffects
 import app.valen.core.ProviderSignIn
 import app.valen.core.ReadPlaylist
+import app.valen.core.RecommendationCatalog
 import app.valen.core.SessionState
 import app.valen.core.SocialPerson
 import app.valen.core.SocialProfile
@@ -67,13 +68,33 @@ class YtmusicNativeProvider(
     private val recovery: SessionRecovery? = null,
     /** The client the account's requests go through; the tests' own where no network is wanted. */
     accountHttp: OkHttpClient = OkHttpClient(),
-) : MusicProvider, PlaylistCatalog, ArtistCatalog, ArtistFollows, SocialProfileCatalog {
+) : MusicProvider, PlaylistCatalog, ArtistCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog {
 
     override val id: ProviderId = ProviderId.YOUTUBE_MUSIC
 
     private val accountApi: InnerTube? = cookies?.let { InnerTube(accountHttp, it) }
 
     private val catalog = YtmusicPlaylistCatalog(api, accountApi)
+
+    private val recommendations = YtmusicRecommendations(
+        accountApi = { accountApi },
+        isConnected = { session.value is SessionState.Connected },
+    )
+
+    /**
+     * Runs a read against [accountApi] when connected, silently falling back to the signed-out
+     * [api] if the cookies are refused so public search/artist browsing never breaks.
+     */
+    private suspend fun <T> preferAccount(call: suspend (InnerTube) -> T): T {
+        val active = accountApi?.takeIf { session.value is SessionState.Connected }
+        if (active != null) {
+            try {
+                return call(active)
+            } catch (_: SignedOut) {
+            }
+        }
+        return call(api)
+    }
 
     /**
      * An account call. When YouTube refuses the session it is not simply failed: a newer copy is
@@ -114,9 +135,9 @@ class YtmusicNativeProvider(
     override val provider: ProviderId get() = id
 
     /** The songs, artists, albums and playlists of a query come in one reply, asked for once. */
-    private val searches = YtmSearches(api, scope)
+    private val searches = YtmSearches(fetch = { q -> preferAccount { it.search(q) } }, scope = scope)
 
-    private val artists = YtmusicArtists(api, searches)
+    private val artists = YtmusicArtists(browse = { id -> preferAccount { it.browse(id) } }, searches = searches)
 
     override suspend fun findArtists(query: String, limit: Int) = artists.find(query, limit)
 
@@ -187,7 +208,41 @@ class YtmusicNativeProvider(
 
     override suspend fun connect() = signIn.connect()
 
-    override suspend fun disconnect() = signIn.disconnect()
+    override suspend fun disconnect() {
+        searches.clear()
+        recommendations.clearCache()
+        signIn.disconnect()
+    }
+
+    override suspend fun forYou(limit: Int): List<Track> =
+        if (session.value !is SessionState.Connected) emptyList()
+        else try {
+            account { recommendations.forYou(limit) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+    override suspend fun trackRadio(track: Track, limit: Int): List<Track> =
+        if (session.value !is SessionState.Connected) emptyList()
+        else try {
+            account { recommendations.trackRadio(track, limit) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+    override suspend fun artistRadio(artistId: String, limit: Int): List<Track> =
+        if (session.value !is SessionState.Connected) emptyList()
+        else try {
+            account { recommendations.artistRadio(artistId, limit) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
 
     override suspend fun search(query: String, limit: Int): List<Track> {
         if (query.isBlank() || limit <= 0) return emptyList()

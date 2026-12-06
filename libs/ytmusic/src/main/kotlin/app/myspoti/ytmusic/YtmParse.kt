@@ -364,15 +364,24 @@ object YtmParse {
         return (n * scale).toLong()
     }
 
-    /** A song's own row in its watch-next list (`playlistPanelVideoRenderer`), or null. */
-    fun watchNextTrack(videoId: String, answer: JsonElement): Track? {
-        val r = deep(answer, "playlistPanelVideoRenderer").firstOrNull { it.s("videoId") == videoId } ?: return null
+    /** One `playlistPanelVideoRenderer` row as a [Track], or null if it has no usable videoId/title. */
+    private fun panelTrack(r: JsonObject): Track? {
+        val videoId = r.s("videoId")?.takeIf { it.isNotBlank() } ?: return null
+        val title = text(r.o("title"))?.takeIf { it.isNotBlank() } ?: return null
         val byline = runs(r.o("longBylineText"))
         val imgs = images(r.o("thumbnail"))
         return Track(
-            uri("track", videoId), text(r.o("title")).orEmpty(), lengthMs(text(r.o("lengthText"))) ?: 0L,
+            uri("track", videoId), title, lengthMs(text(r.o("lengthText"))) ?: 0L,
             artistsIn(byline).ifEmpty { byline.firstOrNull()?.s("text")?.let { listOf(ArtistRef("", it)) }.orEmpty() },
             albumIn(byline, imgs), explicit(r), images = imgs,
         )
     }
+
+    /** A song's own row in its watch-next list (`playlistPanelVideoRenderer`), or null. */
+    fun watchNextTrack(videoId: String, answer: JsonElement): Track? =
+        deep(answer, "playlistPanelVideoRenderer").firstOrNull { it.s("videoId") == videoId }?.let(::panelTrack)
+
+    /** Every valid track in a watch-next / radio response (`playlistPanelVideoRenderer`), in order. */
+    fun watchNextTracks(answer: JsonElement): List<Track> =
+        deep(answer, "playlistPanelVideoRenderer").mapNotNull(::panelTrack).distinctBy { it.uri }
 }

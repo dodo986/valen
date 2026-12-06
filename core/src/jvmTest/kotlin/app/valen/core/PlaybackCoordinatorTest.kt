@@ -187,6 +187,65 @@ class PlaybackCoordinatorTest {
     }
 
     @Test
+    fun `keepPlaying prefers connected cloud trackRadio and resolves cross-service seed`() = runTest {
+        val ytmSeed = Track(ProviderId.YOUTUBE_MUSIC, "yt-1", "Seed Song", "Seed Artist", durationMs = 200_000)
+        val spotifyMatch = Track(ProviderId.SPOTIFY, "sp-1", "Seed Song", "Seed Artist", durationMs = 200_000)
+        val cloudNext1 = Track(ProviderId.SPOTIFY, "sp-r1", "Cloud Next 1", "Cloud Artist 1", durationMs = 200_000)
+        val cloudNext2 = Track(ProviderId.SPOTIFY, "sp-r2", "Cloud Next 2", "Cloud Artist 2", durationMs = 200_000)
+
+        var radioAskedFor: Track? = null
+        val spotify = object : MusicProvider by FakeProvider(ProviderId.SPOTIFY), RecommendationCatalog {
+            override val provider = ProviderId.SPOTIFY
+            override suspend fun search(query: String, limit: Int): List<Track> = listOf(spotifyMatch)
+            override suspend fun trackRadio(track: Track, limit: Int): List<Track> {
+                radioAskedFor = track
+                return (1..12).map { i ->
+                    if (i == 1) cloudNext1 else if (i == 2) cloudNext2
+                    else Track(ProviderId.SPOTIFY, "sp-r$i", "Cloud Next $i", "Cloud Artist $i", durationMs = 200_000)
+                }
+            }
+        }
+        spotify.connect()
+        val ytm = object : MusicProvider by FakeProvider(ProviderId.YOUTUBE_MUSIC) {
+            override suspend fun search(query: String, limit: Int): List<Track> =
+                listOf(Track(ProviderId.YOUTUBE_MUSIC, "yt-junk", "Local Fallback", "Random", durationMs = 200_000))
+        }
+        val coordinator = PlaybackCoordinator(listOf(spotify, ytm), backgroundScope, settings())
+        coordinator.play(ytmSeed)
+        runCurrent()
+
+        assertEquals(spotifyMatch, radioAskedFor)
+        assertTrue(coordinator.keepPlaying.value.any { it.id == "sp-r1" })
+        assertTrue(coordinator.keepPlaying.value.none { it.id == "yt-junk" })
+    }
+
+    @Test
+    fun `startRadio and signed-out RecommendationCatalog guard prefer connected cloud radio`() = runTest {
+        val seed = Track(ProviderId.SPOTIFY, "sp-seed", "Radio Seed", "Seed Band", durationMs = 200_000)
+        var signedOutCalls = 0
+        val signedOutYtm = object : MusicProvider by FakeProvider(ProviderId.YOUTUBE_MUSIC), RecommendationCatalog {
+            override val provider = ProviderId.YOUTUBE_MUSIC
+            override suspend fun trackRadio(track: Track, limit: Int): List<Track> {
+                signedOutCalls++
+                return listOf(Track(ProviderId.YOUTUBE_MUSIC, "yt-bad", "Signed Out Pick", "Other", durationMs = 200_000))
+            }
+        }
+        val connectedSpotify = object : MusicProvider by FakeProvider(ProviderId.SPOTIFY), RecommendationCatalog {
+            override val provider = ProviderId.SPOTIFY
+            override suspend fun trackRadio(track: Track, limit: Int): List<Track> =
+                (1..25).map { i -> Track(ProviderId.SPOTIFY, "sp-rad-$i", "Radio $i", "Band $i", durationMs = 200_000) }
+        }
+        connectedSpotify.connect()
+        val coordinator = PlaybackCoordinator(listOf(connectedSpotify, signedOutYtm), backgroundScope, settings())
+        coordinator.startRadio(seed)
+        runCurrent()
+
+        assertEquals(0, signedOutCalls, "signed-out RecommendationCatalog must never be queried")
+        assertTrue(coordinator.queue.value.size > 10)
+        assertTrue(coordinator.queue.value.drop(1).all { it.provider == ProviderId.SPOTIFY })
+    }
+
+    @Test
     fun `removing the current track keeps a sensible index`() = runTest {
         val spotify = FakeProvider(ProviderId.SPOTIFY)
         val coordinator = PlaybackCoordinator(listOf(spotify), backgroundScope, settings())

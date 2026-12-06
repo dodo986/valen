@@ -555,4 +555,163 @@ class MixEngineTest {
         assertTrue(spread.zipWithNext().none { (x, y) -> x.artist == y.artist }, "no artist twice in a row: $spread")
         assertEquals(listOf(a1), mixer.spread(listOf(a1)), "a one-song list comes back as it is")
     }
+
+    @Test
+    fun `cloud recommendations lead personal mixes and skip speculative related hops when sufficient`() = runBlocking {
+        val taste = tasteOf("Tycho")
+        var relatedCalls = 0
+        val cloudTracks = (1..10).map { i ->
+            t("Cloud Song $i", "Cloud Artist $i", id = "sp-cloud-$i", provider = ProviderId.SPOTIFY)
+        }
+        val mixer = SmartMixer(
+            search = { emptyList() },
+            related = { relatedCalls++; emptyList() },
+            artistTop = { name -> if (name == "Tycho") listOf(t("Dive", "Tycho", id = "sp-dive")) else emptyList() },
+            cloudForYou = { cloudTracks },
+            connectedProviders = { setOf(ProviderId.SPOTIFY) },
+            random = Random(20),
+        )
+        val mix = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 12, discovery = 0.65f),
+            taste,
+        )
+        assertEquals(0, relatedCalls, "speculative related() is skipped when cloudForYou already provided enough tracks")
+        assertTrue(mix.any { it.id.startsWith("sp-cloud-") }, "cloud tracks should appear in the mix: $mix")
+    }
+
+    @Test
+    fun `discovery 0 blocks unfamiliar cloud artists`() = runBlocking {
+        val taste = tasteOf("Tycho")
+        val cloudTracks = listOf(
+            t("Cloud Stranger", "Unknown Cloud Act", id = "sp-stranger", provider = ProviderId.SPOTIFY),
+            t("Cloud Familiar", "Tycho", id = "sp-tycho", provider = ProviderId.SPOTIFY),
+        )
+        val mixer = SmartMixer(
+            search = { emptyList() },
+            artistTop = { name -> if (name == "Tycho") listOf(t("Dive", "Tycho", id = "sp-dive")) else emptyList() },
+            cloudForYou = { cloudTracks },
+            connectedProviders = { setOf(ProviderId.SPOTIFY) },
+            random = Random(21),
+        )
+        val mix = mixer.build(SmartSpec(sources = setOf(SmartSource.Favourites), size = 10, discovery = 0f), taste)
+        assertTrue(mix.none { it.artist == "Unknown Cloud Act" }, "discovery 0 must block unfamiliar cloud artists: $mix")
+    }
+
+    @Test
+    fun `script affinity guard blocks unrelated Cyrillic, Hangul, and Han discoveries for Latin taste, but allows matching taste or genres`() = runBlocking {
+        val latinTaste = tasteOf("Tycho")
+        val cyrillic = t("Ночь", "Кино", id = "yt-ru", provider = ProviderId.YOUTUBE_MUSIC)
+        val hangul = t("봄날", "방탄소년단", id = "yt-ko", provider = ProviderId.YOUTUBE_MUSIC)
+        val han = t("夜曲", "周杰伦", id = "yt-zh", provider = ProviderId.YOUTUBE_MUSIC)
+        val english = t("Real Chill", "Verified Chill", id = "yt-en", provider = ProviderId.YOUTUBE_MUSIC)
+
+        val mixer = SmartMixer(
+            search = { genre -> if (genre == "Chill") listOf(cyrillic, hangul, han, english) else emptyList() },
+            artistTop = { name ->
+                when (name) {
+                    "Tycho" -> listOf(t("Dive", "Tycho", id = "yt-dive", provider = ProviderId.YOUTUBE_MUSIC))
+                    "Кино" -> listOf(cyrillic)
+                    "방탄소년단" -> listOf(hangul)
+                    "周杰伦" -> listOf(han)
+                    "Verified Chill" -> listOf(english)
+                    else -> emptyList()
+                }
+            },
+            random = Random(22),
+        )
+
+        val blocked = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.Genres), genres = listOf("Chill"), size = 10, discovery = 1f),
+            latinTaste,
+        )
+        assertTrue(blocked.any { it.id == "yt-en" }, "Latin track is kept: $blocked")
+        assertTrue(blocked.none { it.id in setOf("yt-ru", "yt-ko", "yt-zh") }, "non-Latin scripts are blocked for Latin-only taste: $blocked")
+
+        // Explicit K-pop genre allows Hangul
+        val kpopAllowed = SmartMixer(
+            search = { genre -> if (genre == "K-pop") listOf(hangul, cyrillic) else emptyList() },
+            artistTop = { name ->
+                when (name) {
+                    "방탄소년단" -> listOf(hangul)
+                    "Кино" -> listOf(cyrillic)
+                    else -> emptyList()
+                }
+            },
+            random = Random(22),
+        ).build(
+            SmartSpec(sources = setOf(SmartSource.Genres), genres = listOf("K-pop"), size = 10, discovery = 1f),
+            latinTaste,
+        )
+        assertTrue(kpopAllowed.any { it.id == "yt-ko" }, "K-pop genre explicitly allows Hangul: $kpopAllowed")
+        assertTrue(kpopAllowed.none { it.id == "yt-ru" }, "K-pop genre still blocks unrelated Cyrillic: $kpopAllowed")
+
+        // Taste that already includes Hangul allows Hangul discoveries
+        val koreanTaste = tasteOf("Tycho", "방탄소년단")
+        val tasteAllowed = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.Genres), genres = listOf("Chill"), size = 10, discovery = 1f),
+            koreanTaste,
+        )
+        assertTrue(tasteAllowed.any { it.id == "yt-ko" }, "Hangul taste allows Hangul discoveries: $tasteAllowed")
+        assertTrue(tasteAllowed.none { it.id in setOf("yt-ru", "yt-zh") }, "other unrelated scripts remain blocked: $tasteAllowed")
+    }
+
+    @Test
+    fun `corroborated 2-seed related artist outscores 1-seed rank-0 outlier`() = runBlocking {
+        val taste = tasteOf("Tycho", "Bonobo")
+        val singleSeedRank0 = RelatedArtist("OneSeedOutlier", ProviderId.YOUTUBE_MUSIC, "yt-one", 0)
+        val corroboratedRank1 = RelatedArtist("TwoSeedPeer", ProviderId.YOUTUBE_MUSIC, "yt-two", 1)
+        val mixer = SmartMixer(
+            search = { emptyList() },
+            related = { seed ->
+                when (seed) {
+                    "Tycho" -> listOf(singleSeedRank0, corroboratedRank1)
+                    "Bonobo" -> listOf(corroboratedRank1)
+                    else -> emptyList()
+                }
+            },
+            relatedSongs = { artist ->
+                when (artist.id) {
+                    "yt-one" -> listOf(t("Outlier Song", "OneSeedOutlier", id = "yt-one-1", provider = ProviderId.YOUTUBE_MUSIC))
+                    "yt-two" -> listOf(t("Peer Song", "TwoSeedPeer", id = "yt-two-1", provider = ProviderId.YOUTUBE_MUSIC))
+                    else -> emptyList()
+                }
+            },
+            artistTop = { name ->
+                when (name) {
+                    "Tycho" -> listOf(t("Dive", "Tycho", id = "yt-dive"))
+                    "Bonobo" -> listOf(t("Kerala", "Bonobo", id = "yt-kerala"))
+                    else -> emptyList()
+                }
+            },
+            random = Random(23),
+        )
+        val mix = mixer.build(SmartSpec(sources = setOf(SmartSource.Favourites), size = 10, discovery = 1f), taste)
+        val peerIdx = mix.indexOfFirst { it.artist == "TwoSeedPeer" }
+        val outlierIdx = mix.indexOfFirst { it.artist == "OneSeedOutlier" }
+        assertTrue(peerIdx >= 0, "corroborated peer should be picked: $mix")
+        if (outlierIdx >= 0) {
+            assertTrue(peerIdx < outlierIdx, "corroborated peer should rank ahead of 1-seed outlier: $mix")
+        }
+    }
+
+    @Test
+    fun `filterCloud enforces safety gates, avoid sets, and spaces adjacent artists`() {
+        val hidden = t("Hidden", "Artist A", id = "sp-hidden")
+        val disliked = t("Disliked", "Bad Artist", id = "sp-bad")
+        val derivative = t("Song (slowed + reverb)", "Artist B", id = "sp-slowed")
+        val avoided = t("Avoided", "Artist C", id = "sp-avoid")
+        val a1 = t("A1", "Artist A", id = "sp-a1")
+        val a2 = t("A2", "Artist A", id = "sp-a2")
+        val b1 = t("B1", "Artist B", id = "sp-b1")
+        val taste = tasteOf("Artist A", disliked = listOf("Bad Artist"), hidden = listOf(hidden.key))
+        val mixer = SmartMixer(search = { emptyList() })
+
+        val filtered = mixer.filterCloud(
+            candidates = listOf(hidden, disliked, derivative, avoided, a1, a2, b1),
+            taste = taste,
+            limit = 10,
+            avoidKeys = setOf(avoided.key),
+        )
+        assertEquals(listOf("sp-a1", "sp-b1", "sp-a2"), filtered.map { it.id })
+    }
 }
