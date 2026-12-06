@@ -169,6 +169,11 @@ class YtmusicNativeProvider(
         account { catalog.renamePlaylist(link, name) }
     }
 
+    override suspend fun setCover(link: PlaylistLink, jpeg: ByteArray?) {
+        check(session.value is SessionState.Connected) { "Sign in to ${id.label} to change playlist covers" }
+        account { catalog.setCover(link, jpeg) }
+    }
+
     override suspend fun createPlaylist(name: String): PlaylistLink {
         check(session.value is SessionState.Connected) { "Sign in to ${id.label} to create playlists" }
         return account { catalog.createPlaylist(name) }

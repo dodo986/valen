@@ -15,11 +15,17 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.HideImage
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.key
@@ -98,6 +104,11 @@ import app.valen.core.ProviderId
 import app.valen.core.SessionState
 import app.valen.core.Track
 import app.valen.ui.LocalAppScope
+import app.valen.ui.profile.PictureKind
+import app.valen.ui.profile.encodeCoverJpeg
+import app.valen.ui.profile.rememberPicturePicker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.valen.ui.artwork.ArtworkPalette
 import app.valen.ui.components.AmbientWash
 import app.valen.ui.components.Artwork
@@ -755,6 +766,23 @@ private fun PlaylistDetail(
         }
     }
 
+    fun updateCover(uri: String?) {
+        scope.launch {
+            val provider = playlist.source?.provider?.takeIf { it != ProviderId.LOCAL }
+            val jpeg = if (uri != null && provider != null) {
+                withContext(Dispatchers.IO) { encodeCoverJpeg(uri) }
+            } else {
+                null
+            }
+            val result = manager.setCover(playlist, uri, jpeg)
+            if (result is app.valen.core.PlaylistCoverResult.Updated) {
+                onEnsureSaved?.invoke()
+            }
+            coordinator.reportPlaylistCover(result)
+        }
+    }
+    val pickCover = rememberPicturePicker(PictureKind.Cover) { updateCover(it) }
+
     if (playlist.takesSongs) {
         LaunchedEffect(adding.query) {
             val q = adding.query.trim()
@@ -802,6 +830,20 @@ private fun PlaylistDetail(
                             Spacer(Modifier.weight(1f))
                             if (playlist.takesSongs && !confirming) {
                                 IconTap(
+                                    icon = Icons.Rounded.Image,
+                                    label = "Change cover",
+                                    onClick = pickCover,
+                                    tint = ValenColors.Text2,
+                                )
+                                if (playlist.customArtwork || playlist.artworkUrl != null) {
+                                    IconTap(
+                                        icon = Icons.Rounded.HideImage,
+                                        label = "Remove cover",
+                                        onClick = { updateCover(null) },
+                                        tint = ValenColors.Text2,
+                                    )
+                                }
+                                IconTap(
                                     icon = Icons.Rounded.Edit,
                                     label = "Rename",
                                     onClick = { newName = playlist.name; renaming = true },
@@ -829,13 +871,42 @@ private fun PlaylistDetail(
                         }
                         Spacer(Modifier.height(Space.step4))
                         Row(verticalAlignment = Alignment.Bottom) {
-                            PlaylistCover(
-                                playlist = playlist,
-                                size = if (chrome.compact) 112.dp else 200.dp,
-                                shape = Radii.artworkShape,
-                                iconSize = 40.dp,
-                                measure = true,
-                            )
+                            val coverInteraction = remember { MutableInteractionSource() }
+                            val coverHovered by coverInteraction.collectIsHoveredAsState()
+                            Box(
+                                modifier = Modifier
+                                    .clip(Radii.artworkShape)
+                                    .then(
+                                        if (playlist.takesSongs) {
+                                            Modifier.tap(onClick = pickCover, shape = Radii.artworkShape, source = coverInteraction)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
+                                PlaylistCover(
+                                    playlist = playlist,
+                                    size = if (chrome.compact) 112.dp else 200.dp,
+                                    shape = Radii.artworkShape,
+                                    iconSize = 40.dp,
+                                    measure = true,
+                                )
+                                if (playlist.takesSongs && coverHovered) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(Color.Black.copy(alpha = 0.45f)),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Image,
+                                            contentDescription = "Change cover",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(32.dp),
+                                        )
+                                    }
+                                }
+                            }
                             Column(
                                 modifier = Modifier
                                     .weight(1f)

@@ -1796,6 +1796,17 @@ class PlaybackCoordinator(
         }
     }
 
+    fun reportPlaylistCover(result: PlaylistCoverResult) {
+        when (result) {
+            is PlaylistCoverResult.Updated -> when {
+                result.provider != null -> confirm((if (result.removed) "Removed cover on " else "Updated cover on ") + result.provider.label)
+                result.localOnlyReason != null -> confirm((if (result.removed) "Removed cover locally" else "Updated cover locally") + " — ${result.localOnlyReason}")
+                else -> confirm(if (result.removed) "Removed cover" else "Updated cover")
+            }
+            is PlaylistCoverResult.Failed -> say(result.reason)
+        }
+    }
+
     fun reportPlaylistCreation(result: PlaylistCreateResult) {
         when (result) {
             is PlaylistCreateResult.Created -> confirm("Created ${result.playlist.name}" +

@@ -103,15 +103,13 @@ dependencies {
     testRuntimeOnly(libs.junit.launcher)
 }
 
-tasks.test { useJUnitPlatform() }
-
-// ── Windows packaging ────────────────────────────────────────────────────────────────────────────
-//
-// The build host decides the package: a Linux host makes the .deb and the AppImage, a Windows host
-// makes the installer `.exe` (jpackage's EXE type, which is a WiX-made bootstrapper around the MSI
-// — only a Windows machine can build one).
 val onWindowsHost: Boolean = org.gradle.internal.os.OperatingSystem.current().isWindows
 val onLinuxHost: Boolean = org.gradle.internal.os.OperatingSystem.current().isLinux
+
+tasks.test {
+    useJUnitPlatform()
+    if (onLinuxHost) jvmArgs("--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED")
+}
 
 /**
  * Windows wants an `.ico`, and the checkout has one PNG. The icon is a 256×256 PNG wrapped in an
@@ -232,10 +230,10 @@ fun writeNoShortcutPreferences(dir: File) {
 compose.desktop {
     application {
         mainClass = "app.valen.desktop.MainKt"
-        // XWayland on a tiling compositor leaves AWT's content window at the size it was created
-        // with (see tellAwtWhenTheWindowManagerDoesNotReparent in Main.kt). Reaching that switch
-        // means opening the package that holds it; the two properties are the companion
-        // workaround from the same upstream report (Gitnuro #333) and cost nothing elsewhere.
+        // XWayland and non-reparenting/tiling WMs can leave AWT's content window at its creation
+        // size or with guessed frame insets (see X11WindowSizing). Reaching the AWT X11 peer
+        // internals means opening sun.awt.X11; the two properties are the companion workaround from
+        // the same upstream report (Gitnuro #333) and cost nothing elsewhere.
         jvmArgs += listOf(
             // AWT's non-reparenting switch is X11's: the flag and the package it opens are only
             // added on a Linux host.

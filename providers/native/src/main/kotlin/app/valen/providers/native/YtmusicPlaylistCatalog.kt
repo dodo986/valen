@@ -194,6 +194,14 @@ class YtmusicPlaylistCatalog(
         session.renamePlaylist(id, name.trim())
     }
 
+    override suspend fun setCover(link: PlaylistLink, jpeg: ByteArray?) {
+        require(link.provider == provider)
+        val session = account ?: throw IllegalStateException("Sign in to YouTube Music to change playlist covers")
+        val id = link.playlistId?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("This YouTube Music playlist has no id")
+        session.setPlaylistCover(id, jpeg)
+    }
+
     override suspend fun createPlaylist(name: String): PlaylistLink {
         require(name.isNotBlank())
         val session = account ?: throw IllegalStateException("Sign in to YouTube Music to create playlists")

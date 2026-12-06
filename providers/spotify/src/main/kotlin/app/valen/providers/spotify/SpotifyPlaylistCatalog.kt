@@ -137,6 +137,14 @@ class SpotifyPlaylistCatalog(
         api.playlists.rename("spotify:playlist:$id", name.trim())
     }
 
+    override suspend fun setCover(link: PlaylistLink, jpeg: ByteArray?) {
+        require(link.provider == provider)
+        ready()
+        val id = link.playlistId?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("This Spotify playlist has no id")
+        api.playlists.setCover("spotify:playlist:$id", jpeg)
+    }
+
     override suspend fun createPlaylist(name: String): PlaylistLink {
         require(name.isNotBlank())
         ready()

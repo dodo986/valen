@@ -58,6 +58,11 @@ interface PlaylistCatalog {
         throw UnsupportedOperationException("Renaming playlists on ${provider.label} is not available here")
     }
 
+    /** Set a playlist's custom cover (JPEG bytes), or remove it when [jpeg] is null. */
+    suspend fun setCover(link: PlaylistLink, jpeg: ByteArray?) {
+        throw UnsupportedOperationException("Changing playlist covers on ${provider.label} is not available here")
+    }
+
     /** Create a new playlist in the signed-in account and return its link. */
     suspend fun createPlaylist(name: String): PlaylistLink {
         throw UnsupportedOperationException("Creating playlists on ${provider.label} is not available here")

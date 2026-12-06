@@ -48,6 +48,8 @@ data class Playlist(
     val removed: List<String> = emptyList(),
     /** Renamed here: a refresh keeps this name instead of the source's. */
     val renamed: Boolean = false,
+    /** Custom cover kept locally here (e.g. local-only fallback): a refresh keeps this cover instead of the source's. */
+    val customArtwork: Boolean = false,
 ) {
     val isImportable: Boolean get() = source?.key != null
 
@@ -213,13 +215,14 @@ class PlaylistLibrary(
             tracks = kept + added.filter { have.add(it.key) },
             addedAt = clock(),
             source = source ?: existing?.source,
-            artworkUrl = artworkUrl ?: existing?.artworkUrl,
+            artworkUrl = if (existing?.customArtwork == true) existing.artworkUrl else artworkUrl ?: existing?.artworkUrl,
             unmatched = unmatched,
             note = note,
             smart = smart ?: existing?.smart,
             added = added,
             removed = removed,
             renamed = existing?.renamed == true,
+            customArtwork = existing?.customArtwork == true,
         )
         val next = if (existing == null) current + playlist else current.map { if (it.id == existing.id) playlist else it }
         _playlists.value = next
@@ -252,6 +255,25 @@ class PlaylistLibrary(
             if (it.id == id && it.name != clean) {
                 changed = true
                 it.copy(name = clean, renamed = it.isSourced)
+            } else {
+                it
+            }
+        }
+        if (changed) {
+            _playlists.value = next
+            store.save(next)
+        }
+        changed
+    }
+
+    /** Sets or clears a playlist's cover image; [custom] pins it across source refreshes. */
+    suspend fun setCover(id: String, artworkUrl: String?, custom: Boolean = artworkUrl != null): Boolean = mutex.withLock {
+        val clean = artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
+        var changed = false
+        val next = _playlists.value.map {
+            if (it.id == id && (it.artworkUrl != clean || it.customArtwork != custom)) {
+                changed = true
+                it.copy(artworkUrl = clean, customArtwork = custom)
             } else {
                 it
             }

@@ -591,6 +591,8 @@ internal class RetryingProvider(
 
     override suspend fun renamePlaylist(link: PlaylistLink, name: String) = catalog().renamePlaylist(link, name)
 
+    override suspend fun setCover(link: PlaylistLink, jpeg: ByteArray?) = catalog().setCover(link, jpeg)
+
     override suspend fun createPlaylist(name: String): PlaylistLink = catalog().createPlaylist(name)
 
     override suspend fun findArtists(query: String, limit: Int): List<ServiceArtist> = artists().findArtists(query, limit)

@@ -21,13 +21,17 @@ class PlaylistWriteTest {
         var removals = 0
         var renames = 0
         var creations = 0
+        var coverUpdates = 0
+        var lastCover: ByteArray? = null
+        var unsupportedCover = false
         var fail = false
         var failMessage = "Forbidden"
         var beforeWrite: suspend () -> Unit = {}
+        var artworkUrl: String? = null
         override suspend fun playlists() = emptyList<PlaylistRef>()
         override suspend fun read(link: PlaylistLink): ReadPlaylist {
             reads++
-            return ReadPlaylist(name, songs, link = link)
+            return ReadPlaylist(name, songs, artworkUrl = artworkUrl, link = link)
         }
         override suspend fun addTrack(link: PlaylistLink, track: Track) {
             writes++
@@ -53,6 +57,14 @@ class PlaylistWriteTest {
             check(!fail) { failMessage }
             this.name = name
             return PlaylistLink(provider, "PLcreated", "https://music.youtube.com/playlist?list=PLcreated")
+        }
+        override suspend fun setCover(link: PlaylistLink, jpeg: ByteArray?) {
+            if (unsupportedCover) throw UnsupportedOperationException("Unsupported")
+            coverUpdates++
+            beforeWrite()
+            check(!fail) { failMessage }
+            lastCover = jpeg
+            artworkUrl = if (jpeg == null) null else "https://example.test/cloud-cover.jpg"
         }
     }
     private fun library() = PlaylistLibrary(PlaylistStore({ null }, {}))
@@ -275,5 +287,82 @@ class PlaylistWriteTest {
         assertEquals("Cloud", library.get(list.id)!!.name)
         assertEquals(0, catalog.removals)
         assertEquals(0, catalog.renames)
+    }
+
+    @Test fun `local playlist cover can be set and removed`() = runBlocking {
+        val library = library()
+        val own = library.create("Road trip")
+        val manager = manager(library, Catalog(), connected = false)
+
+        val set = manager.setCover(own, "file:///tmp/cover.png", null) as PlaylistCoverResult.Updated
+        assertNull(set.provider)
+        assertNull(set.localOnlyReason)
+        assertFalse(set.removed)
+        assertEquals("file:///tmp/cover.png", library.get(own.id)!!.artworkUrl)
+        assertTrue(library.get(own.id)!!.customArtwork)
+
+        val cleared = manager.setCover(library.get(own.id)!!, null, null) as PlaylistCoverResult.Updated
+        assertTrue(cleared.removed)
+        assertNull(library.get(own.id)!!.artworkUrl)
+        assertFalse(library.get(own.id)!!.customArtwork)
+    }
+
+    @Test fun `cloud playlist cover syncs remotely and refresh follows cloud artwork`() = runBlocking {
+        val library = library()
+        val list = library.add("Cloud", listOf(copy), PlaylistSource(link.provider, link.playlistId, link.url))
+        val catalog = Catalog().apply { songs = listOf(copy) }
+        val manager = manager(library, catalog)
+        val jpeg = byteArrayOf(1, 2, 3)
+
+        val updated = manager.setCover(list, "file:///tmp/cover.png", jpeg) as PlaylistCoverResult.Updated
+        assertEquals(ProviderId.YOUTUBE_MUSIC, updated.provider)
+        assertNull(updated.localOnlyReason)
+        assertEquals(1, catalog.coverUpdates)
+        assertArrayEquals(jpeg, catalog.lastCover)
+        assertFalse(library.get(list.id)!!.customArtwork)
+
+        assertTrue(manager.refresh(list.id) is ImportResult.Imported)
+        assertEquals("https://example.test/cloud-cover.jpg", library.get(list.id)!!.artworkUrl)
+
+        val removed = manager.setCover(library.get(list.id)!!, null, null) as PlaylistCoverResult.Updated
+        assertTrue(removed.removed)
+        assertEquals(ProviderId.YOUTUBE_MUSIC, removed.provider)
+        assertNull(catalog.lastCover)
+        assertNull(library.get(list.id)!!.artworkUrl)
+    }
+
+    @Test fun `unsupported signed-out or refused cloud cover falls back locally and survives refresh`() = runBlocking {
+        for (mode in listOf("unsupported", "signedOut", "refused")) {
+            val library = library()
+            val list = library.add("Cloud", listOf(copy), PlaylistSource(link.provider, link.playlistId, link.url))
+            val catalog = Catalog().apply {
+                songs = listOf(copy)
+                artworkUrl = "https://example.test/original.jpg"
+                unsupportedCover = mode == "unsupported"
+                fail = mode == "refused"
+            }
+            val manager = manager(library, catalog, connected = mode != "signedOut")
+            val result = manager.setCover(list, "file:///tmp/custom.png", byteArrayOf(9, 8)) as PlaylistCoverResult.Updated
+            assertNull(result.provider)
+            assertNotNull(result.localOnlyReason)
+            assertTrue(library.get(list.id)!!.customArtwork)
+            assertEquals("file:///tmp/custom.png", library.get(list.id)!!.artworkUrl)
+
+            assertTrue(manager.refresh(list.id) is ImportResult.Imported)
+            assertEquals("file:///tmp/custom.png", library.get(list.id)!!.artworkUrl)
+            assertTrue(library.get(list.id)!!.customArtwork)
+        }
+    }
+
+    @Test fun `liked and offline playlists refuse cover changes`() = runBlocking {
+        val library = library()
+        library.toggleLiked(song)
+        library.setOffline(listOf(song))
+        val liked = library.get(LIKED_PLAYLIST_ID)!!
+        val offline = library.get(OFFLINE_PLAYLIST_ID)!!
+        val manager = manager(library, Catalog())
+
+        assertTrue(manager.setCover(liked, "file:///tmp/liked.png", null) is PlaylistCoverResult.Failed)
+        assertTrue(manager.setCover(offline, "file:///tmp/offline.png", null) is PlaylistCoverResult.Failed)
     }
 }

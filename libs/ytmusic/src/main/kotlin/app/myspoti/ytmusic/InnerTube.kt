@@ -104,6 +104,41 @@ class InnerTube(
         )
     }
 
+    /** Sets a custom playlist thumbnail (JPEG bytes), or removes it when [jpeg] is null. */
+    suspend fun setPlaylistCover(playlistId: String, jpeg: ByteArray?) {
+        require(playlistId.isNotBlank())
+        if (jpeg == null) {
+            editPlaylist(
+                playlistId = playlistId,
+                action = buildJsonObject {
+                    put("action", "ACTION_REMOVE_CUSTOM_THUMBNAIL")
+                    putJsonObject("deletedCustomThumbnail") {
+                        put("type", "PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL")
+                        put("name", "studio_square_thumbnail")
+                    }
+                },
+                failureMessage = "YouTube Music did not confirm removing the cover; check playlist edit permission",
+            )
+            return
+        }
+        require(jpeg.isNotEmpty())
+        val blobId = uploadPlaylistCover(jpeg)
+        editPlaylist(
+            playlistId = playlistId,
+            action = buildJsonObject {
+                put("action", "ACTION_SET_CUSTOM_THUMBNAIL")
+                putJsonObject("addedCustomThumbnail") {
+                    putJsonObject("imageKey") {
+                        put("type", "PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL")
+                        put("name", "studio_square_thumbnail")
+                    }
+                    put("playlistScottyEncryptedBlobId", blobId)
+                }
+            },
+            failureMessage = "YouTube Music did not confirm the cover update; check playlist edit permission",
+        )
+    }
+
     /** Creates a private playlist in the signed-in account and returns its playlist id. */
     suspend fun createPlaylist(name: String): String {
         require(name.isNotBlank())
@@ -128,6 +163,57 @@ class InnerTube(
         return buildJsonObject { base.forEach { (k, v) -> put(k, v) }; fill() }
     }
 
+    private suspend fun uploadPlaylistCover(jpeg: ByteArray): String {
+        val cookie = cookies()
+        val sapisid = Ytm.sapisid(cookie) ?: throw SignedOut(Ytm.PROVIDER)
+        val client = http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build()
+        return withContext(Dispatchers.IO) {
+            val startRequest = Request.Builder()
+                .url("${Ytm.ORIGIN}/playlist_image_upload/playlist_custom_thumbnail")
+                .post(ByteArray(0).toRequestBody(null))
+                .applyAuthHeaders(cookie, sapisid)
+                .header("X-Goog-Upload-Command", "start")
+                .header("X-Goog-Upload-Protocol", "resumable")
+                .header("X-Goog-Upload-Header-Content-Length", jpeg.size.toString())
+                .header("X-Goog-Upload-Header-Content-Type", "image/jpeg")
+                .build()
+            val uploadUrl = client.newCall(startRequest).execute().use { r ->
+                if (r.code == 401 || r.code == 403) throw SignedOut(Ytm.PROVIDER)
+                if (!r.isSuccessful) throw IOException("${Ytm.PROVIDER}: cover upload init answered ${r.code}")
+                r.header("X-Goog-Upload-URL")?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("YouTube Music did not return a cover upload URL")
+            }
+            val finishRequest = Request.Builder()
+                .url(uploadUrl)
+                .post(jpeg.toRequestBody(JPEG))
+                .applyAuthHeaders(cookie, sapisid)
+                .header("X-Goog-Upload-Command", "upload, finalize")
+                .header("X-Goog-Upload-Offset", "0")
+                .build()
+            client.newCall(finishRequest).execute().use { r ->
+                if (r.code == 401 || r.code == 403) throw SignedOut(Ytm.PROVIDER)
+                if (!r.isSuccessful) throw IOException("${Ytm.PROVIDER}: cover upload answered ${r.code}")
+                val text = r.body.string().removePrefix(")]}'").trimStart()
+                val answer = runCatching { json.parseToJsonElement(text).jsonObject }
+                    .getOrElse { throw IOException("${Ytm.PROVIDER}: cover upload answer is not JSON") }
+                answer["encryptedBlobId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("YouTube Music did not return an uploaded cover id")
+            }
+        }
+    }
+
+    private fun Request.Builder.applyAuthHeaders(cookie: String?, sapisid: String?): Request.Builder = apply {
+        header("User-Agent", userAgent)
+        header("Origin", Ytm.ORIGIN)
+        header("X-Origin", Ytm.ORIGIN)
+        header("Referer", Ytm.HOME_URL)
+        header("X-Goog-AuthUser", "0")
+        if (sapisid != null && !cookie.isNullOrBlank()) {
+            header("Cookie", cookie)
+            header("Authorization", Ytm.authorization(sapisid, nowSeconds()))
+        }
+    }
+
     private suspend fun post(endpoint: String, body: JsonObject, query: Map<String, String> = emptyMap(), authenticatedWrite: Boolean = false): JsonObject {
         val cookie = cookies()
         val sapisid = Ytm.sapisid(cookie)
@@ -139,19 +225,9 @@ class InnerTube(
             .url("${Ytm.ORIGIN}/youtubei/v1/$endpoint".toHttpUrl().newBuilder().addQueryParameter("prettyPrint", "false")
                 .apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build())
             .post(body.toString().toRequestBody(JSON))
-            .header("User-Agent", userAgent)
-            .header("Origin", Ytm.ORIGIN)
-            .header("X-Origin", Ytm.ORIGIN)
-            .header("Referer", Ytm.HOME_URL)
-            .header("X-Goog-AuthUser", "0")
+            .applyAuthHeaders(cookie, sapisid)
             .header("X-YouTube-Client-Name", CLIENT_NAME_NUMBER)
             .header("X-YouTube-Client-Version", clientVersion())
-            .apply {
-                if (sapisid != null && !cookie.isNullOrBlank()) {
-                    header("Cookie", cookie)
-                    header("Authorization", Ytm.authorization(sapisid, nowSeconds()))
-                }
-            }
             .build()
         return withContext(Dispatchers.IO) {
             // Never replay a mutation after a connection failure with an unknown outcome.
@@ -193,6 +269,7 @@ class InnerTube(
         private const val CLIENT_NAME_NUMBER = "67"
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
         private val JSON = "application/json".toMediaType()
+        private val JPEG = "image/jpeg".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
     }
 }

@@ -145,6 +145,11 @@ class SpotifyProvider(
         catalog.renamePlaylist(link, name)
     }
 
+    override suspend fun setCover(link: PlaylistLink, jpeg: ByteArray?) {
+        check(session.value is SessionState.Connected) { "Sign in to ${id.label} to change playlist covers" }
+        catalog.setCover(link, jpeg)
+    }
+
     override suspend fun createPlaylist(name: String): PlaylistLink {
         check(session.value is SessionState.Connected) { "Sign in to ${id.label} to create playlists" }
         return catalog.createPlaylist(name)

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.providers.native
 
+import app.myspoti.api.account.SignedOut
 import app.myspoti.ytmusic.InnerTube
 import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
@@ -180,5 +181,64 @@ class PlaylistWriteTest {
         assertEquals("55", created.playlistId)
         assertEquals("https://soundcloud.com/test/sets/new-set", created.url)
         assertEquals(listOf("REMOVE", "RENAME", "CREATE"), calls)
+    }
+
+    @Test fun `YouTube sets and removes custom playlist cover through Scotty upload and edit_playlist`() = runBlocking {
+        val link = PlaylistLink(ProviderId.YOUTUBE_MUSIC, "PLfixture", "https://music.youtube.com/playlist?list=PLfixture")
+        val steps = mutableListOf<String>()
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            when {
+                r.url.encodedPath == "/playlist_image_upload/playlist_custom_thumbnail" &&
+                    r.header("X-Goog-Upload-Command") == "start" -> {
+                    steps += "START"
+                    assertEquals("resumable", r.header("X-Goog-Upload-Protocol"))
+                    assertEquals(jpeg.size.toString(), r.header("X-Goog-Upload-Header-Content-Length"))
+                    assertEquals("image/jpeg", r.header("X-Goog-Upload-Header-Content-Type"))
+                    assertEquals("SAPISID=fixture", r.header("Cookie"))
+                    assertTrue(r.header("Authorization")!!.startsWith("SAPISIDHASH "))
+                    Response.Builder()
+                        .request(r).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .header("X-Goog-Upload-URL", "https://music.youtube.com/playlist_image_upload/playlist_custom_thumbnail?upload_id=UP1")
+                        .body("".toResponseBody())
+                        .build()
+                }
+                r.url.encodedPath == "/playlist_image_upload/playlist_custom_thumbnail" &&
+                    r.url.queryParameter("upload_id") == "UP1" -> {
+                    steps += "UPLOAD"
+                    assertEquals("upload, finalize", r.header("X-Goog-Upload-Command"))
+                    assertEquals("0", r.header("X-Goog-Upload-Offset"))
+                    val sent = Buffer().also { r.body!!.writeTo(it) }.readByteArray()
+                    assertArrayEquals(jpeg, sent)
+                    response(r, ")]}'\n{\"encryptedBlobId\":\"BLOB_XYZ\"}")
+                }
+                r.url.encodedPath == "/youtubei/v1/browse/edit_playlist" -> {
+                    val action = body(r)["actions"]!!.jsonArray.single().jsonObject
+                    val kind = action["action"]!!.jsonPrimitive.content
+                    steps += kind
+                    if (kind == "ACTION_SET_CUSTOM_THUMBNAIL") {
+                        val added = action["addedCustomThumbnail"]!!.jsonObject
+                        assertEquals("BLOB_XYZ", added["playlistScottyEncryptedBlobId"]!!.jsonPrimitive.content)
+                        assertEquals("PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL", added["imageKey"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+                    } else {
+                        assertEquals("ACTION_REMOVE_CUSTOM_THUMBNAIL", kind)
+                        assertEquals("PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL", action["deletedCustomThumbnail"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+                    }
+                    response(r, """{"status":"STATUS_SUCCEEDED"}""")
+                }
+                else -> error("Unexpected ${r.method} ${r.url}")
+            }
+        }.build()
+        val api = InnerTube(http, { "SAPISID=fixture" })
+        val catalog = YtmusicPlaylistCatalog(api, api)
+        catalog.setCover(link, jpeg)
+        catalog.setCover(link, null)
+        assertEquals(listOf("START", "UPLOAD", "ACTION_SET_CUSTOM_THUMBNAIL", "ACTION_REMOVE_CUSTOM_THUMBNAIL"), steps)
+
+        val signedOut = InnerTube(OkHttpClient.Builder().addInterceptor { error("must not send") }.build(), { null })
+        assertThrows(SignedOut::class.java) {
+            runBlocking { YtmusicPlaylistCatalog(signedOut, signedOut).setCover(link, jpeg) }
+        }
     }
 }

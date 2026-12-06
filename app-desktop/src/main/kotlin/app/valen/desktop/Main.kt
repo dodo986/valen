@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +74,7 @@ fun main(args: Array<String>) {
 
 /** The normal app: a window, the services, MPRIS. */
 private fun windowRun(cli: Cli) {
-    tellAwtWhenTheWindowManagerDoesNotReparent()
+    X11WindowSizing.prepareBeforeWindow()
     PlatformDirs.migrateLegacyWindowsData()
     val settings = settingsStore()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -151,6 +152,10 @@ private fun windowRun(cli: Cli) {
             title = "Valen",
             onKeyEvent = keys::handle,
         ) {
+            DisposableEffect(window) {
+                val detach = X11WindowSizing.attachSyncWatcher(window)
+                onDispose { detach() }
+            }
             val ready = boot
             LaunchedEffect(ready) {
                 val b = ready ?: return@LaunchedEffect
@@ -166,40 +171,6 @@ private fun windowRun(cli: Cli) {
                 ValenApp(ready.coordinator, ready.playlists, cli.route.name, cli.query, keys = keys)
             }
         }
-    }
-}
-
-/**
- * Tiling Wayland compositors (niri, sway, Hyprland) resize a window's frame but leave AWT's
- * content window at the size it was created with, so Compose keeps drawing a strip the size of
- * the old window inside a much larger one. AWT knows how to handle this — its private
- * `_JAVA_AWT_WM_NONREPARENTING` switch — but that is read once, when the toolkit starts, and the
- * JVM's environment is already fixed by the time `main` runs.
- *
- * The switch only sets one field on its first read, so setting that field before the first window
- * has the same effect. The field is read lazily by the first `isNonReparentingWM()` call, which
- * happens when a window is mapped; loading the class here leaves the field at "not decided yet".
- *
- * Reparenting desktops are left alone: their window manager expects to adopt the frame, and
- * turning that off there would break placement instead of fixing it.
- */
-private fun tellAwtWhenTheWindowManagerDoesNotReparent() {
-    // An explicit value from the environment is the user's call, not ours to override.
-    if (System.getenv("_JAVA_AWT_WM_NONREPARENTING") != null) return
-    val tiling = listOf("NIRI_SOCKET", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "I3SOCK")
-        .any { System.getenv(it) != null }
-    if (!tiling) return
-
-    runCatching {
-        // The X toolkit's display, which the XWM class' static setup expects to exist.
-        java.awt.Toolkit.getDefaultToolkit()
-        val xwm = Class.forName("sun.awt.X11.XWM")
-        val switch = xwm.getDeclaredField("awtWMNonReparenting")
-        switch.isAccessible = true
-        switch.setInt(null, 1)
-    }.onFailure {
-        // Not fatal: the window is still usable, just smaller than its frame.
-        System.err.println("valen: could not switch AWT off window reparenting: ${it.message}")
     }
 }
 

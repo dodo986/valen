@@ -192,17 +192,22 @@ visible. Explicit import/refresh retains cross-service matching. YouTube playlis
 processing runs off the UI thread; network pagination still follows the service's song tokens.
 
 `PlaylistCatalog.addTrack(link, track)`, `removeTrack(link, track)`, `renamePlaylist(link, name)`,
-and `createPlaylist(name)` mutate the original service using the current signed-in session; their
-defaults throw for read-only catalogues. Tracks passed to `addTrack` / `removeTrack` must belong to
-that service. Return only after the service acknowledges the write; reject forbidden/unknown
-responses. Wrappers forward these mutations once, without transport retries.
+`setCover(link, jpeg)`, and `createPlaylist(name)` mutate the original service using the current
+signed-in session; their defaults throw for read-only catalogues. Tracks passed to `addTrack` /
+`removeTrack` must belong to that service. Return only after the service acknowledges the write;
+reject forbidden/unknown responses. Wrappers forward these mutations once, without transport retries.
 
 UI mutations go through `PlaylistManager` (`addTrack`, `removeTrack`, `renamePlaylist`,
-`createPlaylist`), including opened account lists. For a service source they require sign-in,
-match recordings on that service when needed, check the fresh source when appropriate, and write
-remotely before persisting locally. Failures keep existing local data and report why the action
-failed; there is no silent local-only fallback or automatic background upload of previous local edits.
-Local playlists, mixes and imported files retain local edits. Concurrent mutations are serialized.
+`setCover`, `createPlaylist`), including opened account lists. For a service source, track and
+name mutations require sign-in, match recordings on that service when needed, check the fresh
+source when appropriate, and write remotely before persisting locally. Failures keep existing local
+data and report why the action failed; there is no silent local-only fallback or automatic
+background upload of previous local edits. `PlaylistManager.setCover` uploads JPEG bytes (or
+removes the custom cover when `jpeg == null`) to services that support it (Spotify, YouTube Music)
+when signed in with edit permission, and falls back to saving the custom cover locally
+(`customArtwork = true`, preserved across refreshes) with an explicit notice when cloud sync is
+unavailable or refused. Local playlists, mixes and imported files retain local edits. Concurrent
+mutations are serialized.
 SoundCloud's replace-list endpoint must preserve all original IDs (including unavailable songs) and
 refuse an incomplete list. Other devices editing SoundCloud at the same instant remain a limitation
 of its read/replace API.

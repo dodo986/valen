@@ -37,6 +37,17 @@ sealed interface PlaylistRenameResult {
     data class Failed(val reason: String) : PlaylistRenameResult
 }
 
+/** A user-initiated cover update: synced to a service when possible, or kept locally with a reason. */
+sealed interface PlaylistCoverResult {
+    data class Updated(
+        val playlist: Playlist,
+        val removed: Boolean = false,
+        val provider: ProviderId? = null,
+        val localOnlyReason: String? = null,
+    ) : PlaylistCoverResult
+    data class Failed(val reason: String) : PlaylistCoverResult
+}
+
 /** A user-initiated creation, confirmed remotely first when targeting a service. */
 sealed interface PlaylistCreateResult {
     data class Created(val playlist: Playlist, val provider: ProviderId? = null) : PlaylistCreateResult
@@ -376,6 +387,62 @@ class PlaylistManager(
         } catch (e: Exception) {
             PlaylistRenameResult.Failed(mutationFailureReason("rename", provider, e))
         }
+    }
+
+    /**
+     * Changes or clears a playlist's cover. For service-backed playlists, syncs to the cloud when
+     * signed in and supported; falls back to saving the custom cover locally with a reason when
+     * cloud sync is unavailable or refused.
+     */
+    suspend fun setCover(playlist: Playlist, artworkUrl: String?, jpeg: ByteArray? = null): PlaylistCoverResult = additions.withLock {
+        val current = library.get(playlist.id)
+            ?: playlist.source?.key?.let { key -> library.playlists.value.firstOrNull { it.source?.key == key } }
+            ?: cachedAccountPlaylist(playlist.id)
+            ?: return@withLock PlaylistCoverResult.Failed("That playlist is no longer available")
+        if (!current.takesSongs) return@withLock PlaylistCoverResult.Failed("This playlist's cover cannot be changed")
+        val cleanUrl = artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val wasSaved = library.get(current.id) != null
+        val provider = current.source?.provider?.takeIf { it != ProviderId.LOCAL }
+        var syncedProvider: ProviderId? = null
+        var localOnlyReason: String? = null
+        if (provider != null) {
+            val catalog = catalogs[provider]
+            val link = current.source.link()
+            when {
+                !connected(provider) -> localOnlyReason = "Sign in to ${provider.label} to sync covers"
+                catalog == null -> localOnlyReason = "Changing covers on ${provider.label} is not available here"
+                link == null -> localOnlyReason = "This playlist has no source address"
+                cleanUrl != null && (jpeg == null || jpeg.isEmpty()) ->
+                    localOnlyReason = "Could not encode cover for ${provider.label}"
+                else -> try {
+                    catalog.setCover(link, if (cleanUrl == null) null else jpeg)
+                    syncedProvider = provider
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: UnsupportedOperationException) {
+                    localOnlyReason = "${provider.label} does not support cover sync"
+                } catch (e: Exception) {
+                    localOnlyReason = mutationFailureReason("cover update", provider, e)
+                }
+            }
+        }
+        if (wasSaved && library.get(current.id) == null) {
+            return@withLock PlaylistCoverResult.Failed(
+                if (syncedProvider != null) {
+                    "The cover was updated on ${syncedProvider.label}, but the local playlist was removed while updating it"
+                } else {
+                    "That playlist was removed while updating its cover"
+                },
+            )
+        }
+        val saved = ensureSaved(current)
+        library.setCover(saved.id, artworkUrl = cleanUrl, custom = cleanUrl != null && syncedProvider == null)
+        PlaylistCoverResult.Updated(
+            playlist = library.get(saved.id) ?: saved,
+            removed = cleanUrl == null,
+            provider = syncedProvider,
+            localOnlyReason = localOnlyReason,
+        )
     }
 
     /** Creates a local playlist, or creates one in [provider] first and tracks it locally. */

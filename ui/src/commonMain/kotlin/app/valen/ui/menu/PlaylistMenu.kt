@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.HideImage
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
@@ -83,6 +85,9 @@ import app.valen.ui.components.playlistDetail
 import app.valen.ui.components.playlistRefDetail
 import app.valen.ui.components.rememberPageEntrance
 import app.valen.ui.components.rise
+import app.valen.ui.profile.PictureKind
+import app.valen.ui.profile.encodeCoverJpeg
+import app.valen.ui.profile.rememberPicturePicker
 import app.valen.ui.rememberSystemShare
 import app.valen.ui.screens.openLink
 import app.valen.ui.theme.LocalReducedMotion
@@ -90,7 +95,9 @@ import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What playlist was right-clicked or long-pressed: either saved in the library or live from an account. */
 sealed interface PlaylistTarget {
@@ -189,6 +196,34 @@ fun PlaylistMenuHost(
 ) {
     val state = LocalPlaylistMenu.current
     val songMenu = LocalSongMenu.current
+    val scope = LocalAppScope.current
+    var pendingCoverTarget by remember { mutableStateOf<PlaylistTarget?>(null) }
+    val pickCover = rememberPicturePicker(PictureKind.Cover) { uri ->
+        val target = pendingCoverTarget ?: return@rememberPicturePicker
+        pendingCoverTarget = null
+        scope.launch {
+            val all = playlists.library.playlists.value
+            val resolved = when (target) {
+                is PlaylistTarget.Saved -> all.firstOrNull { it.id == target.playlist.id } ?: target.playlist
+                is PlaylistTarget.Account -> all.firstOrNull { it.source?.key == target.ref.sourceKey }
+                    ?: playlists.cachedAccountPlaylist("account:${target.ref.sourceKey}")
+                    ?: when (val res = playlists.openAccountPlaylist(target.ref)) {
+                        is ImportResult.Imported -> res.playlist
+                        is ImportResult.Failed -> {
+                            coordinator.say(res.reason)
+                            null
+                        }
+                    }
+            } ?: return@launch
+            val provider = resolved.source?.provider?.takeIf { it != ProviderId.LOCAL }
+            val jpeg = if (provider != null) {
+                withContext(Dispatchers.IO) { encodeCoverJpeg(uri) }
+            } else {
+                null
+            }
+            coordinator.reportPlaylistCover(playlists.setCover(resolved, uri, jpeg))
+        }
+    }
     val request = state.request
     LaunchedEffect(request?.id) {
         if (request != null) songMenu.close()
@@ -212,6 +247,10 @@ fun PlaylistMenuHost(
             glass = glass,
             isOpen = isOpen,
             onOpenPlaylist = onOpenPlaylist,
+            onChangeCover = {
+                pendingCoverTarget = current.target
+                pickCover()
+            },
             onDeleted = onDeleted,
             onClose = state::close,
         )
@@ -245,6 +284,7 @@ private fun PlaylistMenuBody(
     glass: Boolean,
     isOpen: (PlaylistTarget) -> Boolean,
     onOpenPlaylist: (PlaylistTarget) -> Unit,
+    onChangeCover: () -> Unit,
     onDeleted: (String) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -277,6 +317,7 @@ private fun PlaylistMenuBody(
                         glass = glass,
                         isCurrentlyOpen = isOpen(request.target),
                         onOpenPlaylist = { onOpenPlaylist(request.target); onClose() },
+                        onChangeCover = onChangeCover,
                         onPage = onPage,
                         onClose = onClose,
                     )
@@ -309,6 +350,7 @@ private fun PlaylistMainPage(
     glass: Boolean,
     isCurrentlyOpen: Boolean,
     onOpenPlaylist: () -> Unit,
+    onChangeCover: () -> Unit,
     onPage: (PlaylistMenuPage) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -584,6 +626,17 @@ private fun PlaylistMainPage(
         if (liveSaved == null || liveSaved.takesSongs) {
             add {
                 MenuRow(Icons.Rounded.Edit, "Rename", onClick = { onPage(PlaylistMenuPage.Rename) }) { Chevron() }
+            }
+            add {
+                MenuRow(Icons.Rounded.Image, "Change cover", onClick = { onChangeCover(); onClose() })
+            }
+        }
+        if (liveSaved != null && liveSaved.takesSongs && (liveSaved.customArtwork || liveSaved.artworkUrl != null)) {
+            add {
+                MenuRow(Icons.Rounded.HideImage, "Remove cover", onClick = {
+                    scope.launch { coordinator.reportPlaylistCover(playlists.setCover(liveSaved, null, null)) }
+                    onClose()
+                })
             }
         }
         if (liveSaved?.isOffline != true) {
