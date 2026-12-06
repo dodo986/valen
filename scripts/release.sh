@@ -5,8 +5,8 @@
 # release workflow then builds the APK, AppImage and .deb, publishes them, and points flake.nix
 # at the new AppImage. Apps already installed pick the release up by themselves.
 #
-#   scripts/release.sh              the next version: 1.0.0-alpha.3 -> 1.0.0-alpha.4, 1.2.0 -> 1.2.1
-#   scripts/release.sh 1.1.0-beta.1 a version of your choosing (MAJOR.MINOR.PATCH[-alpha|beta|rc.N])
+#   scripts/release.sh              the next version: 1.0.0-beta.1 -> 1.0.0-beta.2, 1.2.0 -> 1.2.1
+#   scripts/release.sh 1.1.0-rc.1   a version of your choosing (MAJOR.MINOR.PATCH[-alpha|beta|rc.N])
 #   scripts/release.sh --watch      also wait for the build and print the release's address
 #
 # It refuses when not on main, when there are uncommitted changes, when main is behind or ahead
@@ -43,7 +43,9 @@ pattern='^([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{1,2})(-(alpha|beta|rc)(\.([0-9]{1,2
 [[ "$current" =~ $pattern ]] || die "gradle.properties has no usable valen.version ($current)"
 
 if [ -z "$want" ]; then
-  if [ -n "${BASH_REMATCH[5]}" ]; then
+  if [ "${BASH_REMATCH[5]}" = alpha ]; then
+    want="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}-beta.1"
+  elif [ -n "${BASH_REMATCH[5]}" ]; then
     want="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}-${BASH_REMATCH[5]}.$(( 10#${BASH_REMATCH[7]:-0} + 1 ))"
   else
     want="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$(( 10#${BASH_REMATCH[3]} + 1 ))"
