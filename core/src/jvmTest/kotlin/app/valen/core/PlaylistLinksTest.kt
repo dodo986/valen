@@ -23,6 +23,20 @@ class PlaylistLinksTest {
 
         val uri = parsePlaylistLink("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")
         assertEquals("37i9dQZF1DXcBWIGoYBM5M", uri?.playlistId)
+
+        val likedUrl = parsePlaylistLink("https://open.spotify.com/collection/tracks")
+        assertEquals(ProviderId.SPOTIFY, likedUrl?.provider)
+        assertEquals(SPOTIFY_LIKED_SONGS_ID, likedUrl?.playlistId)
+        assertEquals(SPOTIFY_LIKED_SONGS_URL, likedUrl?.url)
+
+        val likedLocale = parsePlaylistLink("open.spotify.com/intl-tr/collection/tracks")
+        assertEquals(SPOTIFY_LIKED_SONGS_ID, likedLocale?.playlistId)
+
+        val likedUri = parsePlaylistLink("spotify:collection:tracks")
+        assertEquals(SPOTIFY_LIKED_SONGS_ID, likedUri?.playlistId)
+
+        val userCollectionUri = parsePlaylistLink("spotify:user:dodo:collection")
+        assertEquals(SPOTIFY_LIKED_SONGS_ID, userCollectionUri?.playlistId)
     }
 
     @Test
@@ -84,6 +98,10 @@ class PlaylistLinksTest {
         assertEquals(
             "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
             PlaylistLink(ProviderId.SPOTIFY, "37i9dQZF1DXcBWIGoYBM5M", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M").webLink(),
+        )
+        assertEquals(
+            SPOTIFY_LIKED_SONGS_URL,
+            PlaylistLink(ProviderId.SPOTIFY, SPOTIFY_LIKED_SONGS_ID, "spotify:collection:tracks").webLink(),
         )
         assertEquals(
             "https://music.youtube.com/playlist?list=PL123",

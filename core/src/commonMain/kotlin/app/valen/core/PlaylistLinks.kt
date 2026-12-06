@@ -12,6 +12,10 @@ data class PlaylistLink(
     val url: String,
 )
 
+/** Spotify's built-in Liked Songs collection (`open.spotify.com/collection/tracks`). */
+const val SPOTIFY_LIKED_SONGS_ID = "collection:tracks"
+const val SPOTIFY_LIKED_SONGS_URL = "https://open.spotify.com/collection/tracks"
+
 /**
  * Reads a pasted playlist address. Only the three services Valen can read are recognised: any
  * other host is not a playlist this app can open, and the caller says so instead of searching
@@ -32,6 +36,11 @@ fun parsePlaylistLink(input: String): PlaylistLink? {
     if (text.startsWith("spotify:playlist:", ignoreCase = true)) {
         val id = text.substringAfter("spotify:playlist:").substringBefore('?').trim()
         return id.takeIf { it.isNotEmpty() }?.let { PlaylistLink(ProviderId.SPOTIFY, it, "spotify:playlist:$it") }
+    }
+    if (text.equals("spotify:collection:tracks", ignoreCase = true) ||
+        (text.startsWith("spotify:user:", ignoreCase = true) && text.endsWith(":collection", ignoreCase = true))
+    ) {
+        return PlaylistLink(ProviderId.SPOTIFY, SPOTIFY_LIKED_SONGS_ID, SPOTIFY_LIKED_SONGS_URL)
     }
 
     val url = if (text.startsWith("http://", true) || text.startsWith("https://", true)) text else "https://$text"
@@ -57,11 +66,16 @@ fun parsePlaylistLink(input: String): PlaylistLink? {
 }
 
 /**
- * `open.spotify.com/playlist/{id}`, with any locale segment in front of `playlist`. An album or
- * artist link is not a playlist and is refused here rather than at the reader.
+ * `open.spotify.com/playlist/{id}` or `open.spotify.com/collection/tracks`, with any locale
+ * segment in front. An album or artist link is not a playlist and is refused here rather than at
+ * the reader.
  */
 private fun spotifyLink(path: String, url: String): PlaylistLink? {
     val segments = path.split('/').filter { it.isNotEmpty() }
+    val collectionIndex = segments.indexOfFirst { it == "collection" }
+    if (collectionIndex >= 0 && segments.getOrNull(collectionIndex + 1) == "tracks") {
+        return PlaylistLink(ProviderId.SPOTIFY, SPOTIFY_LIKED_SONGS_ID, SPOTIFY_LIKED_SONGS_URL)
+    }
     val index = segments.indexOfFirst { it == "playlist" }
     if (index < 0) return null
     val id = segments.getOrNull(index + 1)?.takeIf { it.isNotBlank() } ?: return null
@@ -99,7 +113,9 @@ private fun decodeQueryPart(value: String): String =
 fun PlaylistLink.webLink(): String? =
     url.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
         ?: when (provider) {
-            ProviderId.SPOTIFY -> playlistId?.takeIf { it.isNotBlank() }?.let { "https://open.spotify.com/playlist/$it" }
+            ProviderId.SPOTIFY -> playlistId?.takeIf { it.isNotBlank() }?.let {
+                if (it == SPOTIFY_LIKED_SONGS_ID) SPOTIFY_LIKED_SONGS_URL else "https://open.spotify.com/playlist/$it"
+            }
             ProviderId.YOUTUBE_MUSIC -> playlistId?.takeIf { it.isNotBlank() }?.let { "https://music.youtube.com/playlist?list=$it" }
             ProviderId.SOUNDCLOUD, ProviderId.LOCAL -> null
         }
