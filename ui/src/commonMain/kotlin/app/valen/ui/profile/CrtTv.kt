@@ -3,17 +3,17 @@ package app.valen.ui.profile
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,7 +58,11 @@ import app.valen.ui.components.rememberInteraction
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.ValenColors
-import org.jetbrains.compose.resources.imageResource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.compose.resources.decodeToImageBitmap
+import org.jetbrains.compose.resources.getDrawableResourceBytes
+import org.jetbrains.compose.resources.rememberResourceEnvironment
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.floor
@@ -87,8 +91,9 @@ fun CrtTv(
 ) {
     val reduced = LocalReducedMotion.current
     val measurer = rememberTextMeasurer()
-    val bodies = TvFrames.body.map { imageResource(it) }
-    val details = TvFrames.detail.map { imageResource(it) }
+    val resEnv = rememberResourceEnvironment()
+    val frameCache = remember { mutableStateMapOf<Int, Pair<ImageBitmap, ImageBitmap>>() }
+    val frameOrder = remember { ArrayDeque<Int>() }
     val painter = rememberPicturePainter(picture)
 
     val power = remember { Animatable(if (reduced) 1f else 0f) }
@@ -97,6 +102,36 @@ fun CrtTv(
     var seen by remember { mutableStateOf<String?>(null) }
     var first by remember { mutableStateOf(true) }
     var aim by remember { mutableStateOf<Float?>(null) }
+
+    val step = TvFrames.yaws[1] - TvFrames.yaws[0]
+    val activeIdx = floor(((yaw.value - TvFrames.yaws[0]) / step).coerceIn(0f, (TvFrames.yaws.size - 1).toFloat()))
+        .toInt().coerceAtMost(TvFrames.yaws.size - 2)
+    LaunchedEffect(activeIdx) {
+        for (idx in listOf(activeIdx, activeIdx + 1, TvFrames.yaws.size / 2).distinct()) {
+            if (idx in frameCache) {
+                frameOrder.remove(idx)
+                frameOrder.addLast(idx)
+                continue
+            }
+            val pair = withContext(Dispatchers.Default) {
+                val b = getDrawableResourceBytes(resEnv, TvFrames.body[idx]).decodeToImageBitmap()
+                val d = getDrawableResourceBytes(resEnv, TvFrames.detail[idx]).decodeToImageBitmap()
+                b to d
+            }
+            frameCache[idx] = pair
+            frameOrder.remove(idx)
+            frameOrder.addLast(idx)
+            while (frameOrder.size > 6) {
+                val oldest = frameOrder.removeFirst()
+                if (oldest != activeIdx && oldest != activeIdx + 1) {
+                    frameCache.remove(oldest)
+                } else {
+                    frameOrder.addLast(oldest)
+                    break
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!reduced) power.animateTo(1f, tween(Motion.TubeOnMs, easing = LinearEasing))
@@ -110,30 +145,31 @@ fun CrtTv(
         static.animateTo(0f, tween(Motion.StaticMs, easing = Motion.Exit))
     }
 
-    val loop = if (reduced) null else rememberInfiniteTransition(label = "tvLoop")
-    val clock = loop?.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(Motion.TvLoopMs, easing = LinearEasing), RepeatMode.Restart),
-        label = "tvClock",
-    )
-    val frame = loop?.animateFloat(
-        initialValue = 0f,
-        targetValue = 1000f,
-        animationSpec = infiniteRepeatable(tween(Motion.TvLoopMs, easing = LinearEasing), RepeatMode.Restart),
-        label = "tvFrame",
-    )
-    // The angle: where the pointer asks, or a slow sway of its own.
-    val idle = sin((clock?.value ?: 0f) * 2f * PI.toFloat()) * Motion.TvSwayDegrees
-    val wanted = if (reduced) 0f else (aim ?: idle)
-    LaunchedEffect(wanted) { yaw.animateTo(wanted, Motion.lean()) }
+    val clock = remember { mutableFloatStateOf(0f) }
+    val frame = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(reduced) {
+        if (reduced) {
+            yaw.snapTo(0f)
+        } else {
+            yaw.animateTo(Motion.TvSwayDegrees * 0.4f, tween(Motion.TubeOnMs / 2, easing = Motion.Enter))
+            yaw.animateTo(0f, Motion.lean())
+        }
+    }
+    LaunchedEffect(aim) {
+        if (reduced) return@LaunchedEffect
+        yaw.animateTo(aim ?: 0f, Motion.lean())
+    }
 
     val tint = ValenColors.Primary
+    val tinted = remember(tint) { ColorFilter.tint(tint, BlendMode.Modulate) }
+    val quad = remember { FloatArray(8) }
     val source = rememberInteraction()
     Canvas(
         modifier = modifier
             .aspectRatio(TvFrames.Width.toFloat() / TvFrames.Height)
-            .graphicsLayer { translationY = sin((clock?.value ?: 0f) * 4f * PI.toFloat()) * 5.dp.toPx() }
+            .graphicsLayer {
+                translationY = if (reduced) 0f else sin(clock.floatValue * 4f * PI.toFloat()) * 5.dp.toPx()
+            }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -171,21 +207,25 @@ fun CrtTv(
             size = Size(size.width * 0.84f, size.height * 0.12f),
         )
         scale(k, k, pivot = Offset.Zero) {
-            val tinted = ColorFilter.tint(tint, BlendMode.Modulate)
-            drawFrame(bodies[i], 1f - f, tinted)
-            drawFrame(bodies[i + 1], f, tinted)
-            val quad = FloatArray(8) { n -> TvFrames.quads[i][n] * (1f - f) + TvFrames.quads[i + 1][n] * f }
+            val fallback = frameCache[TvFrames.yaws.size / 2] ?: frameCache.values.firstOrNull()
+            val pair0 = frameCache[i] ?: fallback
+            val pair1 = frameCache[i + 1] ?: pair0
+            if (pair0 != null) drawFrame(pair0.first, 1f - f, tinted)
+            if (pair1 != null) drawFrame(pair1.first, f, tinted)
+            for (n in 0 until 8) {
+                quad[n] = TvFrames.quads[i][n] * (1f - f) + TvFrames.quads[i + 1][n] * f
+            }
             drawTube(
                 quad = quad,
                 painter = painter,
                 power = power.value,
                 static = static.value,
-                clock = clock?.value ?: 0f,
-                frame = frame?.value ?: 0f,
+                clock = clock.floatValue,
+                frame = frame.floatValue,
                 measurer = measurer,
             )
-            drawFrame(details[i], 1f - f, null)
-            drawFrame(details[i + 1], f, null)
+            if (pair0 != null) drawFrame(pair0.second, 1f - f, null)
+            if (pair1 != null) drawFrame(pair1.second, f, null)
         }
     }
 }

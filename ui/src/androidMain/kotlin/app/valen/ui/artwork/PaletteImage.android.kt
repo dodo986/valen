@@ -8,20 +8,26 @@ import coil3.Image
 import coil3.toBitmap
 
 internal actual fun Image.toSmallPixelMap(maxSize: Int): PixelMap? = runCatching {
-    val source = toBitmap()
-    val longest = maxOf(source.width, source.height)
+    val raw = toBitmap()
+    val soft = if (raw.config == Bitmap.Config.HARDWARE) {
+        raw.copy(Bitmap.Config.ARGB_8888, false) ?: return@runCatching null
+    } else {
+        raw
+    }
+    val longest = maxOf(soft.width, soft.height)
     val scaled = if (longest > maxSize && longest > 0) {
         val ratio = maxSize.toFloat() / longest
         Bitmap.createScaledBitmap(
-            source,
-            (source.width * ratio).toInt().coerceAtLeast(1),
-            (source.height * ratio).toInt().coerceAtLeast(1),
+            soft,
+            (soft.width * ratio).toInt().coerceAtLeast(1),
+            (soft.height * ratio).toInt().coerceAtLeast(1),
             true,
         )
     } else {
-        source
+        soft
     }
     val pixels = scaled.asImageBitmap().toPixelMap()
-    if (scaled !== source) scaled.recycle()
+    if (scaled !== soft) scaled.recycle()
+    if (soft !== raw) soft.recycle()
     PixelMap(pixels.width, pixels.height, pixels.buffer)
 }.getOrNull()

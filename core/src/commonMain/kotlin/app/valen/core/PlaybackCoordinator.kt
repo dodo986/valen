@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -122,8 +123,8 @@ class PlaybackCoordinator(
     private var startJob: Job? = null
     private var prepareJob: Job? = null
 
-    /** [previous] decided to go back to 0:00 of this song rather than to the one before. */
-    @Volatile private var restart = false
+    private val tickerWake = Channel<Unit>(Channel.CONFLATED)
+    private val fallbackTried = HashSet<String>()
 
     private val byId = providers.associateBy { it.id }
 
@@ -228,6 +229,13 @@ class PlaybackCoordinator(
         }
         providers.forEach { provider ->
             scope.launch {
+                var first = true
+                provider.player.collect {
+                    if (first) { first = false; return@collect }
+                    tickerWake.trySend(Unit)
+                }
+            }
+            scope.launch {
                 provider.events.collect { event ->
                     if (_active.value != provider.id) return@collect
                     when (event) {
@@ -237,14 +245,19 @@ class PlaybackCoordinator(
                             // (Spotify reports an end once its page is already on another song).
                             val ended = event.key ?: provider.player.value?.track?.key
                             val current = _queue.value.getOrNull(_index.value)
-                            if (ended == null || current == null || ended == current.key) next(auto = true)
+                            val endedTrack = provider.player.value?.track
+                            val sameRecording = current != null && endedTrack != null &&
+                                endedTrack.provider == current.provider &&
+                                recordingKey(endedTrack.title, endedTrack.artist) == recordingKey(current.title, current.artist)
+                            if (ended == null || current == null || ended == current.key || sameRecording) next(auto = true)
                         }
                         is ProviderEvent.Failed -> {
                             say(event.message)
                             // The song on show failed for good: the music goes on with the next one
                             // (it used to stop here, waiting for a press).
                             val current = _queue.value.getOrNull(_index.value)
-                            if (current != null && (event.key == null || event.key == current.key)) moveOnAfterFailure(startGen)
+                            val gen = startGen
+                            if (current != null && (event.key == null || event.key == current.key)) moveOnAfterFailure(gen)
                         }
                         ProviderEvent.SessionLost -> say("${provider.id.label} session expired")
                     }
@@ -252,8 +265,30 @@ class PlaybackCoordinator(
             }
         }
         scope.launch {
+            var first = true
+            _active.collect {
+                if (first) { first = false; return@collect }
+                tickerWake.trySend(Unit)
+            }
+        }
+        scope.launch {
+            var first = true
+            _sleep.collect {
+                if (first) { first = false; return@collect }
+                tickerWake.trySend(Unit)
+            }
+        }
+        scope.launch {
             while (isActive) {
-                delay(250)
+                val activeSnap = _active.value?.let { byId[it]?.player?.value }
+                if ((_active.value == null || (activeSnap != null && !activeSnap.isPlaying && !activeSnap.isBuffering)) &&
+                    _sleep.value == null
+                ) {
+                    while (tickerWake.tryReceive().isSuccess) { /* drain coalesced wakes */ }
+                    withTimeoutOrNull(5_000L) { tickerWake.receive() }
+                } else {
+                    delay(250)
+                }
                 (_sleep.value as? SleepTimer.At)?.let { timer ->
                     if (clock() >= timer.endsAt) {
                         _sleep.value = null
@@ -448,6 +483,7 @@ class PlaybackCoordinator(
         radioSeedTrack = null
         _sleep.value = null
         synchronized(settingsLock) {
+            latestSession = null
             _settings.value = AppSettings()
             soundState.value = SoundEffects()
             settingsStore.save(_settings.value)
@@ -814,11 +850,16 @@ class PlaybackCoordinator(
 
     fun setBanner(uri: String?) = updateSettings { it.copy(banner = uri) }
 
+    @Volatile private var latestSession: SavedSession? = initial.session
+
     private fun updateSettings(change: (AppSettings) -> AppSettings) {
         // One atomic step: a change made at the same moment elsewhere (a song starting writes the
         // last service) is never lost, nor does it undo this one.
         synchronized(settingsLock) {
-            val next = _settings.updateAndGet(change)
+            val next = _settings.updateAndGet { current ->
+                change(current.copy(session = latestSession))
+            }
+            latestSession = next.session
             settingsStore.save(next)
         }
     }
@@ -1046,12 +1087,20 @@ class PlaybackCoordinator(
         if (at !in more.indices) return null
         val list = _queue.value
         more.forEach { offered += it.key }
-        _queue.value = list + more
-        unshuffled = unshuffled?.let { it + more }
+        val combined = list + more
+        val trim = if (radioFrom == null && unshuffled == null && combined.size > 150 && list.size > 100) {
+            list.size - 100
+        } else 0
+        val finalQueue = if (trim > 0) {
+            combined.take(trim).forEach { offered.remove(it.key) }
+            combined.drop(trim)
+        } else combined
+        _queue.value = finalQueue
+        unshuffled = unshuffled?.let { it + more }?.let { if (trim > 0) it.drop(trim) else it }
         keepPlayingJob = null
         keepPlayingFor = null
         _keepPlaying.value = emptyList()
-        return begin(list.size + at, skipUnplayable = true)
+        return begin(list.size - trim + at, skipUnplayable = true)
     }
 
     /** Leaves [track] out of what follows the queue (its row's remove, on the queue page). */
@@ -1090,7 +1139,15 @@ class PlaybackCoordinator(
             generated = queueGenerated,
             offered = list.mapNotNull { t -> t.key.takeIf { it in offered } }.distinct(),
         )
-        updateSettings { it.copy(session = session) }
+        synchronized(settingsLock) {
+            latestSession = session
+            settingsStore.save(_settings.value.copy(session = session))
+        }
+    }
+
+    /** Flushes any pending async settings/session writes to disk. */
+    fun flushSettings() {
+        settingsStore.flush()
     }
 
     /**
@@ -1153,7 +1210,7 @@ class PlaybackCoordinator(
         val job = scope.launch {
             starting.withLock {
                 if (gen != startGen) return@withLock
-                byId.values.filter { it.id != target.id }.forEach { runCatching { it.stop() } }
+                byId.values.filter { it.id != target.id }.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
                 try {
                     target.setVolume(_settings.value.volume)
                     if (target.effectSupport == EffectSupport.Full) runCatching { target.setEffects(_settings.value.sound.effective()) }
@@ -1163,8 +1220,27 @@ class PlaybackCoordinator(
                     throw e
                 } catch (e: Exception) {
                     if (gen == startGen) {
-                        say(e.message ?: "${track.provider.label} could not play this")
-                        moveOnAfterFailure(gen)
+                        val canFallback = synchronized(queueLock) {
+                            if (fallbackTried.size > 32) fallbackTried.clear()
+                            fallbackTried.add(track.key)
+                        }
+                        val copy = if (canFallback) withTimeoutOrNull(4_000L) { playableCopy(track) } else null
+                        if (copy != null && gen == startGen) {
+                            synchronized(queueLock) {
+                                if (fallbackTried.size > 32) fallbackTried.clear()
+                                fallbackTried.add(copy.key)
+                                val list = _queue.value
+                                if (position in list.indices && list[position].key == track.key) {
+                                    _queue.value = list.toMutableList().also { it[position] = copy }
+                                    unshuffled = unshuffled?.map { if (it.key == track.key) copy else it }
+                                    confirm("Playing from ${copy.provider.label}")
+                                    begin(position, startMs)
+                                }
+                            }
+                        } else if (gen == startGen) {
+                            say(e.message ?: "${track.provider.label} could not play this")
+                            moveOnAfterFailure(gen)
+                        }
                     }
                 }
             }
@@ -1267,7 +1343,15 @@ class PlaybackCoordinator(
         startGen++
         startJob?.cancel()
         prepareJob?.cancel()
-        _active.value?.let { id -> byId[id]?.let { p -> scope.launch { runCatching { p.stop() } } } }
+        _active.value?.let { id ->
+            byId[id]?.let { p ->
+                scope.launch {
+                    starting.withLock {
+                        withTimeoutOrNull(1_500L) { runCatching { p.stop() } }
+                    }
+                }
+            }
+        }
         _active.value = null
         _snapshot.value = null
     }
@@ -1328,6 +1412,50 @@ class PlaybackCoordinator(
     fun playsOffline(track: Track): Boolean =
         track.provider != ProviderId.LOCAL && (isKept(track) || byId[track.provider]?.isCached(track) == true)
 
+    suspend fun pause() {
+        commands.withLock {
+            val id = _active.value ?: return@withLock
+            val provider = byId[id] ?: return@withLock
+            try {
+                provider.pause()
+                saveSession()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                say(e.message ?: "${provider.id.label} could not do that")
+            }
+        }
+    }
+
+    suspend fun resume() {
+        val job = commands.withLock {
+            val id = _active.value ?: run {
+                return@withLock synchronized(queueLock) {
+                    if (_queue.value.isNotEmpty()) begin(_index.value.coerceIn(0, _queue.value.lastIndex), resumeAtMs ?: 0L) else null
+                }
+            }
+            val provider = byId[id] ?: return@withLock null
+            try {
+                if (provider.player.value?.isPlaying != true) provider.resume()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                say(e.message ?: "${provider.id.label} could not do that")
+            }
+            null
+        }
+        job?.join()
+    }
+
+    suspend fun skipTo(position: Int) {
+        val job = commands.withLock {
+            synchronized(queueLock) {
+                if (position in _queue.value.indices) begin(position) else null
+            }
+        }
+        job?.join()
+    }
+
     suspend fun toggle() {
         val job = commands.withLock {
             val id = _active.value ?: run {
@@ -1341,10 +1469,10 @@ class PlaybackCoordinator(
             val snap = provider.player.value
             // A service that fails here says so; it never takes the app down with it.
             try {
-                if (snap?.isPlaying == true) {
+                if (snap?.isPlaying == true || snap?.isBuffering == true) {
                     provider.pause()
                     saveSession()
-                } else if (snap?.isBuffering != true) {
+                } else {
                     provider.resume()
                 }
             } catch (e: CancellationException) {
@@ -1437,6 +1565,7 @@ class PlaybackCoordinator(
     @Volatile private var failuresInARow = 0
 
     suspend fun previous() {
+        var shouldRestart = false
         val job = commands.withLock {
             synchronized(queueLock) {
                 val snap = _snapshot.value
@@ -1445,26 +1574,29 @@ class PlaybackCoordinator(
                     _index.value > 0 -> begin(_index.value - 1)
                     _settings.value.repeat == RepeatMode.ALL && _queue.value.size > 1 -> begin(_queue.value.lastIndex)
                     else -> null
-                }.also { if (it == null) restart = true }
+                }.also { if (it == null) shouldRestart = true }
             }
         }
-        if (restart) {
-            restart = false
+        if (shouldRestart) {
             seek(0)
         }
         job?.join()
     }
 
     suspend fun seek(positionMs: Long) {
-        val id = _active.value ?: run {
-            // The restored song, not playing yet: move where it will start.
-            if (resumeAtMs != null) {
-                resumeAtMs = positionMs.coerceAtLeast(0)
-                _snapshot.value = _snapshot.value?.copy(positionMs = positionMs.coerceAtLeast(0))
+        val gen = startGen
+        commands.withLock {
+            if (gen != startGen) return@withLock
+            val id = _active.value ?: run {
+                // The restored song, not playing yet: move where it will start.
+                if (resumeAtMs != null) {
+                    resumeAtMs = positionMs.coerceAtLeast(0)
+                    _snapshot.value = _snapshot.value?.copy(positionMs = positionMs.coerceAtLeast(0))
+                }
+                return@withLock
             }
-            return
+            runCatching { byId[id]?.seek(positionMs) }
         }
-        runCatching { byId[id]?.seek(positionMs) }
     }
 
     suspend fun setVolume(volume: Float) {
@@ -1667,7 +1799,7 @@ class PlaybackCoordinator(
         effectsJob?.cancel()
         effectsJob = scope.launch {
             delay(EFFECTS_SETTLE_MS)
-            synchronized(settingsLock) { settingsStore.save(_settings.value) }
+            synchronized(settingsLock) { settingsStore.save(_settings.value.copy(session = latestSession)) }
             val id = _active.value ?: return@launch
             val provider = byId[id] ?: return@launch
             if (provider.effectSupport == EffectSupport.Full) runCatching { provider.setEffects(next.effective()) }

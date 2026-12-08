@@ -212,8 +212,14 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    var view: WebView = createView()
+    @Volatile private var _view: WebView? = null
+
+    val view: WebView get() = ensureView()
+
+    private fun ensureView(): WebView = _view ?: createView().also { v ->
+        _view = v
+        container?.let { box -> attachView(v, box, lastVisible) }
+    }
 
     /**
      * Builds the page view. Called once at startup, and again after a renderer crash: a WebView whose
@@ -231,6 +237,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             cacheMode = WebSettings.LOAD_DEFAULT
             loadWithOverviewMode = true
             useWideViewPort = true
+            blockNetworkImage = true
         }
         // A desktop Chrome on Linux (on a phone UA the Web Player only offers to open the app), its
         // client hints agreeing with its user agent, and no X-Requested-With where that can be dropped.
@@ -277,8 +284,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     main.removeCallbacks(drmWatch)
                     main.removeCallbacks(loadTimeout)
                     view.stopLoading()
-                    view.loadUrl(PLAYER_URL)
-                    watchLoad(PLAYER_URL, attempt = 1, LOAD_WATCH_MS)
+                    view.loadUrl(url)
+                    watchLoad(url, attempt = 1, LOAD_WATCH_MS)
                     return
                 }
                 // The load watchdog's evidence that something started. It was never counted, so
@@ -370,9 +377,26 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val uri = request.url
                 val url = uri.toString()
+                if (!mobileLoginBrowser && !_loginRequired.value && isVisualAsset(uri)) {
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        204,
+                        "No Content",
+                        mapOf("Access-Control-Allow-Origin" to "*"),
+                        ByteArrayInputStream(ByteArray(0)),
+                    )
+                }
                 if (AdBlock.isBlocked(url)) {
                     Log.d(LOG, "adblock blocked request ${url.substringBefore('#').substringBefore('?').take(120)}")
-                    return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        204,
+                        "No Content",
+                        mapOf("Access-Control-Allow-Origin" to "*"),
+                        ByteArrayInputStream(ByteArray(0)),
+                    )
                 }
                 if (request.method == "POST" && licenseLimited() && url.contains(LICENSE_PATH)) {
                     if (heldLicenses++ == 0) Log.w(LOG, "audio licence requests answered locally while Spotify is limiting")
@@ -429,7 +453,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
              * kills the whole process if one is still used after this returns false.
              */
             override fun onRenderProcessGone(gone: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (gone !== this@WebPlayerHost.view) return true
+                if (gone !== this@WebPlayerHost._view) return true
                 android.util.Log.w(LOG, "renderer gone (crashed=${detail.didCrash()}): rebuilding the page")
                 onPageStarting?.invoke()
                 rebuild()
@@ -447,7 +471,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** The player's identity (a desktop Chrome on Linux): what the Web Player needs to play on a phone. */
     private fun configurePlayerBrowser() {
         mobileLoginBrowser = false
-        identity.applyTo(view.settings)
+        ensureView().settings.let {
+            it.blockNetworkImage = true
+            identity.applyTo(it)
+        }
     }
 
     /**
@@ -457,10 +484,13 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      */
     private fun configureLoginBrowser() {
         mobileLoginBrowser = true
-        runCatching {
-            MobileIdentity.of(WebSettings.getDefaultUserAgent(context), android.os.Build.VERSION.RELEASE, android.os.Build.MODEL)
-        }.onFailure { android.util.Log.w(LOG, "sign-in: no mobile browser identity: $it") }
-            .getOrNull()?.applyTo(view.settings)
+        ensureView().settings.let { s ->
+            s.blockNetworkImage = false
+            runCatching {
+                MobileIdentity.of(WebSettings.getDefaultUserAgent(context), android.os.Build.VERSION.RELEASE, android.os.Build.MODEL)
+            }.onFailure { android.util.Log.w(LOG, "sign-in: no mobile browser identity: $it") }
+                .getOrNull()?.applyTo(s)
+        }
     }
 
     /** A host for the log, never an address: a sign-in failure must not carry a query or a code. */
@@ -471,6 +501,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     /** Whether the page was shown full screen at the last [attach]. */
     private var lastVisible = false
+    /** Set when [rebuild] ran without a container so the next [attach] mounts the rebuilt view. */
+    private var needsAttach = false
 
     /** Replaces the page after its renderer died or failed to start DRM; the page loads again. */
     private fun rebuild() = main.post {
@@ -478,18 +510,23 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         val wasLoaded = loadAsked
         val wasLogin = _loginRequired.value || _loginLoad.value != LoginLoad.NONE
         val box = container
-        box?.let { runCatching { it.removeView(view) } }
-        (view as? AwakeWebView)?.releaseFromWindow()
-        runCatching { view.stopLoading() }
-        runCatching { view.destroy() }
-        view = createView()
+        val old = _view
+        _view = null
+        if (old != null) {
+            box?.let { runCatching { it.removeView(old) } }
+            (old as? AwakeWebView)?.releaseFromWindow()
+            runCatching { old.stopLoading() }
+            runCatching { old.destroy() }
+        }
+        val fresh = createView()
+        _view = fresh
         pageStarts = 0
         _url.value = ""
         _pageLoaded.value = false
         loadAsked = false
-        box?.let { attach(it, lastVisible) }
-        if (wasLogin) { loadAsked = wasLoaded; beginLoginLoad(); view.loadUrl(LOGIN_URL) }
-        else if (wasLoaded) load(firstWatchMs = REBUILD_WATCH_MS) else view.loadUrl("about:blank")
+        if (box != null) attachView(fresh, box, lastVisible) else needsAttach = true
+        if (wasLogin) { loadAsked = wasLoaded; beginLoginLoad(); fresh.loadUrl(LOGIN_URL) }
+        else if (wasLoaded) load(firstWatchMs = REBUILD_WATCH_MS) else fresh.loadUrl("about:blank")
     }
 
     private fun isLoginPage(url: String?) = LoginLoad.isLoginUrl(url)
@@ -689,6 +726,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     /** The sign-in page was asked for: kept out of sight, with its clocks running, until it has content. */
     private fun beginLoginLoad() {
+        val v = ensureView()
         configureLoginBrowser()
         signInSteps.set(0)
         LoginDiagnostics.record("opening")
@@ -697,7 +735,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         main.removeCallbacks(loginProbe)
         main.removeCallbacks(loginTimeout)
         _loginLoad.value = LoginLoad.LOADING
-        view.alpha = 0f
+        v.alpha = 0f
         main.postDelayed(loginTimeout, LoginLoad.TIMEOUT_MS)
     }
 
@@ -789,36 +827,43 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     fun attach(container: ViewGroup, visible: Boolean) = main.post {
         this.container = container
         lastVisible = visible
+        val current = _view
+        if (current == null && !visible && !needsAttach) return@post
+        needsAttach = false
+        val target = current ?: ensureView()
+        attachView(target, container, visible)
+    }
+
+    private fun attachView(target: WebView, container: ViewGroup, visible: Boolean) {
         // A <select> (the birth month on Spotify's sign-up page) opens its list as a dialog, which
         // needs an Activity: shown, the page works on the activity's context; hidden, on the
         // application's again, so no activity is kept by a page that outlives them. Same page.
-        (view.context as? android.content.MutableContextWrapper)?.baseContext =
+        (target.context as? android.content.MutableContextWrapper)?.baseContext =
             if (visible) container.context else appContext
-        (view.parent as? ViewGroup)?.removeView(view)
+        (target.parent as? ViewGroup)?.removeView(target)
         val size = if (visible) ViewGroup.LayoutParams.MATCH_PARENT else 1
-        container.addView(view, ViewGroup.LayoutParams(size, size))
-        keepClearOfSystemBars(visible)
+        container.addView(target, ViewGroup.LayoutParams(size, size))
+        keepClearOfSystemBars(target, visible)
         // Still opening or failed, the sign-in page stays out of sight (the app's own screen covers it).
-        view.alpha = if (_loginLoad.value == LoginLoad.LOADING || _loginLoad.value == LoginLoad.FAILED) 0f else 1f
-        view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-        view.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        target.alpha = if (_loginLoad.value == LoginLoad.LOADING || _loginLoad.value == LoginLoad.FAILED) 0f else 1f
+        target.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        target.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         // Typing in the login form needs touch focus, or the keyboard never opens.
-        view.isFocusable = visible
-        view.isFocusableInTouchMode = visible
-        view.descendantFocusability = if (visible) ViewGroup.FOCUS_AFTER_DESCENDANTS else ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        if (visible) view.requestFocus()
-        view.requestLayout()
+        target.isFocusable = visible
+        target.isFocusableInTouchMode = visible
+        target.descendantFocusability = if (visible) ViewGroup.FOCUS_AFTER_DESCENDANTS else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        if (visible) target.requestFocus()
+        target.requestLayout()
         // Shown again after being hidden at 1 px: a page that was not told to redraw can stay white.
-        if (visible) view.postInvalidateOnAnimation()
-        if (loadAsked && _url.value.isEmpty() && pageStarts == 0 && _loginLoad.value == LoginLoad.NONE) view.loadUrl(PLAYER_URL)
+        if (visible) target.postInvalidateOnAnimation()
+        if (loadAsked && _url.value.isEmpty() && pageStarts == 0 && _loginLoad.value == LoginLoad.NONE) target.loadUrl(PLAYER_URL)
     }
 
     /**
      * The app draws edge to edge: the sign-in page shown full screen would go under the status bar
      * and its form under the keyboard. Shown, the page keeps clear of the system bars and the IME.
      */
-    private fun keepClearOfSystemBars(visible: Boolean) {
-        val v = view
+    private fun keepClearOfSystemBars(v: WebView, visible: Boolean) {
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(v) { _, insets ->
             val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
             if (lp != null) {
@@ -843,14 +888,46 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         if (container !== from) return@post
         container = null
         lastVisible = false
-        (view.parent as? ViewGroup)?.removeView(view)
-        (view.context as? android.content.MutableContextWrapper)?.baseContext = appContext
+        val current = _view ?: return@post
+        (current.parent as? ViewGroup)?.removeView(current)
+        (current.context as? android.content.MutableContextWrapper)?.baseContext = appContext
+    }
+
+    /** Frees the page and destroys its Chromium renderer when Spotify is idle or another provider plays. */
+    fun hibernate() = main.post {
+        if (_loginRequired.value || _loginLoad.value != LoginLoad.NONE) return@post
+        val current = _view ?: return@post
+        main.removeCallbacks(drmWatch)
+        main.removeCallbacks(loadTimeout)
+        main.removeCallbacks(retryPlayerPage)
+        onPageStarting?.invoke()
+        _view = null
+        loadAsked = false
+        _pageLoaded.value = false
+        _url.value = ""
+        pageStarts = 0
+        drmAsked = false
+        (current.parent as? ViewGroup)?.removeView(current)
+        (current as? AwakeWebView)?.setAwake(false)
+        (current as? AwakeWebView)?.releaseFromWindow()
+        runCatching { current.stopLoading() }
+        runCatching { current.loadUrl("about:blank") }
+        runCatching { current.onPause() }
+        runCatching { current.destroy() }
     }
 
     /** Frees the page (data saver, low memory). [load] brings it back. */
-    fun unload() = main.post { loadAsked = false; view.loadUrl("about:blank") }
+    fun unload() = hibernate()
 
     companion object {
+        private fun isVisualAsset(uri: android.net.Uri): Boolean {
+            val host = uri.host?.lowercase() ?: return false
+            if (host == "i.scdn.co" || host == "mosaic.scdn.co" || host == "canvaz.scdn.co") return true
+            val path = uri.path?.lowercase() ?: return false
+            return path.endsWith(".woff2") || path.endsWith(".ttf") ||
+                (host.endsWith("spotifycdn.com") && (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") || path.endsWith(".webp")))
+        }
+
         const val LOG = "Valen"
 
         const val PLAYER_URL = "https://open.spotify.com/"
@@ -864,7 +941,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         private const val LOAD_WATCH_MS = 4_000L
         private const val REBUILD_WATCH_MS = 1_500L
         private const val LOAD_RETRIES = 4
-        private const val DRM_WATCH_MS = 10_000L
+        private const val DRM_WATCH_MS = 20_000L
         private const val DRM_REBUILDS_MAX = 2
         private const val DRM_REBUILD_WINDOW_MS = 600_000L
         private const val DEVICE_JOIN_WAIT_MS = 8_000L

@@ -57,7 +57,9 @@ class YtmusicNativeProvider(
     private val signIn: ProviderSignIn,
     private val playback: NativePlayback,
     scope: CoroutineScope,
-    private val api: InnerTube = InnerTube(OkHttpClient(), cookies = { null }),
+    /** The client the account's requests go through; the tests' own where no network is wanted. */
+    accountHttp: OkHttpClient = OkHttpClient(),
+    private val api: InnerTube = InnerTube(accountHttp, cookies = { null }),
     /**
      * The browser's cookies for YouTube Music, when one is signed in. The account's own playlists
      * are read on that session; a null or empty answer is a signed-out machine, and the playlists
@@ -66,8 +68,6 @@ class YtmusicNativeProvider(
     cookies: (suspend () -> String?)? = null,
     /** Renews a session YouTube refuses; none where the session cannot be renewed from outside. */
     private val recovery: SessionRecovery? = null,
-    /** The client the account's requests go through; the tests' own where no network is wanted. */
-    accountHttp: OkHttpClient = OkHttpClient(),
 ) : MusicProvider, PlaylistCatalog, ArtistCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog {
 
     override val id: ProviderId = ProviderId.YOUTUBE_MUSIC

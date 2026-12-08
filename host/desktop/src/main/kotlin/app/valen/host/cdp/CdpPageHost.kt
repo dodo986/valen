@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -178,6 +179,7 @@ class CdpPageHost private constructor(
             opened.completeExceptionally(failure)
             waiting.forEach { it.completeExceptionally(failure) }
             incoming.close()
+            pump.cancel()
         }
 
         override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(Unit) }
@@ -222,7 +224,7 @@ class CdpPageHost private constructor(
     companion object {
         const val BINDING = "__mspHostPost"
         private val json = Json { ignoreUnknownKeys = true }
-        private val defaultHttp = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+        private val defaultHttp by lazy { OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
 
         /**
          * Attaches to the tab of [origin] in the Chrome listening on [cdpUrl] (opens [startUrl] in

@@ -126,7 +126,9 @@ class ExoAudioPlayer(
         // Music, not video: sound starts after a second of it, and up to two minutes are kept
         // ahead (a few MB), so a phone passing through a dead spot keeps playing.
         val buffering = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 120_000, 1_000, 2_500)
+            .setBufferDurationsMs(15_000, 35_000, 1_000, 2_000)
+            .setTargetBufferBytes(4 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         return ExoPlayer.Builder(app, renderers)
             .setLoadControl(buffering)
@@ -149,7 +151,7 @@ class ExoAudioPlayer(
             return
         }
         val st = p.playbackState
-        val want = p.playWhenReady
+        val want = p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
         val buffering = error == null && (st == Player.STATE_BUFFERING || st == Player.STATE_IDLE)
         val now = SystemClock.elapsedRealtime()
         if (buffering && want) { if (bufferingSince == 0L) bufferingSince = now } else bufferingSince = 0L
@@ -208,7 +210,8 @@ class ExoAudioPlayer(
         // network (or file) source otherwise.
         val data: DataSource.Factory = if (key != null) songs!!.dataSources(stream.headers)
         else DefaultDataSource.Factory(app, OkHttpDataSource.Factory(http).setDefaultRequestProperties(stream.headers))
-        val item = MediaItem.Builder().setUri(Uri.parse(stream.url))
+        val uri = if (stream.url.startsWith("/")) Uri.fromFile(java.io.File(stream.url)) else Uri.parse(stream.url)
+        val item = MediaItem.Builder().setUri(uri)
         // SoundCloud's segmented streams are HLS playlists; the factory tells the rest by itself.
         if (hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
         if (key != null) item.setCustomCacheKey(key)
@@ -264,7 +267,9 @@ class ExoAudioPlayer(
         exo?.let {
             it.stop()
             it.clearMediaItems()
+            it.release()
         }
+        exo = null
         _state.value = AudioState(volume = volume)
     }
 
@@ -332,6 +337,14 @@ class ExoAudioPlayer(
             // A buffer that ended mid-sample (it never does) is not carried over.
             inputBuffer.position(inputBuffer.limit())
             out.flip()
+        }
+
+        override fun onFlush() {
+            dsp.reset()
+        }
+
+        override fun onReset() {
+            dsp.reset()
         }
     }
 

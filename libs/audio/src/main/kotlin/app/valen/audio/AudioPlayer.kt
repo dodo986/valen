@@ -13,6 +13,8 @@ data class ResolvedStream(
     val headers: Map<String, String> = emptyMap(),
     /** The resolver expects this stream to cover the stated duration (not, for example, a preview). */
     val checkEarlyEnd: Boolean = false,
+    /** Explicitly marks a preview/snip stream so [NativePlayback] does not treat its end as a drop. */
+    val preview: Boolean = false,
     /**
      * The song's [StreamCache] key, when it may be kept on disk: a player that caches what it
      * streams (Android's) files it under this key rather than the address, which expires.

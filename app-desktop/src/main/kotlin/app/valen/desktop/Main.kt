@@ -35,18 +35,25 @@ import app.valen.core.ListeningStore
 import app.valen.core.SettingsStore
 import app.valen.core.Track
 import app.valen.core.distinctRecordings
+import app.valen.host.desktop.ChromeLauncher
 import app.valen.host.desktop.DesktopHosts
 import app.valen.host.desktop.DiscordPresence
 import app.valen.host.desktop.MprisService
 import app.valen.host.desktop.WindowsMediaControls
 import app.valen.ui.Route
 import app.valen.ui.ValenApp
+import app.valen.ui.artwork.configureArtworkLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
@@ -76,12 +83,17 @@ fun main(args: Array<String>) {
 private fun windowRun(cli: Cli) {
     X11WindowSizing.prepareBeforeWindow()
     PlatformDirs.migrateLegacyWindowsData()
-    val settings = settingsStore()
+    val settings = settingsStore(async = true)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val hosts = DesktopHosts(scope)
+    val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+    configureArtworkLoader(http)
+    val hosts = DesktopHosts(scope, chrome = ChromeLauncher(sharedHttp = http), http = http)
     // Restart after an update closes Valen the usual way; the window's scope fills this in.
     val quit = AtomicReference<() -> Unit> {}
-    val updater = desktopUpdater(scope) { javax.swing.SwingUtilities.invokeLater { quit.get()() } }
+    val updater = desktopUpdater(scope, http) { javax.swing.SwingUtilities.invokeLater { quit.get()() } }
 
     application {
         var boot: Boot? by remember { mutableStateOf(null) }
@@ -98,6 +110,7 @@ private fun windowRun(cli: Cli) {
             boot?.coordinator?.stats?.flush()
             // The queue and the place in the song, so the next start picks up there.
             boot?.coordinator?.saveSession()
+            boot?.coordinator?.flushSettings()
             boot?.mpris?.close()
             boot?.media?.close()
             hosts.close()
@@ -112,21 +125,33 @@ private fun windowRun(cli: Cli) {
             // is Spotify's alone, and starts in the background from buildProviders.
             status = "Starting the players…"
             hosts.refreshNativeSessions()
-            val built = buildProvidersOrNothing(hosts, scope)
+            val built = buildProvidersOrNothing(hosts, scope, http)
             status = "Starting the player…"
             val presence = DiscordPresence(scope)
             val coordinator = PlaybackCoordinator(
                 built.providers, scope, settings,
-                stats = ListeningStats(listeningStore()),
-                lyrics = desktopLyrics(built.providers),
+                stats = ListeningStats(listeningStore(async = true)),
+                lyrics = desktopLyrics(built.providers, http),
                 offline = built.shelf,
                 presence = presence,
                 version = ValenBuild.VERSION,
                 updates = updater.updates,
                 signInPrompt = hosts.signInPrompt,
             )
+            // Hibernate headless Spotify Chrome when idle for 3 min or 60 s after another provider starts.
+            val spotifyRetrying = built.providers.firstOrNull { it.id == ProviderId.SPOTIFY } as? RetryingProvider
+            if (spotifyRetrying != null) {
+                scope.launch {
+                    while (isActive) {
+                        delay(15_000)
+                        val active = coordinator.nowPlaying.value?.track?.provider
+                        val isPlaying = coordinator.snapshot.value?.isPlaying == true
+                        spotifyRetrying.hibernateIfIdle(otherPlaying = isPlaying && active != null && active != ProviderId.SPOTIFY)
+                    }
+                }
+            }
             updater.follow(coordinator)
-            val playlists = buildPlaylists(built, coordinator, scope)
+            val playlists = buildPlaylists(built, coordinator, scope, async = true)
             presence.start(coordinator)
             // MPRIS is a Linux bus name: Windows has no session bus, so there the media controls
             // are Windows' own (SMTC), opened on the window once it exists (below).
@@ -180,21 +205,26 @@ private fun windowRun(cli: Cli) {
  */
 private fun screenshotRun(cli: Cli) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val hosts = DesktopHosts(scope)
+    val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+    configureArtworkLoader(http)
+    val hosts = DesktopHosts(scope, chrome = ChromeLauncher(sharedHttp = http), http = http)
     val path = cli.screenshot ?: return
 
     val (coordinator, playlists) = runBlocking {
-        // Screenshots show the settled app: Chrome is given the head start a real run gets from
-        // working on the native providers first.
         hosts.refreshNativeSessions()
-        val chromeUp = runCatching { withContext(Dispatchers.IO) { hosts.start() } }.getOrDefault(false)
-        if (!chromeUp) System.err.println("valen: Spotify's Chrome is not running: ${hosts.startError ?: "unknown reason"}")
-        val built = buildProvidersOrNothing(hosts, scope)
+        if (cli.play?.provider == ProviderId.SPOTIFY) {
+            val chromeUp = runCatching { withContext(Dispatchers.IO) { hosts.start() } }.getOrDefault(false)
+            if (!chromeUp) System.err.println("valen: Spotify's Chrome is not running: ${hosts.startError ?: "unknown reason"}")
+        }
+        val built = buildProvidersOrNothing(hosts, scope, http)
         built.failures.forEach { (id, reason) -> System.err.println("valen: ${id.label} unavailable: $reason") }
         val coordinator = PlaybackCoordinator(
             built.providers, scope, settingsStore(),
             stats = ListeningStats(listeningStore()),
-            lyrics = desktopLyrics(built.providers),
+            lyrics = desktopLyrics(built.providers, http),
             offline = built.shelf,
             presence = DiscordPresence(scope),
             version = ValenBuild.VERSION,
@@ -227,8 +257,8 @@ private class Boot(
     val providers: ProviderSet,
 )
 
-private suspend fun buildProvidersOrNothing(hosts: DesktopHosts, scope: CoroutineScope): ProviderSet =
-    runCatching { buildProviders(hosts, scope) }
+private suspend fun buildProvidersOrNothing(hosts: DesktopHosts, scope: CoroutineScope, http: OkHttpClient): ProviderSet =
+    runCatching { buildProviders(hosts, scope, http) }
         .getOrElse {
             ProviderSet(
                 emptyList(),
@@ -278,8 +308,13 @@ private fun Starting(status: String) {
  * cannot be played here. Spotify counts as playable while its own session says it is connected;
  * the two native services need no account to play, only a built adapter.
  */
-private fun buildPlaylists(providers: ProviderSet, coordinator: PlaybackCoordinator, scope: CoroutineScope): PlaylistManager {
-    val library = PlaylistLibrary(playlistStore(), clock = { System.currentTimeMillis() })
+private fun buildPlaylists(
+    providers: ProviderSet,
+    coordinator: PlaybackCoordinator,
+    scope: CoroutineScope,
+    async: Boolean = false,
+): PlaylistManager {
+    val library = PlaylistLibrary(playlistStore(async = async), clock = { System.currentTimeMillis() })
     providers.attach(library)
     // "Offline": every song downloaded or kept whole by the song cache, while there is one.
     app.valen.core.OfflineList(coordinator, library, scope).start()
@@ -301,8 +336,8 @@ private fun buildPlaylists(providers: ProviderSet, coordinator: PlaybackCoordina
     )
 }
 
-private fun playlistStore(): PlaylistStore =
-    PlaylistStore(PlatformDirs.data.resolve("playlists.json").toFile())
+private fun playlistStore(async: Boolean = false): PlaylistStore =
+    PlaylistStore(PlatformDirs.data.resolve("playlists.json").toFile(), async = async)
 
 /**
  * Settings live where the desktop keeps them: `$XDG_CONFIG_HOME/valen/settings.json` on Linux,
@@ -312,8 +347,8 @@ private fun playlistStore(): PlaylistStore =
  * The listening counted for the profile's stats: `listening.json` in Valen's data folder, beside
  * the playlists.
  */
-private fun listeningStore(): ListeningStore =
-    ListeningStore(PlatformDirs.data.resolve("listening.json").toFile())
+private fun listeningStore(async: Boolean = false): ListeningStore =
+    ListeningStore(PlatformDirs.data.resolve("listening.json").toFile(), async = async)
 
-private fun settingsStore(): SettingsStore =
-    SettingsStore(PlatformDirs.config.resolve("settings.json").toFile())
+private fun settingsStore(async: Boolean = false): SettingsStore =
+    SettingsStore(PlatformDirs.config.resolve("settings.json").toFile(), async = async)

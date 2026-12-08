@@ -54,11 +54,12 @@ private class BytesUpload(private val bytes: ByteArray) : UploadDataProvider() {
 @RequiresApi(34)
 internal object PlatformStack {
     @Volatile private var engine: HttpEngine? = null
-    private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "valen-platform-http").apply { isDaemon = true } }
+    private val executor = Executors.newFixedThreadPool(4) { r -> Thread(r, "valen-platform-http").apply { isDaemon = true } }
+    private val timeouts = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "valen-platform-timeout").apply { isDaemon = true } }
 
     private fun engine(context: Context): HttpEngine =
         engine ?: synchronized(this) {
-            engine ?: HttpEngine.Builder(context).setEnableBrotli(true).build().also { engine = it }
+            engine ?: HttpEngine.Builder(context.applicationContext).setEnableBrotli(true).build().also { engine = it }
         }
 
     /**
@@ -72,11 +73,26 @@ internal object PlatformStack {
         method: String,
         headers: Headers,
         sent: String?,
+        followRedirects: Boolean = true,
         done: (code: Int, headers: List<Pair<String, String>>, text: String, protocol: String, failure: String?) -> Unit,
     ) {
         val out = ByteArrayOutputStream()
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val timeoutTask = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<*>?>(null)
+        fun complete(code: Int, respHeaders: List<Pair<String, String>>, text: String, protocol: String, failure: String?) {
+            if (!finished.compareAndSet(false, true)) return
+            timeoutTask.getAndSet(null)?.cancel(false)
+            done(code, respHeaders, text, protocol, failure)
+        }
         val callback = object : UrlRequest.Callback {
-            override fun onRedirectReceived(request: UrlRequest, info: UrlResponseInfo, newLocationUrl: String) = request.followRedirect()
+            override fun onRedirectReceived(request: UrlRequest, info: UrlResponseInfo, newLocationUrl: String) {
+                if (!followRedirects) {
+                    complete(info.httpStatusCode, info.headers.asList.map { it.key to it.value }, "", info.negotiatedProtocol, null)
+                    runCatching { request.cancel() }
+                    return
+                }
+                request.followRedirect()
+            }
 
             override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) = request.read(ByteBuffer.allocateDirect(32 * 1024))
 
@@ -90,12 +106,12 @@ internal object PlatformStack {
             }
 
             override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) =
-                done(info.httpStatusCode, info.headers.asList.map { it.key to it.value }, out.toString(Charsets.UTF_8.name()), info.negotiatedProtocol, null)
+                complete(info.httpStatusCode, info.headers.asList.map { it.key to it.value }, out.toString(Charsets.UTF_8.name()), info.negotiatedProtocol, null)
 
             override fun onFailed(request: UrlRequest, info: UrlResponseInfo?, error: HttpException) =
-                done(0, emptyList(), "", "", LoginDiagnostics.failureType(error.message))
+                complete(0, emptyList(), "", "", LoginDiagnostics.failureType(error.message))
 
-            override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) = done(0, emptyList(), "", "", "canceled")
+            override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) = complete(0, emptyList(), "", "", "canceled")
         }
         runCatching {
             val builder = engine(context).newUrlRequestBuilder(url, executor, callback).setHttpMethod(method)
@@ -105,7 +121,14 @@ internal object PlatformStack {
                 if (headers["Content-Type"] == null) builder.addHeader("Content-Type", "text/plain;charset=UTF-8")
                 builder.setUploadDataProvider(BytesUpload((sent ?: "").toByteArray()), executor)
             }
-            builder.build().start()
-        }.onFailure { done(0, emptyList(), "", "", LoginDiagnostics.failureType(it)) }
+            val request = builder.build()
+            timeoutTask.set(timeouts.schedule({
+                if (finished.compareAndSet(false, true)) {
+                    runCatching { request.cancel() }
+                    done(0, emptyList(), "", "", "timeout")
+                }
+            }, 20, java.util.concurrent.TimeUnit.SECONDS))
+            request.start()
+        }.onFailure { complete(0, emptyList(), "", "", LoginDiagnostics.failureType(it)) }
     }
 }

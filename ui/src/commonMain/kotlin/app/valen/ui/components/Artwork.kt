@@ -59,7 +59,14 @@ fun Artwork(
 ) {
     val context = LocalPlatformContext.current
     val reduced = LocalReducedMotion.current
-    val decodePx = decodeSize?.let { with(LocalDensity.current) { it.roundToPx().coerceAtLeast(1) } }
+    val decodePx = decodeSize?.let {
+        val raw = with(LocalDensity.current) { it.roundToPx().coerceAtLeast(1) }
+        when {
+            raw <= 128 -> 128
+            raw <= 320 -> 320
+            else -> 640
+        }
+    }
     val request = remember(url, animate, reduced, decodePx) {
         ImageRequest.Builder(context)
             .data(url?.let { artworkSource(it) })
@@ -83,6 +90,7 @@ fun Artwork(
                 image.toSmallPixelMap(MeasurePx)?.let { tonesFrom(it) }
             }
             ArtworkPalette.put(key, tones ?: ArtworkPalette.Neutral)
+            decoded = null
         }
     }
 

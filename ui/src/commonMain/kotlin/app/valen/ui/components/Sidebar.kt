@@ -268,11 +268,12 @@ fun Sidebar(
     }
 
     var hoveredSlot by remember { mutableStateOf<SidebarSlot?>(null) }
-    var pointer by remember { mutableStateOf<Offset?>(null) }
+    val pointerRef = remember { arrayOf<Offset?>(null) }
+    var pointerInsidePlaylists by remember { mutableStateOf(false) }
     var inGap by remember { mutableStateOf(false) }
 
     // If the mouse parks over a divider between sections, hold the lens briefly while crossing, then fade out.
-    LaunchedEffect(inGap, pointer) {
+    LaunchedEffect(inGap) {
         if (!inGap) return@LaunchedEffect
         delay(160L)
         hoveredSlot = null
@@ -280,13 +281,13 @@ fun Sidebar(
     }
 
     // When the playlist shelf scrolls underneath a stationary cursor, re-hit-test so the lens glides to the row under it.
-    LaunchedEffect(pointer, condensed, playlists) {
-        val pos = pointer ?: return@LaunchedEffect
+    LaunchedEffect(condensed, playlists) {
         snapshotFlow {
             val vp = geometry.viewportLocal()
             val layout = geometry.playlistListState?.layoutInfo
             Triple(vp, layout?.visibleItemsInfo?.firstOrNull()?.let { it.index to it.offset }, layout?.beforeContentPadding)
         }.collect { (vp, _, _) ->
+            val pos = pointerRef[0] ?: return@collect
             if (vp != null && pos.x in vp.left..vp.right && pos.y in vp.top..vp.bottom) {
                 hoveredSlot = geometry.hitTest(pos, playlistGapPx, tabGapPx, footerGapPx)
             }
@@ -410,9 +411,6 @@ fun Sidebar(
     }
 
     val hoveredPlaylistKey = (hoveredSlot as? SidebarSlot.Playlist)?.key
-    val pointerInsidePlaylists = pointer?.let { pos ->
-        geometry.viewportLocal()?.let { vp -> pos.x in vp.left..vp.right && pos.y in vp.top..vp.bottom }
-    } == true
 
     GlassSurface(
         shape = Radii.artworkShape,
@@ -433,12 +431,16 @@ fun Sidebar(
                             val change = event.changes.firstOrNull() ?: continue
                             if (change.type != PointerType.Mouse) continue
                             if (event.type == PointerEventType.Exit) {
-                                pointer = null
+                                pointerRef[0] = null
+                                pointerInsidePlaylists = false
                                 hoveredSlot = null
                                 inGap = false
                             } else {
                                 val pos = change.position
-                                pointer = pos
+                                pointerRef[0] = pos
+                                pointerInsidePlaylists = geometry.viewportLocal()?.let { vp ->
+                                    pos.x in vp.left..vp.right && pos.y in vp.top..vp.bottom
+                                } == true
                                 val hit = geometry.hitTest(pos, playlistGapPx, tabGapPx, footerGapPx)
                                 if (hit != null) {
                                     hoveredSlot = hit
@@ -498,7 +500,7 @@ fun Sidebar(
                             pinch = pinch,
                             bulge = activeBulge.value,
                             leadBias = leadBias,
-                            glint = pointer,
+                            glint = pointerRef[0],
                             clipViewport = if (settledActiveSlot is SidebarSlot.Playlist && !activeCrossing) geometry.viewportLocal() else null,
                         )
                     }

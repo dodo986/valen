@@ -575,19 +575,35 @@ internal class SpotifyRelay(
                 p.resolve(relayedAnswer());
               };
               window.fetch = function (input, init) {
-                const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : null);
-                const body = init && init.body;
-                const report = registered && !!url && reports.test(url) && typeof body === 'string' &&
-                  ((init && init.method) || 'GET').toUpperCase() === 'POST';
-                if (!url || !(relayed.test(url) || report) || notRelayed.test(url) || (body != null && typeof body !== 'string')) return original.apply(this, arguments);
+                const isReq = typeof Request !== 'undefined' && input instanceof Request;
+                const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : (isReq ? input.url : null));
+                let rawBody = init && init.body !== undefined ? init.body : null;
+                let body = null;
+                let binaryBody = false;
+                if (typeof rawBody === 'string') {
+                  body = rawBody;
+                } else if (rawBody != null) {
+                  if (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) {
+                    try { body = new TextDecoder('utf-8', { fatal: true }).decode(rawBody); }
+                    catch (e) { binaryBody = true; }
+                  } else {
+                    binaryBody = true;
+                  }
+                }
+                const method = (((init && init.method) || (isReq && input.method) || 'GET') + '').toUpperCase();
+                const report = registered && !!url && reports.test(url) && typeof body === 'string' && method === 'POST';
+                if (!url || !(relayed.test(url) || report) || notRelayed.test(url) || binaryBody || (isReq && rawBody == null && input.body != null)) {
+                  return original.apply(this, arguments);
+                }
                 if (window.__valenDirect && command.test(url)) return direct(url, init);
+                const merged = new Headers(isReq ? input.headers : undefined);
+                if (init && init.headers) new Headers(init.headers).forEach((v, k) => merged.set(k, v));
                 const headers = {};
-                new Headers((init && init.headers) || {}).forEach((v, k) => { headers[k] = v; });
-                const method = ((init && init.method) || 'GET').toUpperCase();
+                merged.forEach((v, k) => { headers[k] = v; });
                 return new Promise((resolve, reject) => {
                   const id = ++seq;
                   pending.set(id, { resolve, reject, url, init, method });
-                  window.$CHANNEL.postMessage(JSON.stringify({ id, doc, url, method, headers, body: body == null ? null : body }));
+                  window.$CHANNEL.postMessage(JSON.stringify({ id, doc, url, method, headers, body }));
                 });
               };
             })();

@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -169,10 +170,14 @@ class NativePlayback(
                 failOnce(track, s.positionMs, s.error ?: "${track.provider.label} stopped sending the song")
                 return
             }
-        } else if (s.ended && sounded && known && s.positionMs < duration - EARLY_END_MS &&
+        } else if (s.ended && sounded && known && !isPreview && s.positionMs < duration - EARLY_END_MS &&
             !reopenNearEnd && recoveries < MAX_RECOVERIES
         ) {
             // An early end: the connection closed before the song was over.
+            if (fromDisk) {
+                fromDisk = false
+                cache?.forget(keyOf(track))
+            }
             recover(track, s.positionMs)
             return
         }
@@ -220,7 +225,7 @@ class NativePlayback(
                 val stream = streamFor(idOf(track), fresh = true).copy(cacheKey = keyOf(track))
                 handing.withLock {
                     if (gen != generation.get() || current !== track) return@withLock
-                    synchronized(publishing) { reopenedAt = at; fromDisk = false }
+                    synchronized(publishing) { reopenedAt = at; fromDisk = false; isPreview = stream.preview }
                     player.play(stream.withDurationOf(track), at)
                 }
             } catch (e: CancellationException) {
@@ -243,6 +248,8 @@ class NativePlayback(
             }
         }
     }
+
+    @Volatile private var isPreview = false
 
     suspend fun play(track: Track, startMs: Long) {
         val gen = generation.incrementAndGet()
@@ -280,7 +287,21 @@ class NativePlayback(
             // A song kept on disk needs no lookup and no network: it starts at once.
             val offline = cache?.offline(key)
             val (stream, kept) = if (offline != null) offline to true else try {
-                streamOf(id).let { (s, k) -> s.copy(cacheKey = key) to k }
+                var lastErr: Exception? = null
+                var resolved: Pair<ResolvedStream, Boolean>? = null
+                for (attempt in 0..1) {
+                    if (gen != generation.get()) return
+                    try {
+                        resolved = withTimeout(15_000L) { streamOf(id).let { (s, k) -> s.copy(cacheKey = key) to k } }
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastErr = e
+                        if (attempt == 0 && gen == generation.get()) delay(500L)
+                    }
+                }
+                resolved ?: throw (lastErr ?: IllegalStateException("${track.provider.label} could not play this song"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -297,7 +318,7 @@ class NativePlayback(
             try {
                 handing.withLock {
                     if (gen != generation.get()) return
-                    synchronized(publishing) { fromKept = kept; fromDisk = offline != null }
+                    synchronized(publishing) { fromKept = kept; fromDisk = offline != null; isPreview = stream.preview }
                     try {
                         player.play(stream.withDurationOf(track, fromCache = offline != null), at)
                         if (offline == null && mayCache(track, stream)) cache?.keep(key, stream, playing = true)
@@ -375,6 +396,8 @@ class NativePlayback(
 
     suspend fun pause() {
         pausedAt = clock()
+        recovery?.cancel()
+        recovering = false
         player.pause()
     }
 

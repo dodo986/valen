@@ -116,9 +116,9 @@ class ExoStreamCache(
             writers[key] = writer
             try {
                 writer.cache()
-            } catch (e: java.io.IOException) {
-                // Asking past the end of a file whose length was a whole number of ranges.
-                if (position > 0 && cache.getCachedBytes(key, position, CHUNK_BYTES) == 0L && e !is java.io.InterruptedIOException) break
+            } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                // HTTP 416 past the end of a file whose length was a whole number of ranges.
+                if (e.responseCode == 416 && position > 0 && cache.getCachedBytes(key, position, CHUNK_BYTES) == 0L) break
                 throw e
             } finally {
                 writers.remove(key, writer)

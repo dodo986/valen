@@ -21,13 +21,14 @@ fun configureArtworkLoader(context: Context, http: OkHttpClient) {
         ImageLoader.Builder(ctx)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(ctx, 0.25)
+                    .maxSizePercent(ctx, 0.12)
+                    .weakReferencesEnabled(false)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(app.cacheDir, "artwork"))
-                    .maxSizeBytes(120L * 1024 * 1024)
+                    .maxSizeBytes(80L * 1024 * 1024)
                     .build()
             }
             .components {

@@ -110,7 +110,7 @@ internal class LoginTransport(private val view: WebView, private val cookieJar: 
         }
         Log.i(TAG, "sign-in transport: $step")
         if (android.os.Build.VERSION.SDK_INT >= 34) {
-            PlatformStack.fetch(view.context, url, method, request.headers, m.optString("body")) { code, headers, text, _, failure ->
+            PlatformStack.fetch(view.context, url, method, request.headers, m.optString("body"), followRedirects = false) { code, headers, text, _, failure ->
                 report(step, code, failure)
                 finish(id, doc, code, text, setCookies(headers))
             }

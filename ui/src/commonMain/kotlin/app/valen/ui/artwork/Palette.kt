@@ -206,6 +206,8 @@ object ArtworkPalette {
     val Neutral = ArtworkTones(Fallback, Fallback, Fallback, black = true)
 
     private val cache = mutableStateMapOf<String, ArtworkTones>()
+    private val order = ArrayDeque<String>()
+    private const val MAX_CACHE_ENTRIES = 128
 
     /**
      * Whether a cover's own colour reaches the screen. Off (the default black and pink), every
@@ -226,10 +228,16 @@ object ArtworkPalette {
     /** The value was computed elsewhere (the artwork composable) and is being handed over. */
     fun put(url: String, tones: ArtworkTones) {
         cache[url] = tones
+        order.remove(url)
+        order.addLast(url)
+        while (order.size > MAX_CACHE_ENTRIES) {
+            cache.remove(order.removeFirst())
+        }
     }
 
     fun clear() {
         cache.clear()
+        order.clear()
     }
 }
 
@@ -255,6 +263,9 @@ fun rememberSettledTones(url: String?): ArtworkTones {
         kotlinx.coroutines.delay(app.valen.ui.theme.Motion.ToneWaitMs)
         waited = true
     }
-    if (known || waited) last = now
-    return last
+    val resolved = if (known || waited) now else last
+    androidx.compose.runtime.SideEffect {
+        if (known || waited) last = now
+    }
+    return resolved
 }

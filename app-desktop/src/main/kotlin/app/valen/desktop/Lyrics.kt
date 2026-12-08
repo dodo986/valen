@@ -25,7 +25,7 @@ import java.nio.file.Paths
  * MLX, LRC or plain text, read by its extension) ahead of the real sources, and keeps nothing,
  * so a screenshot can show word-timed lyrics without a Lyprio key.
  */
-internal fun desktopLyrics(providers: List<MusicProvider>): LyricsBook {
+internal fun desktopLyrics(providers: List<MusicProvider>, http: OkHttpClient = OkHttpClient()): LyricsBook {
     val setup = PlatformDirs.config.resolve("lyprio.json")
     if (LyricsSetup.lyprioMisconfigured(configFile = setup)) {
         System.err.println("valen: Lyprio is named but its address or key is not usable (https, and a base64 key of 32 bytes); keeping the other lyrics sources")
@@ -33,7 +33,7 @@ internal fun desktopLyrics(providers: List<MusicProvider>): LyricsBook {
     // Spotify's own lyrics for a signed-in account, between Lyprio and LRCLIB.
     val services = providers.filter { it is LyricsCatalog }.map { ServiceLyrics(it.id.label, it as LyricsCatalog) }
     val sources = LyricsSetup.sources(
-        OkHttpClient(),
+        http,
         LyricsSetup.lyprio(configFile = setup, builtUrl = LyprioBuild.URL, builtKey = LyprioBuild.KEY),
         services,
     )

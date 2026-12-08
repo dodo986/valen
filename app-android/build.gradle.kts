@@ -88,8 +88,6 @@ dependencies {
     implementation(project(":core"))
     implementation(project(":ui"))
     implementation(project(":providers:spotify"))
-    implementation(project(":providers:ytmusic"))
-    implementation(project(":providers:soundcloud"))
     implementation(project(":providers:native"))
     implementation(project(":providers:lyrics"))
     implementation(project(":libs:update"))

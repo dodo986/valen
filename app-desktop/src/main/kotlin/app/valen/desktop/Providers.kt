@@ -32,7 +32,9 @@ import app.valen.audio.FfplayPlayer
 import app.valen.audio.NativePlayback
 import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
+import app.valen.audio.StreamFetcher
 import app.valen.audio.YoutubeAudio
+import okhttp3.OkHttpClient
 import app.valen.core.Track
 import app.valen.core.PlatformDirs
 import app.valen.core.PlaylistLibrary
@@ -95,19 +97,23 @@ class ProviderSet(
  * [RetryingProvider]: pressing Retry starts Chrome again and, when that works, builds the real
  * adapter in place, so the button is not decorative.
  */
-suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): ProviderSet {
+suspend fun buildProviders(
+    hosts: DesktopHosts,
+    scope: CoroutineScope,
+    http: OkHttpClient = hosts.http,
+): ProviderSet {
     val providers = ArrayList<MusicProvider>(3)
     val failures = LinkedHashMap<ProviderId, String>()
-    val youtube = YoutubeAudio()
+    val youtube = YoutubeAudio(http)
     // Renewed SoundCloud sessions persist directly in DesktopSessionStore (no browser required).
-    val soundcloud = SoundcloudAudio(persist = {
+    val soundcloud = SoundcloudAudio(http, persist = {
         hosts.sessions.saveSoundCloudTokens(it.accessToken, it.refreshToken)
         hosts.setSoundCloudSession(it.accessToken, it.refreshToken)
     })
     // Songs kept on disk for both native services: a song heard before, or the one up next,
     // plays from the file with no lookup and no network.
     val cacheDir = PlatformDirs.cache.resolve("audio").toFile()
-    val songs = DiskAudioCache(cacheDir, DiskAudioCache.budget(cacheDir, SONG_CACHE_BYTES))
+    val songs = DiskAudioCache(cacheDir, DiskAudioCache.budget(cacheDir, SONG_CACHE_BYTES), http = http)
     val builders = listOf(
         Builder(
             id = ProviderId.SPOTIFY,
@@ -119,7 +125,8 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
             // Its browser is headless and invisible, so there is nothing alarming to show while
             // it comes up; the tile reads "Not connected" for the moment it takes.
             quiet = true,
-            build = { buildSpotify(hosts, scope) },
+            build = { buildSpotify(hosts, scope, http) },
+            hibernate = { hosts.hibernateBrowser() },
         ),
         Builder(
             id = ProviderId.YOUTUBE_MUSIC,
@@ -127,12 +134,15 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
             unavailable = "YouTube Music did not start",
             build = {
                 val playback = NativePlayback(sink(scope), scope, cache = songs) { id, quality -> youtube.resolve(id, quality) }
+                val ytmCookies: suspend () -> String? = {
+                    hosts.sessions.youtubeCookies() ?: hosts.cookiesFor(YtMusicSignIn.ORIGIN)
+                }
                 YtmusicNativeProvider(
                     hosts.ytMusicSignIn,
                     playback,
                     scope,
                     // The account's playlists live in DesktopSessionStore; never launches Chrome.
-                    cookies = { hosts.sessions.youtubeCookies() ?: hosts.cookiesFor(YtMusicSignIn.ORIGIN) },
+                    cookies = ytmCookies,
                     // The saved sign-in is a copy of the person's browser's cookies, which Google
                     // retires as that browser rotates its own: a refused copy is replaced from the
                     // browser (silently) before anyone is asked to sign in again.
@@ -140,6 +150,7 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
                         override suspend fun renew(): Boolean = hosts.ytMusicSignIn.renew()
                         override suspend fun expired() = hosts.ytMusicSignIn.expire()
                     },
+                    accountHttp = http,
                 )
             },
         ),
@@ -184,6 +195,7 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
                 onConnect = { hosts.spotifySignIn.connect() },
                 onDisconnect = { hosts.spotifySignIn.disconnect() },
                 externalSession = hosts.spotifySignIn.state,
+                hibernate = builder.hibernate,
             )
             providers += chosen
         } else {
@@ -236,6 +248,8 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
                     else -> throw IllegalStateException("${copy.provider.label} songs are not downloaded")
                 }
             },
+            fetcher = StreamFetcher(http = http, rangeBytes = DiskShelf.RANGE_BYTES),
+            http = http,
         )
     }.onFailure { System.err.println("valen: downloads unavailable: ${it.message}") }.getOrNull()
     val localSongs = AtomicReference<() -> List<Track>> { emptyList() }
@@ -245,11 +259,6 @@ suspend fun buildProviders(hosts: DesktopHosts, scope: CoroutineScope): Provider
         known = { localSongs.get()() },
         musicFolder = PlatformDirs.music.toFile(),
     )
-
-    // Spotify's engine is headless, so warming it costs nothing on screen: the service is ready
-    // (and its account shown) by the time the window has drawn. A machine without a browser just
-    // leaves the tile saying so.
-    scope.launch { (providers.firstOrNull { it.id == ProviderId.SPOTIFY } as? RetryingProvider)?.warm() }
 
     return ProviderSet(providers, failures, shelf, localSongs)
 }
@@ -280,6 +289,8 @@ private class Builder(
     val alive: suspend () -> Boolean = { true },
     /** Start from "not connected" rather than an error, for a host that is started silently. */
     val quiet: Boolean = false,
+    /** Hibernates the underlying host when idle. */
+    val hibernate: (suspend () -> Boolean)? = null,
 )
 
 /**
@@ -297,9 +308,9 @@ private suspend fun soundCloudSession(hosts: DesktopHosts): SoundcloudSession? {
 }
 
 /** The Spotify Web Player tab and the bridge the adapter expects after every page load. */
-private suspend fun buildSpotify(hosts: DesktopHosts, scope: CoroutineScope): MusicProvider {
+private suspend fun buildSpotify(hosts: DesktopHosts, scope: CoroutineScope, http: OkHttpClient): MusicProvider {
     val host = hosts.spotify()
-    val provider = SpotifyProvider(host, hosts.spotifySignIn, scope)
+    val provider = SpotifyProvider(host, hosts.spotifySignIn, scope, http = http)
     provider.api.player.reloadHost = {
         provider.api.onPageStarting()
         host.reload()
@@ -351,6 +362,7 @@ internal class RetryingProvider(
     private val onConnect: (suspend () -> Unit)? = null,
     private val onDisconnect: (suspend () -> Unit)? = null,
     private val externalSession: StateFlow<SessionState>? = null,
+    private val hibernate: (suspend () -> Boolean)? = null,
 ) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog {
 
     override val provider: ProviderId get() = id
@@ -375,6 +387,8 @@ internal class RetryingProvider(
 
     /** The browser generation [delegate] was built against; null when nothing is attached. */
     @Volatile private var attachedTo: Int? = null
+    @Volatile private var hibernated: Boolean = false
+    @Volatile private var lastActivityMs: Long = System.currentTimeMillis()
 
     /** What to restart if the browser dies under a song: pressing play brings it back. */
     @Volatile private var lastTrack: Track? = null
@@ -415,7 +429,7 @@ internal class RetryingProvider(
                 while (isActive) {
                     delay(pollMs)
                     val current = delegate
-                    if (current == null) {
+                    if (current == null || hibernated) {
                         misses = 0
                         continue
                     }
@@ -459,8 +473,37 @@ internal class RetryingProvider(
     private fun reasonNow(): String =
         (_session.value as? SessionState.Unavailable)?.reason ?: "${id.label} is not available"
 
+    /** Hibernates the underlying browser if Spotify has been idle or another provider is playing. */
+    suspend fun hibernateIfIdle(otherPlaying: Boolean) {
+        val stopHost = hibernate ?: return
+        val current = delegate ?: return
+        if (hibernated) return
+        val snap = _player.value
+        if (snap?.isPlaying == true) {
+            lastActivityMs = System.currentTimeMillis()
+            return
+        }
+        val idleFor = System.currentTimeMillis() - lastActivityMs
+        val threshold = if (otherPlaying) OTHER_PROVIDER_HIBERNATE_MS else IDLE_HIBERNATE_MS
+        if (idleFor < threshold) return
+        lock.withLock {
+            if (delegate !== current || hibernated) return@withLock
+            if (_player.value?.isPlaying == true) return@withLock
+            hibernated = true
+            runCatching { current.close() }
+            detach()
+            delegate = null
+            attachedTo = null
+            _player.value = null
+            _session.value = externalSession?.value ?: _session.value
+            runCatching { stopHost() }
+        }
+    }
+
     /** The adapter, built on first use; null (with [session] saying why) when it still cannot be. */
     private suspend fun ready(): MusicProvider? {
+        hibernated = false
+        lastActivityMs = System.currentTimeMillis()
         val current = delegate
         if (current != null) {
             // A browser replaced under the adapter — a sign-in turned the headless engine into a
@@ -520,6 +563,7 @@ internal class RetryingProvider(
             scope.launch {
                 built.player.collect { snapshot ->
                     _player.value = snapshot
+                    if (snapshot?.isPlaying == true) lastActivityMs = System.currentTimeMillis()
                     val track = snapshot?.track
                     if (track != null) {
                         lastTrack = track
@@ -724,3 +768,5 @@ internal class RetryingProvider(
 
 /** The most the desktop keeps of songs on disk (about 750 songs). */
 private const val SONG_CACHE_BYTES = 3L * 1024 * 1024 * 1024
+private const val IDLE_HIBERNATE_MS = 180_000L
+private const val OTHER_PROVIDER_HIBERNATE_MS = 60_000L

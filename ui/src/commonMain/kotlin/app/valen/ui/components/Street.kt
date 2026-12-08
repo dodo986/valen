@@ -36,7 +36,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
@@ -633,26 +633,33 @@ fun Modifier.taped(key: Any?, already: Boolean = false): Modifier {
     // [already]: a poster found again (going back) still has the tape it was put up with.
     val slap = remember(key) { Animatable(if (reduced || already) 1f else 0f) }
     LaunchedEffect(key) { if (!reduced && slap.value < 1f) slap.animateTo(1f, tween(Motion.KineticMs, delayMillis = Motion.EnterMs, easing = Motion.Kinetic)) }
-    return drawWithContent {
-        drawContent()
-        val p = slap.value
-        if (p <= 0f) return@drawWithContent
+    return drawWithCache {
         val length = (size.minDimension * 0.24f).coerceIn(48.dp.toPx(), 120.dp.toPx())
         val width = length * 0.34f
         val inX = length * 0.16f
         val inY = length * 0.08f
-        val corners = listOf(Offset(inX, inY) to -38f, Offset(size.width - inX, inY) to 38f)
-        corners.forEachIndexed { n, (at, angle) ->
+        val c0 = Offset(inX, inY)
+        val c1 = Offset(size.width - inX, inY)
+        val p0 = tapePath(c0, length, width, key.hashCode())
+        val p1 = tapePath(c1, length, width, key.hashCode() + 1)
+        val corners = listOf(Triple(c0, -38f, p0), Triple(c1, 38f, p1))
+        onDrawWithContent {
+            drawContent()
+            val p = slap.value
+            if (p <= 0f) return@onDrawWithContent
+            val alphaScale = p.coerceAtMost(1f)
             val s = 1.35f - 0.35f * p
-            rotate(angle, pivot = at) {
-                scale(s, s, pivot = at) {
-                    drawPath(tapePath(at, length, width, key.hashCode() + n), ValenColors.Tape.copy(alpha = ValenColors.Tape.alpha * p.coerceAtMost(1f)))
-                    drawLine(
-                        ValenColors.Tape.copy(alpha = 0.18f * p.coerceAtMost(1f)),
-                        Offset(at.x - length / 2f, at.y - width * 0.18f),
-                        Offset(at.x + length / 2f, at.y - width * 0.18f),
-                        strokeWidth = width * 0.12f,
-                    )
+            for ((at, angle, path) in corners) {
+                rotate(angle, pivot = at) {
+                    scale(s, s, pivot = at) {
+                        drawPath(path, ValenColors.Tape.copy(alpha = ValenColors.Tape.alpha * alphaScale))
+                        drawLine(
+                            ValenColors.Tape.copy(alpha = 0.18f * alphaScale),
+                            Offset(at.x - length / 2f, at.y - width * 0.18f),
+                            Offset(at.x + length / 2f, at.y - width * 0.18f),
+                            strokeWidth = width * 0.12f,
+                        )
+                    }
                 }
             }
         }

@@ -394,10 +394,23 @@ private fun MixRow(index: Int, track: Track) {
 @Composable
 fun MixCover(picture: String?, name: String, working: Boolean, size: Dp, modifier: Modifier = Modifier) {
     val reduced = LocalReducedMotion.current
-    val loop = rememberInfiniteTransition(label = "mixCover")
-    val drift by loop.animateFloat(0f, 1f, infiniteRepeatable(tween(14_000, easing = LinearEasing), RepeatMode.Restart), label = "drift")
-    val spin by loop.animateFloat(0f, 360f, infiniteRepeatable(tween(1_800, easing = LinearEasing), RepeatMode.Restart), label = "spin")
-    val out by animateFloatAsState(if (working && !reduced) 1f else 0f, Motion.liquid(), label = "recordOut")
+    val drift = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val spin = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val animating = working && !reduced && picture == null
+    LaunchedEffect(animating) {
+        if (!animating) return@LaunchedEffect
+        var lastNs = -1L
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { now ->
+                if (lastNs < 0L) lastNs = now
+                val dtMs = (now - lastNs) / 1_000_000f
+                lastNs = now
+                drift.floatValue = (drift.floatValue + dtMs / 14_000f) % 1f
+                spin.floatValue = (spin.floatValue + dtMs * 360f / 1_800f) % 360f
+            }
+        }
+    }
+    val outState = animateFloatAsState(if (working && !reduced) 1f else 0f, Motion.liquid(), label = "recordOut")
     val primary = ValenColors.Primary
     val container = ValenColors.Container
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
@@ -406,8 +419,9 @@ fun MixCover(picture: String?, name: String, working: Boolean, size: Dp, modifie
             Modifier
                 .size(size * 0.92f)
                 .graphicsLayer {
+                    val out = outState.value
                     translationX = out * this.size.width * 0.42f
-                    rotationZ = if (working && !reduced) spin else 0f
+                    rotationZ = if (working && !reduced) spin.floatValue else 0f
                     alpha = if (out > 0.01f) 1f else 0f
                 }
                 .drawBehind {
@@ -419,11 +433,14 @@ fun MixCover(picture: String?, name: String, working: Boolean, size: Dp, modifie
                     drawLine(Color.White.copy(alpha = 0.18f), center, Offset(center.x + r * 0.9f, center.y), strokeWidth = 2.dp.toPx())
                 },
         )
-        val breathe = if (working && !reduced) 1f + 0.02f * sin(drift * 2f * PI.toFloat() * 8f) else 1f
         Box(
             Modifier
                 .size(size)
-                .graphicsLayer { scaleX = breathe; scaleY = breathe }
+                .graphicsLayer {
+                    val breathe = if (working && !reduced) 1f + 0.02f * sin(drift.floatValue * 2f * PI.toFloat() * 8f) else 1f
+                    scaleX = breathe
+                    scaleY = breathe
+                }
                 .clip(Radii.artworkShape)
                 .background(container),
         ) {
@@ -434,7 +451,7 @@ fun MixCover(picture: String?, name: String, working: Boolean, size: Dp, modifie
                     Modifier
                         .fillMaxSize()
                         .drawBehind {
-                            val a = drift * 2f * PI.toFloat()
+                            val a = drift.floatValue * 2f * PI.toFloat()
                             for (k in 0..2) {
                                 val c = Offset(
                                     this.size.width * (0.5f + 0.32f * cos(a + k * 2.1f)),

@@ -101,4 +101,19 @@ class AdScheduleTest {
             assertTrue(!AdSchedule.isAdTrack(Json.parseToJsonElement(song).jsonObject), song)
         }
     }
+
+    @Test fun `dueIn falls back to initial_state_ref when updated_state_ref is absent`() {
+        val initialOnly = """
+            {"state_machine":{"tracks":[
+                {"content_type":"TRACK","metadata":{"uri":"spotify:track:InitSong"}},
+                {"content_type":"AD","metadata":{"uri":"spotify:ad:1"}},
+                {"content_type":"TRACK","metadata":{"uri":"spotify:track:AfterInit"}}
+            ],"states":[
+                {"track":0,"track_uid":"u1","transitions":{"advance":{"state_index":1},"skip_next":{"state_index":1},"show_next":{"state_index":2}}},
+                {"track":1,"transitions":{"advance":{"state_index":2}}},
+                {"track":2,"transitions":{}}
+            ]},"initial_state_ref":{"state_index":0,"paused":false}}
+        """.trimIndent()
+        assertEquals(AdSchedule.Due("u1", "spotify:track:InitSong", "spotify:track:AfterInit"), AdSchedule.dueIn(initialOnly))
+    }
 }

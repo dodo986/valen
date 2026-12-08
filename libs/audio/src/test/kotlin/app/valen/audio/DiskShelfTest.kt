@@ -232,7 +232,7 @@ class DiskShelfTest {
         assertEquals("AC_DC", DiskShelf.clean("AC/DC"))
         assertEquals("hidden", DiskShelf.clean("..hidden"))
         assertEquals(
-            "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj",
+            "https://lh3.googleusercontent.com/abc=w640-h640-l90-rj",
             DiskShelf.largest("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj"),
         )
         assertEquals("https://i1.sndcdn.com/artworks-1-t500x500.jpg", DiskShelf.largest("https://i1.sndcdn.com/artworks-1-large.jpg"))

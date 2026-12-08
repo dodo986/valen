@@ -75,6 +75,8 @@ import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import app.valen.ui.theme.timeStyle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private const val DebounceMs = 320L
@@ -110,13 +112,15 @@ fun SearchScreen(
 ) {
     val scope = LocalAppScope.current
     val chrome = LocalChrome.current
-    val settings by coordinator.settings.collectAsState()
+    val priority by remember(coordinator) {
+        coordinator.settings.map { it.priority }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.priority)
     val snapshot by coordinator.nowPlaying.collectAsState()
     val queue by coordinator.queue.collectAsState()
     val focus = remember { FocusRequester() }
 
     val trimmed = state.query.trim()
-    val question = Triple(trimmed, state.enabled, settings.priority)
+    val question = Triple(trimmed, state.enabled, priority)
     LaunchedEffect(question) {
         when {
             trimmed.isEmpty() -> {
@@ -130,7 +134,7 @@ fun SearchScreen(
             state.answered != question -> {
                 state.answer = null
                 delay(DebounceMs)
-                state.answer = coordinator.unifiedSearch(trimmed, state.enabled, settings.priority)
+                state.answer = coordinator.unifiedSearch(trimmed, state.enabled, priority)
                 state.answered = question
             }
         }
@@ -215,7 +219,7 @@ fun SearchScreen(
             val answer = state.answer
             when {
                 trimmed.isEmpty() -> SearchIntro(
-                    order = coordinator.priorityOrder(settings.priority),
+                    order = coordinator.priorityOrder(priority),
                     onOpenSettings = onOpenSettings,
                 )
 

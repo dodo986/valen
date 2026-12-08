@@ -1,6 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.core
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -9,6 +17,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Atomic, backup-recovering JSON file storage.
@@ -216,5 +226,54 @@ class SafeJsonFile(
                 }
             }
         }
+    }
+}
+
+/**
+ * Coalescing background writer for [SafeJsonFile]: UI/ticker callers enqueue a snapshot encoder
+ * without blocking on `fsync()`, and rapid updates collapse so only the latest state is serialized
+ * and written on a single-lane IO dispatcher.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class AsyncJsonWriter(private val file: SafeJsonFile) {
+    private val pending = AtomicReference<(() -> String)?>(null)
+    private val scheduled = AtomicBoolean(false)
+    private val writeMutex = Mutex()
+
+    fun enqueue(encode: () -> String) {
+        pending.set(encode)
+        scheduleDrain()
+    }
+
+    private fun scheduleDrain() {
+        if (!scheduled.compareAndSet(false, true)) return
+        ioScope.launch {
+            try {
+                drain()
+            } finally {
+                scheduled.set(false)
+                if (pending.get() != null) scheduleDrain()
+            }
+        }
+    }
+
+    private suspend fun drain() {
+        writeMutex.withLock {
+            while (true) {
+                val fn = pending.getAndSet(null) ?: break
+                runCatching { file.save(fn()) }.onFailure {
+                    System.err.println("valen: could not save ${file.file.name}: ${it.message}")
+                }
+            }
+        }
+    }
+
+    /** Blocks until any queued write finishes. Call from background shutdown/onStop hooks. */
+    fun flush() {
+        runBlocking(Dispatchers.IO) { drain() }
+    }
+
+    private companion object {
+        val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     }
 }

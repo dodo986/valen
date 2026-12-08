@@ -128,13 +128,16 @@ class PlaylistStore private constructor(
     private val file: SafeJsonFile?,
     private val read: () -> String?,
     private val write: (String) -> Unit,
+    async: Boolean = false,
 ) {
+    private val asyncWriter = if (async && file != null) AsyncJsonWriter(file) else null
+
     constructor(
         read: () -> String?,
         write: (String) -> Unit,
-    ) : this(file = null, read = read, write = write)
+    ) : this(file = null, read = read, write = write, async = false)
 
-    constructor(file: File) : this(file = SafeJsonFile(file), read = { null }, write = {})
+    constructor(file: File, async: Boolean = false) : this(file = SafeJsonFile(file), read = { null }, write = {}, async = async)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -159,6 +162,11 @@ class PlaylistStore private constructor(
     }
 
     fun save(playlists: List<Playlist>) {
+        val writer = asyncWriter
+        if (writer != null) {
+            writer.enqueue { json.encodeToString(PlaylistFile(playlists = playlists)) }
+            return
+        }
         val encoded = json.encodeToString(PlaylistFile(playlists = playlists))
         val target = file
         if (target != null) {
@@ -168,6 +176,10 @@ class PlaylistStore private constructor(
         } else {
             runCatching { write(encoded) }
         }
+    }
+
+    fun flush() {
+        asyncWriter?.flush()
     }
 }
 

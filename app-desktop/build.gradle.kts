@@ -247,8 +247,12 @@ compose.desktop {
             // keeps at most 30 % of it free, and two collector threads are plenty.
             // Resident memory: 455 MB → 396 MB in the same capture, and it no longer creeps.
             "-XX:+UseG1GC",
-            "-Xmx1g",
-            "-XX:G1PeriodicGCInterval=5000",
+            "-Xms32m",
+            "-Xmx384m",
+            "-XX:MaxMetaspaceSize=160m",
+            "-XX:ReservedCodeCacheSize=64m",
+            "-XX:MaxDirectMemorySize=128m",
+            "-XX:G1PeriodicGCInterval=15000",
             "-XX:MinHeapFreeRatio=10",
             "-XX:MaxHeapFreeRatio=30",
             "-XX:ParallelGCThreads=2",
@@ -274,7 +278,7 @@ compose.desktop {
             // The Chrome launcher probes the DevTools port with java.net.http, which the
             // trimmed runtime leaves out too (NoClassDefFoundError: java/net/http/HttpClient).
             // java.sql is the JVM's own reader of a browser's cookie store.
-            modules("jdk.security.auth", "java.net.http", "java.sql")
+            modules("jdk.security.auth", "java.sql")
             vendor = "Valen"
             copyright = "© 2026 Valen contributors. GPL-3.0-only."
             licenseFile.set(rootProject.file("LICENSE"))

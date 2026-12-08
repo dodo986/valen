@@ -194,12 +194,12 @@ class MprisService(
         // org.mpris.MediaPlayer2.Player
         override fun Next() { scope.launch { coordinator.next() } }
         override fun Previous() { scope.launch { coordinator.previous() } }
-        override fun Pause() { scope.launch { if (coordinator.snapshot.value?.isPlaying == true) coordinator.toggle() } }
-        override fun Play() { scope.launch { if (coordinator.snapshot.value?.isPlaying != true) coordinator.toggle() } }
+        override fun Pause() { scope.launch { coordinator.pause() } }
+        override fun Play() { scope.launch { coordinator.resume() } }
         override fun PlayPause() { scope.launch { coordinator.toggle() } }
         override fun Stop() {
             scope.launch {
-                if (coordinator.snapshot.value?.isPlaying == true) coordinator.toggle()
+                coordinator.pause()
                 coordinator.seek(0)
             }
         }
@@ -251,7 +251,7 @@ class MprisService(
                     "Metadata" to variant(metadataOf(snap?.track), "a{sv}"),
                     "Position" to variant(livePositionUs(), "x"),
                     "Volume" to number((snap?.volume ?: coordinator.settings.value.volume).toDouble()),
-                    "Rate" to number(1.0),
+                    "Rate" to number(coordinator.settings.value.sound.effective().speed.toDouble()),
                     "MinimumRate" to number(1.0),
                     "MaximumRate" to number(1.0),
                     "LoopStatus" to text("None"),

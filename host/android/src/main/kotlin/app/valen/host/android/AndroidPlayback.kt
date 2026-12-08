@@ -29,11 +29,16 @@ object AndroidPlayback {
         fun next()
         fun previous()
         fun seek(positionMs: Long)
+        fun skipToIndex(index: Int) {}
     }
 
     /** Set once by the app's runtime; the coordinator behind it. */
     @Volatile
     var controls: Controls? = null
+
+    /** Shared OkHttp client for notification artwork fetches. */
+    @Volatile
+    var http: okhttp3.OkHttpClient? = null
 
     @Volatile
     internal var current: PlayerSnapshot? = null

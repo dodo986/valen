@@ -306,8 +306,12 @@ internal class DesktopUpdater(val updates: app.valen.update.GithubUpdater) {
     }
 }
 
-internal fun desktopUpdater(scope: kotlinx.coroutines.CoroutineScope, quit: () -> Unit): DesktopUpdater {
-    val http = okhttp3.OkHttpClient.Builder()
+internal fun desktopUpdater(
+    scope: kotlinx.coroutines.CoroutineScope,
+    rootHttp: okhttp3.OkHttpClient = okhttp3.OkHttpClient(),
+    quit: () -> Unit,
+): DesktopUpdater {
+    val http = rootHttp.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

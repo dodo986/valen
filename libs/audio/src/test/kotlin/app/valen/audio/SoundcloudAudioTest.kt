@@ -38,4 +38,44 @@ class SoundcloudAudioTest {
         // A row without its streams listed is resolved when played, not judged here.
         assertFalse(audio.protectedOnly(Json.parseToJsonElement("""{"kind":"track","id":1,"title":"t"}""")))
     }
+
+    @Test
+    fun `repeated 401 answers fail cleanly without infinite recursion`() = kotlinx.coroutines.runBlocking {
+        var calls = 0
+        val http = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                calls++
+                val req = chain.request()
+                val url = req.url.toString()
+                if (url == SoundcloudAudio.HOME) {
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"hydratable":"apiClient","data":{"id":"QhVEWrrJKvW4uSU5u5EoI0FTXYUGzy5k","isExpiring":true}}""".let {
+                            okhttp3.ResponseBody.create(null, it)
+                        })
+                        .build()
+                } else {
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(401)
+                        .message("Unauthorized")
+                        .body(okhttp3.ResponseBody.create(null, ""))
+                        .build()
+                }
+            }
+            .build()
+        val audio = SoundcloudAudio(http = http)
+        var failed: Throwable? = null
+        try {
+            audio.search("test", 5)
+        } catch (t: Throwable) {
+            failed = t
+        }
+        assertTrue(failed is IllegalStateException)
+        assertTrue(calls <= 6, "bounded retries expected, saw $calls calls")
+    }
 }

@@ -105,8 +105,8 @@ fun QueueScreen(
     }
 
     val currentTrack = queue.getOrNull(index)
-    val upNext = if (index >= 0) queue.drop(index + 1) else emptyList()
-    val history = if (index > 0) queue.take(index).reversed() else emptyList()
+    val upNext = remember(queue, index) { if (index >= 0) queue.drop(index + 1) else emptyList() }
+    val history = remember(queue, index) { if (index > 0) queue.take(index).reversed() else emptyList() }
     val playing = snapshot?.isPlaying == true
     val accent = ArtworkPalette.tones(currentTrack?.artworkUrl).bright
     val toggle: () -> Unit = { scope.launch { coordinator.toggle() } }
@@ -190,11 +190,11 @@ fun QueueScreen(
                         ),
                     ) {
                         if (!beside) {
-                            item(key = "queue_header") { Column { header() } }
+                            item(key = "queue_header", contentType = "header") { Column { header() } }
                         }
 
                         if (queue.isEmpty()) {
-                            item(key = "queue_empty") {
+                            item(key = "queue_empty", contentType = "empty") {
                                 EmptyState(
                                     title = "Nothing is lined up",
                                     body = "Songs you play or add from search line up here, in the order they will play.",
@@ -207,15 +207,15 @@ fun QueueScreen(
                         }
 
                         if (currentTrack != null && !beside) {
-                            item(key = "queue_now_label") { QueueSectionLabel("Now playing") }
-                            item(key = "queue_now") {
+                            item(key = "queue_now_label", contentType = "label") { QueueSectionLabel("Now playing") }
+                            item(key = "queue_now", contentType = "now") {
                                 NowLeading(track = currentTrack, playing = playing, accent = accent, onToggle = toggle)
                             }
                         }
 
                         if (upNext.isNotEmpty()) {
-                            item(key = "queue_next_label") { QueueSectionLabel("Up next", first = beside) }
-                            itemsIndexed(upNext, key = { _, it -> "queue_next_${it.key}" }) { i, track ->
+                            item(key = "queue_next_label", contentType = "label") { QueueSectionLabel("Up next", first = beside) }
+                            itemsIndexed(upNext, key = { _, it -> "queue_next_${it.key}" }, contentType = { _, _ -> "row" }) { i, track ->
                                 QueueRow(
                                     track = track,
                                     dimmed = false,
@@ -230,7 +230,7 @@ fun QueueScreen(
                                         val at = coordinator.queue.value.indexOfFirst { it.key == track.key }
                                         if (at >= 0) coordinator.removeAt(at)
                                     },
-                                    menuIndex = queue.indexOfFirst { it.key == track.key },
+                                    menuIndex = index + 1 + i,
                                     onDragStarted = {
                                         dragKey = track.key
                                         dragTravel = 0f
@@ -279,8 +279,8 @@ fun QueueScreen(
                         }
 
                         if (history.isNotEmpty()) {
-                            item(key = "queue_history_label") { QueueSectionLabel("Played") }
-                            items(history, key = { "queue_history_${it.key}" }) { track ->
+                            item(key = "queue_history_label", contentType = "label") { QueueSectionLabel("Played") }
+                            itemsIndexed(history, key = { _, it -> "queue_history_${it.key}" }, contentType = { _, _ -> "row" }) { i, track ->
                                 QueueRow(
                                     track = track,
                                     dimmed = true,
@@ -289,7 +289,7 @@ fun QueueScreen(
                                         val at = coordinator.queue.value.indexOfFirst { it.key == track.key }
                                         if (at >= 0) coordinator.removeAt(at)
                                     },
-                                    menuIndex = queue.indexOfFirst { it.key == track.key },
+                                    menuIndex = (index - 1 - i).coerceAtLeast(0),
                                 )
                             }
                         }

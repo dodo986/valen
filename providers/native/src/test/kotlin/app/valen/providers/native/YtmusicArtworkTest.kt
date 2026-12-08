@@ -140,8 +140,8 @@ class YtmusicArtworkTest {
             .filterIsInstance<YtmParse.Item.Song>()
             .mapNotNull { it.track.toValenTrack() }
         assertEquals(2, tracks.size)
-        assertEquals("https://lh3.googleusercontent.com/top=w1200-h1200-l90-rj", tracks[0].artworkUrl)
-        assertEquals("https://lh3.googleusercontent.com/row=w1200-h1200-l90-rj", tracks[1].artworkUrl)
+        assertEquals("https://lh3.googleusercontent.com/top=w640-h640-l90-rj", tracks[0].artworkUrl)
+        assertEquals("https://lh3.googleusercontent.com/row=w640-h640-l90-rj", tracks[1].artworkUrl)
     }
 
     @Test
@@ -160,7 +160,7 @@ class YtmusicArtworkTest {
             ).largestYoutubeArtwork(),
         )
         assertEquals(
-            "https://yt3.googleusercontent.com/artist=s1200-c-k-c0x00ffffff-no-rj",
+            "https://yt3.googleusercontent.com/artist=s640-c-k-c0x00ffffff-no-rj",
             listOf(
                 Image("https://yt3.googleusercontent.com/artist=s176-c-k-c0x00ffffff-no-rj", 176, 176),
             ).largestYoutubeArtwork(),
@@ -202,6 +202,6 @@ class YtmusicArtworkTest {
         val api = InnerTube(http, cookies = { null })
         val catalog = YtmusicPlaylistCatalog(api)
         val read = catalog.read(app.valen.core.PlaylistLink(ProviderId.YOUTUBE_MUSIC, "PL1", "https://music.youtube.com/playlist?list=PL1"))
-        assertEquals("https://lh3.googleusercontent.com/pl=w1200-h1200-l90-rj", read.artworkUrl)
+        assertEquals("https://lh3.googleusercontent.com/pl=w640-h640-l90-rj", read.artworkUrl)
     }
 }

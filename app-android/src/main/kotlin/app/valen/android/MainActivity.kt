@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import kotlinx.coroutines.launch
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -146,13 +147,16 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        // Android may end the process any time after this without another word: the listening
-        // counted so far goes to disk now.
-        runCatching { ValenRuntime.coordinator.stats.flush() }
-        runCatching { ValenRuntime.coordinator.saveSession() }
-        // WebView writes cookies to disk lazily: a sign-in kept only in memory is lost when the
-        // system ends the process, and the next start asks for it again.
-        runCatching { ValenRuntime.flushSessions() }
+        // Android may end the process any time after this without another word: flush off the
+        // main thread so the UI never stalls on fsync().
+        if (ValenRuntime.isStarted) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { ValenRuntime.coordinator.stats.flush() }
+                runCatching { ValenRuntime.coordinator.saveSession() }
+                runCatching { ValenRuntime.coordinator.flushSettings() }
+            }
+            runCatching { ValenRuntime.flushSessions() }
+        }
         super.onStop()
     }
 

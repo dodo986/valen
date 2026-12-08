@@ -10,10 +10,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.media.AudioManager
+import android.net.wifi.WifiManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
@@ -26,6 +30,9 @@ import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.media.AudioAttributesCompat
+import androidx.media.AudioFocusRequestCompat
+import androidx.media.AudioManagerCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import app.valen.core.PlayerSnapshot
 import app.valen.core.Track
@@ -102,7 +109,10 @@ class PlaybackService : Service() {
             }
             ACTION_NEXT -> AndroidPlayback.controls?.next()
             ACTION_PREVIOUS -> AndroidPlayback.controls?.previous()
-            ACTION_STOP -> endSession()
+            ACTION_STOP -> {
+                AndroidPlayback.controls?.pause()
+                endSession()
+            }
         }
         publishNow()
         return START_NOT_STICKY
@@ -113,6 +123,9 @@ class PlaybackService : Service() {
     override fun onDestroy() {
         AndroidPlayback.service = null
         foreground = false
+        holdCpu(false)
+        abandonAudioFocus()
+        setNoisyReceiver(false)
         runCatching { session.release() }
         scope.cancel()
         super.onDestroy()
@@ -136,13 +149,15 @@ class PlaybackService : Service() {
         AndroidPlayback.ended()
         covered(null)
         holdCpu(false)
+        abandonAudioFocus()
+        setNoisyReceiver(false)
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         foreground = false
         runCatching { session.isActive = false }
         stopSelf()
     }
 
-    /** A partial wake lock while the page plays: Doze would otherwise stall its timers and loads. */
+    /** Partial wake lock + WifiLock while playing: Doze would otherwise stall timers and streams. */
     @android.annotation.SuppressLint("WakelockTimeout")
     private fun holdCpu(on: Boolean) {
         runCatching {
@@ -152,13 +167,83 @@ class PlaybackService : Service() {
                     .apply { setReferenceCounted(false) }
                     .also { wakeLock = it }
                 lock.acquire(LOCK_TIMEOUT_MS)
+                val wifi = wifiLock ?: runCatching {
+                    val mode = if (Build.VERSION.SDK_INT >= 29) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    applicationContext.getSystemService(WifiManager::class.java)
+                        ?.createWifiLock(mode, "Valen:wifi")
+                        ?.apply { setReferenceCounted(false) }
+                }.getOrNull()?.also { wifiLock = it }
+                wifi?.takeIf { !it.isHeld }?.acquire()
             } else {
                 wakeLock?.takeIf { it.isHeld }?.release()
+                wifiLock?.takeIf { it.isHeld }?.release()
             }
         }
     }
 
     private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var audioFocusRequest: AudioFocusRequestCompat? = null
+    private var noisyRegistered = false
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> AndroidPlayback.controls?.pause()
+        }
+    }
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                AndroidPlayback.controls?.pause()
+            }
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val am = getSystemService(AudioManager::class.java) ?: return
+        val req = audioFocusRequest ?: AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributesCompat.Builder()
+                    .setUsage(AudioAttributesCompat.USAGE_MEDIA)
+                    .setContentType(AudioAttributesCompat.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            .setOnAudioFocusChangeListener(focusListener, main)
+            .build()
+            .also { audioFocusRequest = it }
+        runCatching { AudioManagerCompat.requestAudioFocus(am, req) }
+    }
+
+    private fun abandonAudioFocus() {
+        val req = audioFocusRequest ?: return
+        val am = getSystemService(AudioManager::class.java) ?: return
+        runCatching { AudioManagerCompat.abandonAudioFocusRequest(am, req) }
+    }
+
+    private fun setNoisyReceiver(on: Boolean) {
+        if (on == noisyRegistered) return
+        runCatching {
+            if (on) {
+                androidx.core.content.ContextCompat.registerReceiver(
+                    this,
+                    noisyReceiver,
+                    IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                    androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                noisyRegistered = true
+            } else {
+                unregisterReceiver(noisyReceiver)
+                noisyRegistered = false
+            }
+        }
+    }
 
     private fun publishNow() {
         if (!::session.isInitialized) return
@@ -177,6 +262,12 @@ class PlaybackService : Service() {
         lastIndex = AndroidPlayback.index
         // Also while the next song starts (it is looked up over the network with the screen off).
         holdCpu(info?.isPlaying == true || info?.isBuffering == true)
+        setNoisyReceiver(info?.isPlaying == true)
+        if (info?.isPlaying == true && info.track?.provider == app.valen.core.ProviderId.SPOTIFY) {
+            requestAudioFocus()
+        } else if (info?.isPlaying != true || info.track?.provider != app.valen.core.ProviderId.SPOTIFY) {
+            abandonAudioFocus()
+        }
         applyMetadata(info)
         applyState(info)
         if (AndroidPlayback.queue !== lastQueue) {
@@ -308,12 +399,14 @@ class PlaybackService : Service() {
         val longest = maxOf(bitmap.width, bitmap.height)
         if (longest <= COVER_MAX_PX) return bitmap
         val scale = COVER_MAX_PX.toFloat() / longest
-        return Bitmap.createScaledBitmap(
+        val scaled = Bitmap.createScaledBitmap(
             bitmap,
             (bitmap.width * scale).toInt().coerceAtLeast(1),
             (bitmap.height * scale).toInt().coerceAtLeast(1),
             true,
         )
+        if (scaled !== bitmap) bitmap.recycle()
+        return scaled
     }
 
     private val callback = object : MediaSessionCompat.Callback() {
@@ -322,7 +415,11 @@ class PlaybackService : Service() {
         override fun onSkipToNext() = AndroidPlayback.controls?.next() ?: Unit
         override fun onSkipToPrevious() = AndroidPlayback.controls?.previous() ?: Unit
         override fun onSeekTo(pos: Long) = AndroidPlayback.controls?.seek(pos) ?: Unit
-        override fun onStop() { endSession() }
+        override fun onSkipToQueueItem(id: Long) = AndroidPlayback.controls?.skipToIndex(id.toInt()) ?: Unit
+        override fun onStop() {
+            AndroidPlayback.controls?.pause()
+            endSession()
+        }
 
         override fun onMediaButtonEvent(mediaButtonEvent: Intent): Boolean {
             val event = androidx.core.content.IntentCompat
@@ -424,15 +521,20 @@ class PlaybackService : Service() {
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
             PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_SKIP_TO_QUEUE_ITEM
 
-        /** Artwork kept for the notification and the session: Android's media controls expect 640 px at most. */
-        private const val COVER_MAX_PX = 640
-        private const val COVER_CACHE_BYTES = 8 * 1024 * 1024
+        /** Artwork kept for the notification and the session: 256 px is crisp on Android media controls. */
+        private const val COVER_MAX_PX = 256
+        private const val COVER_CACHE_BYTES = 2 * 1024 * 1024
         /** A safety net against a lock leaked by a missed pause; every state refresh renews it. */
         private const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
 
-        private val http = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .build()
+        private val fallbackHttp by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private val http: OkHttpClient
+            get() = AndroidPlayback.http ?: fallbackHttp
     }
 }

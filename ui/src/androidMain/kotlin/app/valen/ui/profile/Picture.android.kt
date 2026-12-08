@@ -18,7 +18,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.painter.Painter
+import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -29,13 +31,20 @@ import kotlin.math.roundToInt
 @Composable
 actual fun rememberPicturePainter(uri: String?): Painter? {
     if (uri == null) return null
-    if (!isGif(uri)) return rememberAsyncImagePainter(uri)
+    val context = LocalPlatformContext.current
+    val request = remember(uri, context) {
+        ImageRequest.Builder(context)
+            .data(uri)
+            .size(512, 512)
+            .build()
+    }
+    if (!isGif(uri)) return rememberAsyncImagePainter(request)
     val drawable by produceState<Drawable?>(null, uri) {
         value = withContext(Dispatchers.IO) {
             runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(File(URI(uri)))) }.getOrNull()
         }
     }
-    val loaded = drawable ?: return rememberAsyncImagePainter(uri)
+    val loaded = drawable ?: return rememberAsyncImagePainter(request)
     val painter = remember(loaded) { DrawablePainter(loaded) }
     DisposableEffect(loaded) {
         (loaded as? Animatable)?.start()

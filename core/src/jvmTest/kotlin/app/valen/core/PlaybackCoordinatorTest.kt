@@ -1170,6 +1170,32 @@ class PlaybackCoordinatorTest {
         val restored = coordinator.queue.value.map { it.key }
         assertEquals(listOf(a.key, e.key, d.key, b.key, c.key), restored)
     }
+
+    @Test
+    fun `toggle pauses when buffering and cross-provider stop timeout does not hang`() = runTest {
+        val hangingStopProvider = object : MusicProvider by FakeProvider(ProviderId.SPOTIFY) {
+            val inner = FakeProvider(ProviderId.SPOTIFY)
+            override val player = inner.player
+            override suspend fun play(track: Track, startMs: Long) {
+                inner.play(track, startMs)
+                player.value = player.value?.copy(isPlaying = false, isBuffering = true)
+            }
+            override suspend fun pause() = inner.pause()
+            override suspend fun stop() { kotlinx.coroutines.delay(30_000) }
+        }
+        val ytm = FakeProvider(ProviderId.YOUTUBE_MUSIC)
+        val coordinator = PlaybackCoordinator(listOf(hangingStopProvider, ytm), backgroundScope, settings())
+        val s1 = track(ProviderId.SPOTIFY, "s1")
+        val y1 = track(ProviderId.YOUTUBE_MUSIC, "y1")
+        coordinator.play(s1, listOf(s1, y1))
+
+        coordinator.toggle()
+        assertEquals(false, hangingStopProvider.inner.playing)
+
+        coordinator.next()
+        testScheduler.advanceTimeBy(1_600)
+        assertEquals(y1, ytm.played)
+    }
 }
 
 /** Takes play() but changes what it shows only when told to ([show]). */

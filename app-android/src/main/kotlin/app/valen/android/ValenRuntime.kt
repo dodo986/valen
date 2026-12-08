@@ -26,6 +26,9 @@ import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
 import app.valen.audio.YoutubeAudio
 import app.valen.audio.DiskAudioCache
+import app.valen.audio.StreamFetcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import app.valen.host.android.ExoAudioPlayer
 import app.valen.host.android.ExoStreamCache
 import app.valen.audio.DiskShelf
@@ -64,6 +67,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object ValenRuntime {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var started = false
 
@@ -118,9 +122,10 @@ object ValenRuntime {
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
 
+        AndroidPlayback.http = http
         configureArtworkLoader(app, http)
 
-        val settings = SettingsStore(File(app.filesDir, "settings.json"))
+        val settings = SettingsStore(File(app.filesDir, "settings.json"), async = true)
 
         val identity = BrowserIdentity.of(app)
         val ytmHost = HiddenPageHost(
@@ -167,6 +172,7 @@ object ValenRuntime {
             NativePlayback(ExoAudioPlayer(app, scope, http, songs), scope, cache = songs) { id, quality -> youtube.resolve(id, quality) },
             scope,
             cookies = { ytmHost.header(AndroidSignIn.YTM_ORIGIN) },
+            accountHttp = http,
         )
         val soundcloud = SoundcloudNativeProvider(
             scSignIn,
@@ -206,6 +212,8 @@ object ValenRuntime {
                     }
                 },
                 finisher = AndroidFinisher(),
+                fetcher = StreamFetcher(http = http, rangeBytes = DiskShelf.RANGE_BYTES),
+                http = http,
                 work = File(app.cacheDir, "downloads"),
                 onWritten = { AndroidStorage.announce(app, it) },
             )
@@ -238,9 +246,9 @@ object ValenRuntime {
 
         coordinator = PlaybackCoordinator(
             providers = providers,
-            scope = scope,
+            scope = workScope,
             settingsStore = settings,
-            stats = ListeningStats(ListeningStore(File(app.filesDir, "listening.json"))),
+            stats = ListeningStats(ListeningStore(File(app.filesDir, "listening.json"), async = true)),
             // Lyprio (with LiriQo behind an untimed answer), Spotify and LRCLIB; kept in the cache.
             lyrics = LyricsBook(
                 LyricsSetup.sources(
@@ -257,7 +265,7 @@ object ValenRuntime {
         )
         updater.start(coordinator.settings.map { it.updates })
         val library = PlaylistLibrary(
-            PlaylistStore(File(app.filesDir, "playlists.json")),
+            PlaylistStore(File(app.filesDir, "playlists.json"), async = true),
             clock = { System.currentTimeMillis() },
         )
         localSongs.set { library.playlists.value.flatMap { it.tracks }.filter { it.provider == ProviderId.LOCAL } }
@@ -287,11 +295,11 @@ object ValenRuntime {
 
         AndroidPlayback.controls = object : AndroidPlayback.Controls {
             override fun play() {
-                scope.launch { if (coordinator.snapshot.value?.isPlaying != true) coordinator.toggle() }
+                scope.launch { coordinator.resume() }
             }
 
             override fun pause() {
-                scope.launch { if (coordinator.snapshot.value?.isPlaying == true) coordinator.toggle() }
+                scope.launch { coordinator.pause() }
             }
 
             override fun next() {
@@ -304,6 +312,10 @@ object ValenRuntime {
 
             override fun seek(positionMs: Long) {
                 scope.launch { coordinator.seek(positionMs) }
+            }
+
+            override fun skipToIndex(index: Int) {
+                scope.launch { coordinator.skipTo(index) }
             }
         }
 
@@ -327,15 +339,34 @@ object ValenRuntime {
                 .collect { (queue, index) -> AndroidPlayback.setQueue(app, queue, index) }
         }
 
-        // The Web Player loads once an account is signed in (its sign-in check reads cookies, it
-        // needs no page), a little after start so the app's first screen comes first. Signed out,
-        // it loads only if a Spotify search or play asks for it.
+        // The Web Player loads only if the restored session is on Spotify (not downloaded),
+        // or later on first Spotify play/search. Idle Spotify hibernates to free WebView RAM.
         val page = webPlayer
         val spotifySignIn = signIns[ProviderId.SPOTIFY]
         if (page != null && spotifySignIn != null) {
             scope.launch {
                 kotlinx.coroutines.delay(WEB_PLAYER_DELAY_MS)
-                spotifySignIn.state.collect { if (it is SessionState.Connected) page.ensureLoaded() }
+                val restored = coordinator.nowPlaying.value?.track
+                if (restored?.provider == ProviderId.SPOTIFY && !coordinator.isKept(restored) && spotifySignIn.state.value is SessionState.Connected) {
+                    page.ensureLoaded()
+                }
+            }
+            scope.launch {
+                var lastSpotifyActiveMs = System.currentTimeMillis()
+                while (isActive) {
+                    delay(15_000)
+                    val active = coordinator.nowPlaying.value?.track?.provider
+                    val isPlaying = coordinator.snapshot.value?.isPlaying == true
+                    if (isPlaying && active == ProviderId.SPOTIFY) {
+                        lastSpotifyActiveMs = System.currentTimeMillis()
+                    } else {
+                        val otherPlaying = isPlaying && active != null && active != ProviderId.SPOTIFY
+                        val threshold = if (otherPlaying) OTHER_PROVIDER_HIBERNATE_MS else IDLE_HIBERNATE_MS
+                        if (System.currentTimeMillis() - lastSpotifyActiveMs >= threshold) {
+                            page.hibernate()
+                        }
+                    }
+                }
             }
         }
     }
@@ -403,7 +434,6 @@ object ValenRuntime {
     fun attachHidden(container: ViewGroup) {
         if (!started) return
         webPlayer?.let { page -> runCatching { page.attach(container, visible = false) } }
-        hidden.values.forEach { runCatching { it.attach(container) } }
     }
 
     /**
@@ -413,7 +443,6 @@ object ValenRuntime {
     fun detachHidden(container: ViewGroup) {
         if (!started) return
         webPlayer?.let { page -> runCatching { page.detach(container) } }
-        hidden.values.forEach { runCatching { it.detach(container) } }
     }
 
     /** The most a phone keeps of songs on disk (about 400 songs). */
@@ -421,4 +450,6 @@ object ValenRuntime {
 
     /** How long after start a signed-in account's Web Player is loaded. */
     private const val WEB_PLAYER_DELAY_MS = 4_000L
+    private const val IDLE_HIBERNATE_MS = 180_000L
+    private const val OTHER_PROVIDER_HIBERNATE_MS = 60_000L
 }

@@ -175,4 +175,17 @@ class SoundDspTest {
         println("SoundDsp: 10 s of stereo with every effect in $ms ms")
         assertTrue(ms < 1_000, "10 s of sound took $ms ms")
     }
+
+    @Test
+    fun `reset clears reverb and echo tails`() {
+        val dsp = SoundDsp()
+        dsp.configure(rate, 2)
+        dsp.set(SoundEffects(reverb = 0.8f, room = 0.8f, echo = 0.6f, echoMs = 200f, echoRepeats = 0.5f))
+        val burst = FloatArray(rate * 2).also { x -> for (i in 0 until rate / 4) x[i] = (0.4 * sin(i * 0.2)).toFloat() }
+        dsp.process(burst, burst.size / 2)
+        dsp.reset()
+        val silence = FloatArray(rate * 2)
+        dsp.process(silence, silence.size / 2)
+        assertTrue(silence.maxOf { abs(it) } < 1e-6f, "tail remained after reset: ${silence.maxOf { abs(it) }}")
+    }
 }

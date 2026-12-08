@@ -14,14 +14,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.time.Duration
 import java.util.concurrent.TimeUnit
 
 /**
@@ -49,6 +47,8 @@ class ChromeLauncher(
     var binary: Path? = findBinary(),
     /** Waits this long for `/json/version` after launching before giving up. */
     private val readyTimeoutMs: Long = 30_000,
+    /** Shared OkHttp client for DevTools HTTP probes. */
+    private val sharedHttp: OkHttpClient? = null,
 ) : AutoCloseable {
 
     /**
@@ -147,11 +147,31 @@ class ChromeLauncher(
         // The log is appended to by every launch; past a few megabytes it is started afresh.
         runCatching { if (Files.size(log) > MaxLogBytes) Files.delete(log) }
         val logOffset = runCatching { if (Files.exists(log)) Files.size(log) else 0L }.getOrDefault(0L)
-        val command = buildList {
+        fun buildCommand(noGpu: Boolean, noSandbox: Boolean): List<String> = buildList {
             add(exe.toString())
             if (wantHeadless) {
                 // The engine, without a window. Media still reaches the sound card.
                 add("--headless=new")
+                if (noGpu) {
+                    add("--disable-gpu")
+                    add("--disable-gpu-compositing")
+                    add("--disable-software-rasterizer")
+                }
+                add("--renderer-process-limit=1")
+                add("--js-flags=--max-old-space-size=192")
+                add("--disk-cache-size=16777216")
+                add("--media-cache-size=8388608")
+                add("--disable-extensions")
+                add("--disable-sync")
+                add("--disable-translate")
+                add("--disable-breakpad")
+                add("--disable-crash-reporter")
+                add("--disable-notifications")
+                add("--disable-speech-api")
+                add("--disable-webgl")
+                add("--disable-webgl2")
+                add("--disable-3d-apis")
+                add("--disable-dev-shm-usage")
             }
             // An ordinary Chrome user agent, in a window too: a headless engine would announce
             // itself, and the Web Player refuses a brand browser by name as well ("Helium/0.21…",
@@ -171,25 +191,29 @@ class ChromeLauncher(
             add("--disable-background-timer-throttling")
             add("--disable-renderer-backgrounding")
             add("--disable-backgrounding-occluded-windows")
+            if (noSandbox) add("--no-sandbox")
             add(startUrl)
         }
+        val command = buildCommand(noGpu = wantHeadless, noSandbox = false)
         headless = wantHeadless
         launchCount++
         process = launch(command, log) ?: return false
         val ok = awaitReady()
         if (!ok) {
             // A Chrome that refused to run its sandbox (AppImage FUSE mounts or distros that
-            // restrict user namespaces) exits at once and says so in the log: retry without it.
+            // restrict user namespaces) or failed headless GPU init exits at once: retry.
             val newLog = runCatching {
                 val all = Files.readAllBytes(log)
                 val start = logOffset.toInt().coerceIn(0, all.size)
                 String(all, start, all.size - start)
             }.getOrDefault("")
             val saidSandbox = newLog.contains("sandbox", ignoreCase = true)
-            if (saidSandbox) {
+            val saidGpu = wantHeadless && (newLog.contains("gpu", ignoreCase = true) || newLog.contains("vulkan", ignoreCase = true) || newLog.contains("gl_", ignoreCase = true))
+            if (saidSandbox || saidGpu) {
                 process?.destroy()
                 runCatching { process?.waitFor() }
-                process = launch(command + "--no-sandbox", log)
+                val retryCmd = buildCommand(noGpu = wantHeadless && !saidGpu, noSandbox = saidSandbox)
+                process = launch(retryCmd, log)
                 if (awaitReady()) {
                     lastError = null
                     return true
@@ -340,7 +364,7 @@ class ChromeLauncher(
     internal fun userAgent(exe: Path): String? {
         cachedUserAgent?.let { return it }
         val major = if (Windows.isWindows) {
-            Windows.engineMajor(exe)
+            Windows.engineMajor(exe) ?: 133
         } else {
             runCatching {
                 val p = ProcessBuilder(exe.toString(), "--version").redirectErrorStream(true).start()
@@ -361,22 +385,27 @@ class ChromeLauncher(
 
     @Volatile private var cachedUserAgent: String? = null
 
+    private fun cdpHttp(): OkHttpClient = http ?: (sharedHttp ?: OkHttpClient())
+        .newBuilder()
+        .connectTimeout(800, TimeUnit.MILLISECONDS)
+        .readTimeout(1500, TimeUnit.MILLISECONDS)
+        .build()
+        .also { http = it }
+
     private suspend fun hasOpenPages(): Boolean? = withContext(Dispatchers.IO) {
         runCatching {
-            val client = http ?: return@runCatching null
-            val request = HttpRequest.newBuilder(URI.create("$cdpUrl/json/list"))
-                .timeout(Duration.ofSeconds(2)).GET().build()
-            val response = client.send(request, HttpResponse.BodyHandlers.ofString())
-            if (response.statusCode() == 200) hasPageTargets(response.body()) else null
+            val request = Request.Builder().url("$cdpUrl/json/list").get().build()
+            cdpHttp().newCall(request).execute().use { response ->
+                if (response.code == 200) hasPageTargets(response.body.string()) else null
+            }
         }.getOrNull()
     }
 
     /** Whether `/json/version` answers now. */
     suspend fun probe(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val client = http ?: HttpClient.newBuilder().connectTimeout(Duration.ofMillis(800)).build().also { http = it }
-            val request = HttpRequest.newBuilder(URI.create("$cdpUrl/json/version")).timeout(Duration.ofMillis(1200)).GET().build()
-            client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 200
+            val request = Request.Builder().url("$cdpUrl/json/version").get().build()
+            cdpHttp().newCall(request).execute().use { it.code == 200 }
         }.onFailure {
             // A probe that fails for a reason other than "not up yet" is not a slow start: say so.
             if (System.getenv("VALEN_CHROME_LOG") != null) System.err.println("valen: CDP probe $cdpUrl: ${it.javaClass.simpleName}: ${it.message}")
@@ -406,12 +435,8 @@ class ChromeLauncher(
     /** Opens [url] in a new tab of this Chrome (a no-op when it is not running). */
     suspend fun openTab(url: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val client = http ?: HttpClient.newBuilder().connectTimeout(Duration.ofMillis(800)).build().also { http = it }
-            val request = HttpRequest.newBuilder(URI.create("$cdpUrl/json/new?$url"))
-                .timeout(Duration.ofSeconds(5))
-                .PUT(HttpRequest.BodyPublishers.noBody())
-                .build()
-            client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() in 200..299
+            val request = Request.Builder().url("$cdpUrl/json/new?$url").put(ByteArray(0).toRequestBody()).build()
+            cdpHttp().newCall(request).execute().use { it.code in 200..299 }
         }.getOrDefault(false)
     }
 
@@ -419,7 +444,7 @@ class ChromeLauncher(
     @Volatile var lastError: String? = null
         private set
 
-    @Volatile private var http: HttpClient? = null
+    @Volatile private var http: OkHttpClient? = null
 
     /** Stops the Chrome this launcher started; a Chrome that was already running is left alone. */
     override fun close() {

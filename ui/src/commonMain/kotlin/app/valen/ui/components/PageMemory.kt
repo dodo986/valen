@@ -28,9 +28,9 @@ import app.valen.ui.theme.Space
  * Keys are a page's name, plus whatever tells its contents apart (a playlist's id, a query).
  */
 class PageMemory {
-    private val scrolls = HashMap<String, ScrollState>()
-    private val lists = HashMap<String, LazyListState>()
-    private val values = HashMap<String, MutableState<Any?>>()
+    private val scrolls = lruMap<ScrollState>(MAX_ENTRIES)
+    private val lists = lruMap<LazyListState>(MAX_ENTRIES)
+    private val values = lruMap<MutableState<Any?>>(MAX_ENTRIES)
 
     fun scroll(key: String): ScrollState = scrolls.getOrPut(key) { ScrollState(0) }
 
@@ -45,6 +45,14 @@ class PageMemory {
     @Suppress("UNCHECKED_CAST")
     fun <T> value(key: String, initial: T): MutableState<T> =
         values.getOrPut(key) { mutableStateOf(initial) } as MutableState<T>
+
+    private companion object {
+        const val MAX_ENTRIES = 20
+
+        fun <V> lruMap(max: Int): MutableMap<String, V> = object : LinkedHashMap<String, V>(max + 4, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>): Boolean = size > max
+        }
+    }
 }
 
 val LocalPageMemory = staticCompositionLocalOf { PageMemory() }

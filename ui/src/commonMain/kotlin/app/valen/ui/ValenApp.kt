@@ -138,6 +138,7 @@ import kotlinx.coroutines.launch
  * used after it left throws inside the composition and freezes the window.
  */
 val LocalAppScope = staticCompositionLocalOf<CoroutineScope> { error("ValenApp provides the app scope") }
+val LocalWallVisible = androidx.compose.runtime.compositionLocalOf { true }
 
 /**
  * Where the app is. A place ([base]) is one of the screens the navigation lists; the stage and the
@@ -212,11 +213,11 @@ fun ValenApp(
         // Set before anything reads a tone this frame, so the first frame is already right.
         ArtworkPalette.followCover = followCover
         val tones = app.valen.ui.artwork.rememberSettledTones(playing?.track?.artworkUrl)
-        // The whole app is one colour: pink on black by default, or the playing cover's. It eases
-        // to a new one rather than jumping.
-        val seed by animateColorAsState(tones.accent, Motion.tint(), label = "seed")
-        val scheme = remember(seed, followCover) { Tonal.scheme(seed, black = !followCover) }
-        SideEffect { ValenColors.scheme = scheme }
+        // The whole app is one colour: pink on black by default, or the playing cover's.
+        // AmbientWash pours the colour transition in the draw phase; updating the scheme once per
+        // settled cover avoids recomposing the entire app tree 60 times a second.
+        val scheme = remember(tones.accent, followCover) { Tonal.scheme(tones.accent, black = !followCover) }
+        ValenColors.scheme = scheme
         val homeFeed = remember { HomeFeed() }
         // The catalogue's pages (artists, releases, playlists of a service), opened from anywhere.
         val browser = remember(nav) {
@@ -597,12 +598,14 @@ private fun PhoneApp(
     val browsingAt = nav.over.indexOf(Route.Artist)
     val wallRoute = if (browsingAt >= 0) Route.Artist else nav.base
     fun sheetShown(route: Route): Boolean = nav.over.indexOf(route) > browsingAt
+    val wallVisible = nav.over.none { it != Route.Artist && sheetShown(it) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
+        CompositionLocalProvider(LocalWallVisible provides wallVisible) {
         Wall(backdrop) {
         CompositionLocalProvider(LocalChrome provides page) {
             Pages(wallRoute) { shown ->
@@ -650,6 +653,7 @@ private fun PhoneApp(
         )
         // Songs added to the queue, flying into the mini player.
         app.valen.ui.components.FlightHost(app.valen.ui.components.LocalFlights.current)
+        }
         }
 
         CompositionLocalProvider(LocalChrome provides sheet) {
@@ -820,10 +824,11 @@ private class OffsetRef {
  */
 @Composable
 private fun Wall(backdrop: Backdrop, content: @Composable BoxScope.() -> Unit) {
+    val visible = LocalWallVisible.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .backdropSource(backdrop)
+            .then(if (visible) Modifier.backdropSource(backdrop) else Modifier)
             .background(ValenColors.Background)
             .wallGrain(),
         content = content,

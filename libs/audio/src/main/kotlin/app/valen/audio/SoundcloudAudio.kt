@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -96,6 +97,7 @@ class SoundcloudAudio(
 
     @Volatile private var clientId: String? = null
     @Volatile private var clientIdAt: Long = 0L
+    private val clientIdLock = Any()
     /** The last session known good, so a renewed access token is not thrown away between calls. */
     @Volatile private var session: SoundcloudSession? = null
 
@@ -531,9 +533,11 @@ class SoundcloudAudio(
 
     /** One track, ready to play at [quality]. */
     suspend fun resolve(trackId: String, quality: AudioQuality): ResolvedStream = withContext(Dispatchers.IO) {
-        val track = api("https://api-v2.soundcloud.com/tracks/${encode(trackId)}")
+        val token = session?.accessToken
+        val track = api("https://api-v2.soundcloud.com/tracks/${encode(trackId)}", token = token)
         val duration = track["duration"]?.jsonPrimitive?.longOrNull ?: 0L
-        if (track["policy"]?.jsonPrimitive?.contentOrNull == "BLOCK") {
+        val policy = track["policy"]?.jsonPrimitive?.contentOrNull
+        if (policy == "BLOCK") {
             throw IllegalStateException("SoundCloud does not allow this track to be streamed")
         }
         val authorization = track["track_authorization"]?.jsonPrimitive?.contentOrNull
@@ -548,25 +552,37 @@ class SoundcloudAudio(
             append(base).append(separator).append("client_id=").append(clientId())
             if (!authorization.isNullOrBlank()) append("&track_authorization=").append(encode(authorization))
         }
-        val answer = get(url, accept = "application/json")
+        val authHeader = token?.takeIf { it.isNotBlank() }?.let { "OAuth $it" }
+        val answer = get(url, accept = "application/json", authorization = authHeader)
         val streamUrl = runCatching {
             Json.parseToJsonElement(answer).jsonObject["url"]?.jsonPrimitive?.contentOrNull
         }.getOrNull() ?: throw IllegalStateException("SoundCloud did not answer with a stream address")
-        ResolvedStream(url = streamUrl, durationMs = duration)
+        val snipped = policy == "SNIP" || chosen["snipped"]?.jsonPrimitive?.booleanOrNull == true
+        ResolvedStream(url = streamUrl, durationMs = duration, checkEarlyEnd = !snipped, preview = snipped)
     }
 
     // ── The API's client id ──
 
-    private fun clientId(force: Boolean = false): String {
+    private fun clientId(force: Boolean = false): String = synchronized(clientIdLock) {
         val cached = clientId
         val fresh = cached != null && now() - clientIdAt < CLIENT_ID_TTL_MS
         if (!force && fresh) return cached!!
         val html = get(HOME, accept = "text/html")
         val id = CLIENT_ID.find(html)?.groupValues?.get(1)
+            ?: scrapeClientIdFromBundles(html)
             ?: throw IllegalStateException("SoundCloud did not hand out a client id")
         clientId = id
         clientIdAt = now()
         return id
+    }
+
+    private fun scrapeClientIdFromBundles(html: String): String? {
+        val scripts = SCRIPT_SRC.findAll(html).map { it.groupValues[1] }.toList()
+        for (src in scripts.asReversed().take(3)) {
+            val js = runCatching { get(src, accept = "*/*") }.getOrNull() ?: continue
+            BUNDLE_CLIENT_ID.find(js)?.groupValues?.get(1)?.let { return it }
+        }
+        return null
     }
 
     private fun api(path: String, token: String? = null): JsonObject {
@@ -591,10 +607,11 @@ class SoundcloudAudio(
     }
 
     private fun get(url: String, accept: String, authorization: String? = null): String {
+        var currentUrl = url
         var attempt = 0
-        while (true) {
+        while (attempt < 2) {
             val request = Request.Builder()
-                .url(url)
+                .url(currentUrl)
                 .header("Accept", accept)
                 .header("User-Agent", USER_AGENT)
                 .apply { if (authorization != null) header("Authorization", authorization) }
@@ -611,13 +628,14 @@ class SoundcloudAudio(
                 if (expired && attempt == 0) {
                     clientId(force = true)
                     attempt++
-                    // The caller rebuilds the URL with the new id; try the same path once more.
-                    return get(withClientId(url), accept)
+                    currentUrl = withClientId(currentUrl)
+                    return@use
                 }
                 if (expired) throw IllegalStateException("SoundCloud refused the request (${response.code})")
                 throw IllegalStateException("SoundCloud answered ${response.code}")
             }
         }
+        throw IllegalStateException("SoundCloud refused the request (401)")
     }
 
     /** A request the account's session was refused: renewable when a refresh token is held. */
@@ -808,6 +826,8 @@ class SoundcloudAudio(
 
         /** The web app's own boot data: {"hydratable":"apiClient","data":{"id":"…","isExpiring":true}}. */
         internal val CLIENT_ID = Regex("\"hydratable\":\"apiClient\"\\s*,\\s*\"data\"\\s*:\\s*\\{[^}]*\"id\"\\s*:\\s*\"([A-Za-z0-9]{16,40})\"")
+        private val SCRIPT_SRC = Regex("<script[^>]+src=\"(https://a-v2\\.sndcdn\\.com/assets/[^\"]+\\.js)\"")
+        private val BUNDLE_CLIENT_ID = Regex("client_id\\s*:\\s*\"([A-Za-z0-9]{16,40})\"")
 
         fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)

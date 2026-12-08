@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -51,6 +52,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -175,14 +178,18 @@ private fun TimedLyrics(
     val reduced = LocalReducedMotion.current
     val clock = rememberLyricsClock(coordinator, playing, smooth = lyrics.lines.any { it.timedByWord || it.backing.isNotEmpty() })
     val rows = remember(lyrics) { rowsOf(lyrics) }
-    val settings by coordinator.settings.collectAsState()
+    val lyricsPrefs by remember(coordinator) {
+        coordinator.settings.map { Triple(it.lyricsMarks, it.lyricsPenFrequency, it.lyricsMotion) }.distinctUntilChanged()
+    }.collectAsState(
+        coordinator.settings.value.let { Triple(it.lyricsMarks, it.lyricsPenFrequency, it.lyricsMotion) },
+    )
     // Settings → Lyrics: the pen's marks, and whether the words move or simply light up.
-    val marks = remember(lyrics, track.key, settings.lyricsMarks, settings.lyricsPenFrequency) {
-        if (settings.lyricsMarks) markWords(lyrics, track.key.hashCode(), settings.lyricsPenFrequency) else lyrics.lines.map { emptyList() }
+    val marks = remember(lyrics, track.key, lyricsPrefs.first, lyricsPrefs.second) {
+        if (lyricsPrefs.first) markWords(lyrics, track.key.hashCode(), lyricsPrefs.second) else lyrics.lines.map { emptyList() }
     }
     // Settings → Lyrics → Moving words off, and the system's reduced motion, soften the stage's own
     // transitions — they never strip its motion.
-    val soft = reduced || !settings.lyricsMotion
+    val soft = reduced || !lyricsPrefs.third
     // How long each row still needs the clock: to its end, or to the end of the last mark on it —
     // and, for a line, until its light and its marks have trailed off, so the two never cut out.
     val liveUntil = remember(rows, marks) {
@@ -350,9 +357,10 @@ private fun TimedLyrics(
             val velocityPx = if (following) followVelocity.floatValue * rowHeight else 0f
             placeables.forEachIndexed { i, placeable ->
                 val cascade = LyricsFollow.cascadeOffset(i - p, velocityPx, maxLagPx)
-                // Every row is placed, even far off: each has its own layer, so one out of sight
-                // costs nothing to move, and a row that comes and goes from the layout is avoided.
-                placeable.placeWithLayer(0, (tops[i] - base + anchor + cascade).roundToInt())
+                val yPos = (tops[i] - base + anchor + cascade).roundToInt()
+                if (yPos + placeable.height >= -200 && yPos <= height + 200) {
+                    placeable.placeWithLayer(0, yPos)
+                }
             }
         }
     }
@@ -632,15 +640,15 @@ private fun PaneMessage(title: String, body: String, actionLabel: String? = null
 /** The pane's words thin out toward its top and bottom edges instead of being cut there. */
 private fun Modifier.fadeEdges(top: Float, bottom: Float): Modifier =
     graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
-            drawContent()
-            drawRect(
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    top to Color.Black,
-                    (1f - bottom) to Color.Black,
-                    1f to Color.Transparent,
-                ),
-                blendMode = BlendMode.DstIn,
+        .drawWithCache {
+            val mask = Brush.verticalGradient(
+                0f to Color.Transparent,
+                top to Color.Black,
+                (1f - bottom) to Color.Black,
+                1f to Color.Transparent,
             )
+            onDrawWithContent {
+                drawContent()
+                drawRect(mask, blendMode = BlendMode.DstIn)
+            }
         }

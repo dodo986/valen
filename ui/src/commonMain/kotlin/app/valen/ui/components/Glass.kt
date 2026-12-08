@@ -139,10 +139,10 @@ fun GlassSurface(
     // re-rendered for every frame of the page beneath it, the dearest thing a phone draws here.
     val clear = backdrop != null && GlassBlur.supported && !reduced
     var position by remember { mutableStateOf(Offset.Zero) }
-    var pointer by remember { mutableStateOf<Offset?>(null) }
-    var lastPointer by remember { mutableStateOf(Offset.Zero) }
-    val glint by animateFloatAsState(
-        targetValue = if (pointer != null && !reduced) 1f else 0f,
+    var hovered by remember { mutableStateOf(false) }
+    val lastPointer = remember { arrayOf(Offset.Zero) }
+    val glintState = animateFloatAsState(
+        targetValue = if (hovered && !reduced) 1f else 0f,
         animationSpec = Motion.standard(),
         label = "glassGlint",
     )
@@ -195,7 +195,7 @@ fun GlassSurface(
         }
         circling = false
     }
-    val orbitStrength by animateFloatAsState(if (circling) 1f else 0f, Motion.tint(), label = "orbitStrength")
+    val orbitStrengthState = animateFloatAsState(if (circling) 1f else 0f, Motion.tint(), label = "orbitStrength")
 
     val veil = if (tint == null || tint.alpha <= 0f) {
         ValenColors.GlassVeil
@@ -223,10 +223,10 @@ fun GlassSurface(
                         val change = event.changes.firstOrNull() ?: continue
                         if (change.type != PointerType.Mouse) continue
                         if (event.type == PointerEventType.Exit) {
-                            pointer = null
+                            hovered = false
                         } else {
-                            pointer = change.position
-                            lastPointer = change.position
+                            hovered = true
+                            lastPointer[0] = change.position
                         }
                     }
                 }
@@ -269,15 +269,17 @@ fun GlassSurface(
                         endY = sheenDepth,
                     )
                     onDrawBehind {
+                        val g = glintState.value
+                        val o = orbitStrengthState.value
                         drawGlassLight(
                             outline,
-                            glint = if (glint > 0f) lastPointer else null,
-                            glintStrength = glint,
+                            glint = if (g > 0f) lastPointer[0] else null,
+                            glintStrength = g,
                             sweep = sweep.value,
                             cachedRim = rim,
                             cachedSheen = sheen,
                         )
-                        if (orbitStrength > 0f) drawOrbit(outline, measure, turn.floatValue, orbitStrength)
+                        if (o > 0f) drawOrbit(outline, measure, turn.floatValue, o)
                     }
                 },
         )

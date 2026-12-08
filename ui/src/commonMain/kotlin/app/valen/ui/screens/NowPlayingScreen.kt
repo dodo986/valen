@@ -65,7 +65,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlayerSnapshot
+import app.valen.core.RepeatMode
 import app.valen.core.Track
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import app.valen.ui.LocalAppScope
 import app.valen.ui.artwork.ArtworkPalette
 import app.valen.ui.components.AmbientWash
@@ -132,7 +135,13 @@ fun NowPlayingScreen(
     val chrome = LocalChrome.current
     val snapshot by coordinator.nowPlaying.collectAsState()
     val position = rememberPosition(coordinator)
-    val settings by coordinator.settings.collectAsState()
+    val settings by remember(coordinator) {
+        coordinator.settings.map { s ->
+            StageSettings(s.keepScreenOn, s.shuffle, s.repeat, s.lyrics, s.volume)
+        }.distinctUntilChanged()
+    }.collectAsState(
+        coordinator.settings.value.let { s -> StageSettings(s.keepScreenOn, s.shuffle, s.repeat, s.lyrics, s.volume) },
+    )
     val queue by coordinator.queue.collectAsState()
     val index by coordinator.index.collectAsState()
     val track = snapshot?.track
@@ -744,6 +753,14 @@ private fun UpNext(next: Track?, onOpenQueue: () -> Unit) {
 }
 
 /** The seek bar, reading the moving position itself: a tick composes it again, not the stage around it. */
+private data class StageSettings(
+    val keepScreenOn: Boolean,
+    val shuffle: Boolean,
+    val repeat: RepeatMode,
+    val lyrics: Boolean,
+    val volume: Float,
+)
+
 @Composable
 private fun LiveSeekBar(position: State<Long>, durationMs: Long, enabled: Boolean, onSeek: (Long) -> Unit) =
     SeekBar(positionMs = position.value, durationMs = durationMs, enabled = enabled, onSeek = onSeek)

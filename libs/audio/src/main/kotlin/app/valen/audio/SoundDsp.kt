@@ -32,7 +32,7 @@ import kotlin.math.sin
  * the start of the next [process].
  */
 class SoundDsp {
-    @Volatile private var pending: SoundEffects? = SoundEffects.FLAT
+    private val pending = java.util.concurrent.atomic.AtomicReference<SoundEffects?>(SoundEffects.FLAT)
     @Volatile private var wantFlat = true
     private var e: SoundEffects = SoundEffects.FLAT
     private var flat = true
@@ -74,7 +74,19 @@ class SoundDsp {
         rate = sampleRate.coerceAtLeast(8_000)
         channels = channelCount.coerceIn(1, 2)
         // Everything is laid out again for the new rate: the newest settings if some are waiting.
-        if (pending == null) pending = e
+        pending.compareAndSet(null, e)
+        envelopeDb = -120f
+        limit = 1f
+        phase = 0.0
+    }
+
+    /** Clears filter, echo, reverb, and envelope memory (e.g., on seek or flush). */
+    fun reset() {
+        filters.forEach { it.reset() }
+        echoLine.forEach { it.fill(0f) }
+        echoPos = 0
+        echoTone.fill(0f)
+        reverb?.reset()
         envelopeDb = -120f
         limit = 1f
         phase = 0.0
@@ -84,7 +96,7 @@ class SoundDsp {
     fun set(effects: SoundEffects) {
         val next = effects.effective()
         wantFlat = next.isFlat
-        pending = next
+        pending.set(next)
     }
 
     /** Whether anything at all is done to the samples now (read on every buffer: no work in it). */
@@ -95,7 +107,7 @@ class SoundDsp {
      * values about ±1). Flat settings leave them exactly as they were.
      */
     fun process(samples: FloatArray, frames: Int) {
-        pending?.let { apply(it); pending = null }
+        pending.getAndSet(null)?.let { apply(it) }
         if (flat) return
         val n = channels
         for (f in 0 until frames) {
@@ -135,10 +147,10 @@ class SoundDsp {
                 r = (r + backR * e.echo) * scale
             }
             reverb?.let { room ->
-                val (wl, wr) = room.run(l, r)
+                room.run(l, r)
                 val dry = 1f - 0.35f * e.reverb
-                l = l * dry + wl
-                r = r * dry + wr
+                l = l * dry + room.outL
+                r = r * dry + room.outR
             }
             if (n == 2 && abs(e.width - 1f) >= 0.01f) {
                 val mid = (l + r) * 0.5f
@@ -252,6 +264,11 @@ class SoundDsp {
             z2[ch] = b2 * x - a2 * y
             return y.toFloat()
         }
+
+        fun reset() {
+            z1.fill(0.0)
+            z2.fill(0.0)
+        }
     }
 
     /** Eight combs and four all-passes per side, the right side a little longer (Freeverb's tuning). */
@@ -260,6 +277,10 @@ class SoundDsp {
         private val combs = Array(2) { side -> COMBS.map { Comb(((it + side * SPREAD) * scale).roundToInt()) } }
         private val passes = Array(2) { side -> PASSES.map { AllPass(((it + side * SPREAD) * scale).roundToInt()) } }
         private var wet = 0f
+        var outL = 0f
+            private set
+        var outR = 0f
+            private set
 
         fun set(room: Float, brightness: Float, amount: Float) {
             val feedback = 0.7f + 0.28f * room
@@ -268,7 +289,7 @@ class SoundDsp {
             wet = amount * 1.15f * 3f / COMBS.size
         }
 
-        fun run(l: Float, r: Float): Pair<Float, Float> {
+        fun run(l: Float, r: Float) {
             val input = (l + r) * 0.015f
             var ol = 0f
             var or = 0f
@@ -276,7 +297,15 @@ class SoundDsp {
             for (c in combs[1]) or += c.run(input)
             for (a in passes[0]) ol = a.run(ol)
             for (a in passes[1]) or = a.run(or)
-            return ol * wet to or * wet
+            outL = ol * wet
+            outR = or * wet
+        }
+
+        fun reset() {
+            combs.forEach { side -> side.forEach { it.reset() } }
+            passes.forEach { side -> side.forEach { it.reset() } }
+            outL = 0f
+            outR = 0f
         }
 
         private class Comb(size: Int) {
@@ -292,6 +321,7 @@ class SoundDsp {
                 pos = (pos + 1) % line.size
                 return y
             }
+            fun reset() { line.fill(0f); pos = 0; low = 0f }
         }
 
         private class AllPass(size: Int) {
@@ -303,6 +333,7 @@ class SoundDsp {
                 pos = (pos + 1) % line.size
                 return y - x
             }
+            fun reset() { line.fill(0f); pos = 0 }
         }
 
         private companion object {

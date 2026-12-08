@@ -13,6 +13,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -26,6 +27,7 @@ import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 /**
@@ -148,9 +150,9 @@ fun Modifier.cardTransform(seed: Int, source: MutableInteractionSource): Modifie
 @Composable
 fun Modifier.tilt(): Modifier {
     if (LocalReducedMotion.current || LocalChrome.current.compact) return this
-    var target by remember { mutableStateOf(Offset.Zero) }
-    val x = animateFloatAsState(target.x, Motion.lean(), label = "tiltX")
-    val y = animateFloatAsState(target.y, Motion.lean(), label = "tiltY")
+    val scope = rememberCoroutineScope()
+    val x = remember { Animatable(0f) }
+    val y = remember { Animatable(0f) }
     return this
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -158,15 +160,17 @@ fun Modifier.tilt(): Modifier {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull() ?: continue
                     if (change.type != PointerType.Mouse) continue
-                    target = if (event.type == PointerEventType.Exit || size.width == 0 || size.height == 0) {
-                        Offset.Zero
+                    val tx: Float
+                    val ty: Float
+                    if (event.type == PointerEventType.Exit || size.width == 0 || size.height == 0) {
+                        tx = 0f
+                        ty = 0f
                     } else {
-                        // -1..1 across the cover, from its centre.
-                        Offset(
-                            (change.position.x / size.width * 2f - 1f).coerceIn(-1f, 1f),
-                            (change.position.y / size.height * 2f - 1f).coerceIn(-1f, 1f),
-                        )
+                        tx = (change.position.x / size.width * 2f - 1f).coerceIn(-1f, 1f)
+                        ty = (change.position.y / size.height * 2f - 1f).coerceIn(-1f, 1f)
                     }
+                    scope.launch { x.animateTo(tx, Motion.lean()) }
+                    scope.launch { y.animateTo(ty, Motion.lean()) }
                 }
             }
         }

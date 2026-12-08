@@ -16,6 +16,8 @@ import org.schabi.newpipe.extractor.exceptions.PrivateContentException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.util.concurrent.TimeUnit
 
@@ -56,10 +58,14 @@ class YoutubeAudio(
         } catch (e: Exception) {
             throw IllegalStateException(e.message ?: "YouTube Music did not answer", e)
         }
-        val streams = info.audioStreams.filter { it.content.isNotBlank() }
-        if (streams.isEmpty()) {
+        val progressive = info.audioStreams.filter {
+            it.content.isNotBlank() && it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
+        }
+        val base = progressive.ifEmpty { info.audioStreams.filter { it.content.isNotBlank() } }
+        if (base.isEmpty()) {
             throw IllegalStateException("YouTube Music has no audio stream for this song")
         }
+        val streams = base.filter { it.audioTrackType == AudioTrackType.ORIGINAL }.ifEmpty { base }
         val chosen = choose(streams, quality)
         ResolvedStream(
             url = chosen.content,

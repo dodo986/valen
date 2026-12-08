@@ -34,7 +34,7 @@ object AdSchedule {
     /** A track-playback reply the page got: [due] follows its state machine (a reply without one changes nothing). */
     fun record(body: String) {
         if (AccountPlan.isPremium) { _due.value = null; return }
-        if ("\"state_machine\"" !in body || "\"updated_state_ref\"" !in body) return
+        if ("\"state_machine\"" !in body || ("\"updated_state_ref\"" !in body && "\"initial_state_ref\"" !in body)) return
         _due.value = dueIn(body)
     }
 
@@ -54,7 +54,8 @@ object AdSchedule {
         fun isAd(i: Int) = isAdTrack(trackOf(i))
         fun uriOf(i: Int) = ((trackOf(i)?.get("metadata") as? JsonObject)?.get("uri") as? JsonPrimitive)?.contentOrNull
         fun way(i: Int, key: String) = index((stateAt(i)?.get("transitions") as? JsonObject)?.get(key) as? JsonObject, "state_index")
-        val current = index(root["updated_state_ref"] as? JsonObject, "state_index") ?: return null
+        val current = (index(root["updated_state_ref"] as? JsonObject, "state_index")
+            ?: index(root["initial_state_ref"] as? JsonObject, "state_index")) ?: return null
         if (isAd(current)) return null
         val end = way(current, "advance") ?: return null
         if (!isAd(end)) return null

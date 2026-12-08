@@ -58,7 +58,7 @@ fun Track.webLink(): String? = link?.takeIf { it.startsWith("https://") } ?: whe
     ProviderId.LOCAL -> null
 }
 
-private const val GOOGLE_ARTWORK_PX = 1200
+private const val GOOGLE_ARTWORK_PX = 640
 private val GOOGLE_WH = Regex("""=w(\d+)-h(\d+)(?=-|$|\?)""")
 private val GOOGLE_S = Regex("""=s(\d+)(?=-|$|\?)""")
 

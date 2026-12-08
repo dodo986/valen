@@ -89,13 +89,14 @@ fun AmbientWash(
 ) {
     val reduced = LocalReducedMotion.current
     val pouring = spot != null && !reduced
-    // Without a spot to pour from, a new colour eases in as before.
+    // Without a spot to pour from, a new colour eases in as before; when pouring, skip unused animations.
     val spec = if (reduced) Motion.fade<Color>() else Motion.ambient()
-    val floor by animateColorAsState(tones.deep, spec, label = "washFloor")
-    val left by animateColorAsState(tones.poolLeft, spec, label = "washLeft")
-    val right by animateColorAsState(tones.poolRight, spec, label = "washRight")
-    val accent by animateColorAsState(tones.poolAccent, spec, label = "washAccent")
-    val seconds = rememberDrift(running = drift && !reduced)
+    val floor by animateColorAsState(if (pouring) Color.Transparent else tones.deep, spec, label = "washFloor")
+    val left by animateColorAsState(if (pouring) Color.Transparent else tones.poolLeft, spec, label = "washLeft")
+    val right by animateColorAsState(if (pouring) Color.Transparent else tones.poolRight, spec, label = "washRight")
+    val accent by animateColorAsState(if (pouring) Color.Transparent else tones.poolAccent, spec, label = "washAccent")
+    val wallVisible = app.valen.ui.LocalWallVisible.current
+    val seconds = rememberDrift(running = drift && !reduced && wallVisible)
     val light by animateFloatAsState(
         targetValue = if (lit || reduced) 1f else Motion.PausedLight,
         animationSpec = if (lit) tween(Motion.LightsUpMs, easing = Motion.Enter) else tween(Motion.LightsDownMs, easing = Motion.Standard),

@@ -115,13 +115,16 @@ class ListeningStore private constructor(
     private val file: SafeJsonFile?,
     private val read: () -> String?,
     private val write: (String) -> Unit,
+    async: Boolean = false,
 ) {
+    private val asyncWriter = if (async && file != null) AsyncJsonWriter(file) else null
+
     constructor(
         read: () -> String?,
         write: (String) -> Unit,
-    ) : this(file = null, read = read, write = write)
+    ) : this(file = null, read = read, write = write, async = false)
 
-    constructor(file: File) : this(file = SafeJsonFile(file), read = { null }, write = {})
+    constructor(file: File, async: Boolean = false) : this(file = SafeJsonFile(file), read = { null }, write = {}, async = async)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -146,6 +149,11 @@ class ListeningStore private constructor(
     }
 
     fun save(log: ListeningLog) {
+        val writer = asyncWriter
+        if (writer != null) {
+            writer.enqueue { json.encodeToString(log) }
+            return
+        }
         val encoded = json.encodeToString(log)
         val target = file
         if (target != null) {
@@ -155,6 +163,10 @@ class ListeningStore private constructor(
         } else {
             runCatching { write(encoded) }
         }
+    }
+
+    fun flush() {
+        asyncWriter?.flush()
     }
 
     companion object {
@@ -173,7 +185,7 @@ class ListeningStats(
     private val store: ListeningStore,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val saveEveryMs: Long = 15_000,
-    private val publishEveryMs: Long = 2_000,
+    private val publishEveryMs: Long = 5_000,
     /** How far the device's clock is ahead of UTC at a moment, in ms: where its days begin. */
     private val offset: (Long) -> Long = ::localOffsetMs,
 ) {
@@ -307,6 +319,7 @@ class ListeningStats(
         publish()
         lastSave = now
         store.save(_log.value)
+        store.flush()
     }
 
     /** [daily] with [ms] of [key] added to today, in the device's own day and hour. */

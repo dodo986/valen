@@ -205,7 +205,8 @@ private fun Modifier.dragHandle(
 @Composable
 fun PlayingBars(playing: Boolean, tint: Color, modifier: Modifier = Modifier) {
     val reduced = LocalReducedMotion.current
-    val moving = playing && !reduced
+    val wallVisible = app.valen.ui.LocalWallVisible.current
+    val moving = playing && !reduced && wallVisible
     val phase = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(moving) {
         if (!moving) return@LaunchedEffect

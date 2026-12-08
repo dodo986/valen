@@ -112,13 +112,13 @@ class FfplayPlayer(
     private var earlyRetries = 0
     @Volatile private var mediaDurationMs = 0L
 
+    // A Valen that is killed leaves no FFmpeg behind playing to an empty room.
+    private val shutdownHook = Thread {
+        synchronized(lock) { process }?.let { proc -> runCatching { proc.destroyForcibly() } }
+    }
+
     init {
-        // A Valen that is killed leaves no FFmpeg behind playing to an empty room.
-        Runtime.getRuntime().addShutdownHook(
-            Thread {
-                synchronized(lock) { process }?.let { proc -> runCatching { proc.destroyForcibly() } }
-            },
-        )
+        Runtime.getRuntime().addShutdownHook(shutdownHook)
     }
 
     /** FFmpeg's own last words: the useful sentence when a stream will not open. */
@@ -333,10 +333,13 @@ class FfplayPlayer(
         _state.value = AudioState(volume = volume)
     }
 
-    override suspend fun release() = ops.withLock {
-        ticker?.cancel()
-        ticker = null
-        stopLocked()
+    override suspend fun release() {
+        ops.withLock {
+            ticker?.cancel()
+            ticker = null
+            stopLocked()
+            runCatching { Runtime.getRuntime().removeShutdownHook(shutdownHook) }
+        }
     }
 
     // ── The process ──

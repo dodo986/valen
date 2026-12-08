@@ -8,8 +8,27 @@
 -dontobfuscate
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable,Exceptions
 
-# Valen, including the vendored Orpheon modules.
--keep class app.valen.** { *; }
+# Keep Android entry points and manifest components.
+-keep public class app.valen.android.ValenApplication
+-keep public class app.valen.android.MainActivity
+-keep public class app.valen.android.UpdateReceiver
+-keep public class app.valen.host.android.PlaybackService
+-keep public class app.valen.host.android.DownloadService
+
+# Keep kotlinx.serialization models and generated serializers.
+-keepattributes RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
+-keepclassmembers class app.valen.** {
+    @kotlinx.serialization.Serializable <fields>;
+}
+-keep,includedescriptorclasses class app.valen.**$$serializer { *; }
+-keepclassmembers class app.valen.** {
+    *** Companion;
+}
+-keepclasseswithmembers class app.valen.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# Keep vendored Orpheon/Myspoti module (reflection & bridge state).
 -keep class app.myspoti.** { *; }
 
 # Methods a WebView page calls.

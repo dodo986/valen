@@ -80,8 +80,12 @@ class SpotifyProvider(
 
     override val id: ProviderId = ProviderId.SPOTIFY
 
+    /** Child of the caller's scope, so [close] stops this adapter's watchers, API and snapshot flow. */
+    private val job = SupervisorJob(scope.coroutineContext[Job])
+    private val ownScope = CoroutineScope(scope.coroutineContext + job)
+
     /** The vendored API. Hosts call [SpotifyApi.onPageLoaded] after each page load and [SpotifyApi.onPageStarting] when a load starts. */
-    val api: SpotifyApi = SpotifyApi(host, scope, http, userAgent = userAgent, deviceId = deviceId, tokenStore = tokenStore)
+    val api: SpotifyApi = SpotifyApi(host, ownScope, http, userAgent = userAgent, deviceId = deviceId, tokenStore = tokenStore)
 
     private val catalog = SpotifyPlaylistCatalog(api, http) { awaitReady(BOOT_WAIT_MS) }
 
@@ -188,10 +192,6 @@ class SpotifyProvider(
 
     override suspend fun artistRadio(artistId: String, limit: Int): List<Track> = recommendations.artistRadio(artistId, limit)
 
-    /** Child of the caller's scope, so [close] stops this adapter's watchers and snapshot flow. */
-    private val job = SupervisorJob(scope.coroutineContext[Job])
-    private val ownScope = CoroutineScope(scope.coroutineContext + job)
-
     private val _events = MutableSharedFlow<ProviderEvent>(extraBufferCapacity = 16)
     override val events: SharedFlow<ProviderEvent> = _events
 
@@ -257,13 +257,23 @@ class SpotifyProvider(
         ownScope.launch {
             api.ready.filter { it }.collect {
                 if (session.value is SessionState.Connected) {
-                    try {
-                        api.raw.gql("accountAttributes", buildJsonObject {})
-                            .let(AccountPlan::fromAnswer)
-                            ?.let(AccountPlan::set)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
+                    val delays = longArrayOf(2_000L, 5_000L)
+                    for (attempt in 0..delays.size) {
+                        if (session.value !is SessionState.Connected) break
+                        val ok = try {
+                            val answer = api.raw.gql("accountAttributes", buildJsonObject {})
+                            val plan = AccountPlan.fromAnswer(answer)
+                            if (plan != null) {
+                                AccountPlan.set(plan)
+                                true
+                            } else false
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (ok || attempt == delays.size) break
+                        delay(delays[attempt])
                     }
                     syncAdBlock()
                 }
@@ -443,6 +453,9 @@ class SpotifyProvider(
             }
             if (!wasReady) return@collect
             delay(LOST_AFTER_MS)
+            while (!api.ready.value && api.player.isReloading) {
+                delay(LOST_AFTER_MS)
+            }
             if (!api.ready.value) {
                 wasReady = false
                 social.forgetAccount()

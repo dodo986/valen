@@ -9,6 +9,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -76,6 +77,11 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     override suspend fun activate() {
         runCatching { send("Emulation.setFocusEmulationEnabled", buildJsonObject { put("enabled", true) }) }
         runCatching { send("Page.bringToFront", JsonObject(emptyMap())) }
+    }
+
+    /** Enables or disables focus emulation; disabling while paused lets Blink/V8 GC. */
+    suspend fun setFocusEmulation(enabled: Boolean) {
+        runCatching { send("Emulation.setFocusEmulationEnabled", buildJsonObject { put("enabled", enabled) }) }
     }
 
     override suspend fun evaluate(script: String) {
@@ -236,6 +242,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             opened.completeExceptionally(failure)
             waiting.forEach { it.completeExceptionally(failure) }
             incoming.close()
+            pump.cancel()
         }
 
         override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(Unit) }
@@ -275,6 +282,16 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                         }
                         webSocket.send(reply.toString())
                         return
+                    }
+                    if (statusCode == 401 && (url.contains("/track-playback/") || url.contains("/connect-state/"))) {
+                        app.myspoti.spotify.bridge.PageAuth.unauthorized("cdp ${url.substringAfter(".spotify.com").substringBefore('?')}")
+                    }
+                    if (url.contains("/connect-state/")) {
+                        if (statusCode == 404 && url.contains("/devices/")) {
+                            app.myspoti.spotify.bridge.PageDevice.commandLost()
+                        } else if (method.equals("PUT", ignoreCase = true) && statusCode != null && statusCode in 200..299 && url.contains("/devices/")) {
+                            app.myspoti.spotify.bridge.PageDevice.joined()
+                        }
                     }
                     val shouldInspect = AdBlock.active.value && !AccountPlan.isPremium &&
                         params["responseErrorReason"] == null &&
@@ -371,6 +388,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             startUrl: String = "https://open.spotify.com/",
             binding: String = BINDING,
             trackPlaybackUrlPattern: String = "https://*.spotify.com/track-playback/*",
+            stripVisualAssets: Boolean = true,
         ): CdpHost {
             val targets = withContext(Dispatchers.IO) {
                 http.newCall(Request.Builder().url("$cdpUrl/json/list").build()).execute().use { it.body.string() }
@@ -390,9 +408,22 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                 withTimeout(10_000) { listener.opened.await() }
                 host.send("Runtime.enable", buildJsonObject {})
                 host.send("Page.enable", buildJsonObject {})
+                host.send("Page.addScriptToEvaluateOnNewDocument", buildJsonObject {
+                    put("source", MEDIA_SILENCE_SCRIPT)
+                })
                 // Focus emulation from the start: the Web Player refuses to load media on an unfocused page.
                 host.send("Emulation.setFocusEmulationEnabled", buildJsonObject { put("enabled", true) })
                 host.send("Runtime.addBinding", buildJsonObject { put("name", binding) })
+                if (stripVisualAssets) {
+                    runCatching {
+                        host.send("Network.enable", buildJsonObject {})
+                        host.send("Network.setBlockedURLs", buildJsonObject {
+                            put("urls", buildJsonArray {
+                                VISUAL_ASSET_PATTERNS.forEach { add(JsonPrimitive(it)) }
+                            })
+                        })
+                    }
+                }
                 host.send("Fetch.enable", buildJsonObject {
                     put("patterns", buildJsonArray {
                         AdBlock.cdpUrlPatterns().forEach { pattern ->
@@ -405,6 +436,10 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                             put("urlPattern", trackPlaybackUrlPattern)
                             put("requestStage", "Response")
                         })
+                        add(buildJsonObject {
+                            put("urlPattern", "*://*.spotify.com/connect-state/v1/*")
+                            put("requestStage", "Response")
+                        })
                     })
                 })
                 return host
@@ -414,7 +449,41 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             }
         }
 
-        private val defaultHttp = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+        private val defaultHttp by lazy { OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
+
+        private val VISUAL_ASSET_PATTERNS = listOf(
+            "*://i.scdn.co/*",
+            "*://mosaic.scdn.co/*",
+            "*://canvaz.scdn.co/*",
+            "*://*.spotifycdn.com/*.jpg*",
+            "*://*.spotifycdn.com/*.jpeg*",
+            "*://*.spotifycdn.com/*.png*",
+            "*://*.spotifycdn.com/*.webp*",
+            "*.woff2",
+            "*.ttf",
+        )
+
+        private const val MEDIA_SILENCE_SCRIPT = """
+            (() => {
+              if (window.__mspMedia) return;
+              const media = new Set();
+              window.__mspMedia = media;
+              const silence = el => {
+                if (el.__mspGuard) return;
+                el.__mspGuard = () => { if (window.__mspQuiet && !el.muted && el.volume > 0.001) el.volume = 0.001; };
+                el.addEventListener('volumechange', el.__mspGuard);
+                el.addEventListener('playing', el.__mspGuard);
+              };
+              window.__mspSilence = silence;
+              const play = HTMLMediaElement.prototype.play;
+              HTMLMediaElement.prototype.play = function () {
+                media.add(this);
+                silence(this);
+                if (window.__mspQuiet) { this.muted = false; this.volume = 0.001; }
+                return play.apply(this, arguments);
+              };
+            })();
+        """
     }
 }
 
@@ -424,7 +493,11 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
  */
 object CdpBrowser {
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+    @Volatile private var http: OkHttpClient = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+
+    fun setHttp(client: OkHttpClient) {
+        http = client.newBuilder().readTimeout(10, TimeUnit.SECONDS).build()
+    }
 
     /** Ask Chrome to flush its profile and exit before a visible/headless replacement. */
     suspend fun closeBrowser(cdpUrl: String): Boolean {

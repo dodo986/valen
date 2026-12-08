@@ -204,7 +204,7 @@ object Motion {
     const val LyricDepthNearStep = 0.30f
     const val LyricDepthPastStep = 0.34f
     const val LyricDepthFloor = 0.22f
-    const val LyricBlurLines = 12
+    const val LyricBlurLines = 5
     val LyricBlurFarDp = 6.5.dp
     const val LyricDepthAlphaNear = 0.62f
     const val LyricDepthAlphaNoBlur = 0.54f

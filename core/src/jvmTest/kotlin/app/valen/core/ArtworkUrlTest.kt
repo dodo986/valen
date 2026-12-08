@@ -11,23 +11,23 @@ class ArtworkUrlTest {
         assertNull(largestArtworkUrl(null))
         assertEquals("", largestArtworkUrl(""))
         assertEquals(
-            "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj",
+            "https://lh3.googleusercontent.com/abc=w640-h640-l90-rj",
             largestArtworkUrl("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj"),
         )
         assertEquals(
-            "https://lh3.googleusercontent.com/abc=w1200-h1200-p-k-no-nu",
+            "https://lh3.googleusercontent.com/abc=w640-h640-p-k-no-nu",
             largestArtworkUrl("https://lh3.googleusercontent.com/abc=w226-h226-p-k-no-nu"),
         )
         assertEquals(
-            "https://yt3.googleusercontent.com/abc=s1200-c-k-c0x00ffffff-no-rj",
+            "https://yt3.googleusercontent.com/abc=s640-c-k-c0x00ffffff-no-rj",
             largestArtworkUrl("https://yt3.googleusercontent.com/abc=s176-c-k-c0x00ffffff-no-rj"),
         )
         assertEquals(
-            "https://yt3.ggpht.com/abc=s1200-c-k-c0x00ffffff-no-rj",
+            "https://yt3.ggpht.com/abc=s640-c-k-c0x00ffffff-no-rj",
             largestArtworkUrl("https://yt3.ggpht.com/abc=s88-c-k-c0x00ffffff-no-rj"),
         )
         assertEquals(
-            "https://lh3.googleusercontent.com/abc=w1200-h499-l90-rj",
+            "https://lh3.googleusercontent.com/abc=w640-h266-l90-rj",
             largestArtworkUrl("https://lh3.googleusercontent.com/abc=w544-h226-l90-rj"),
         )
         assertEquals(
@@ -51,7 +51,7 @@ class ArtworkUrlTest {
     @Test
     fun `persisted playlists, listening history and settings upgrade low-res covers on load`() {
         val low = "https://lh3.googleusercontent.com/cover=w120-h120-l90-rj"
-        val high = "https://lh3.googleusercontent.com/cover=w1200-h1200-l90-rj"
+        val high = "https://lh3.googleusercontent.com/cover=w640-h640-l90-rj"
         val track = Track(ProviderId.YOUTUBE_MUSIC, "vid1", "Song", "Artist", artworkUrl = low)
 
         var playlistJson: String? = null

@@ -267,10 +267,11 @@ internal fun ProgressRail(
         label = "railHeight",
     )
     // Where a resting pointer would put it, and how lit that part of the track is.
-    var pointerAt by remember { mutableStateOf<Float?>(null) }
-    var lastPointer by remember { mutableStateOf(0f) }
-    val ghost by animateFloatAsState(
-        targetValue = if (enabled && pointerAt != null && !dragging) 1f else 0f,
+    var pointerActive by remember { mutableStateOf(false) }
+    val pointerAtRef = remember { arrayOfNulls<Float>(1) }
+    val lastPointerRef = remember { floatArrayOf(0f) }
+    val ghostState = animateFloatAsState(
+        targetValue = if (enabled && pointerActive && !dragging) 1f else 0f,
         animationSpec = Motion.standard(),
         label = "railGhost",
     )
@@ -356,9 +357,11 @@ internal fun ProgressRail(
                                 val change = event.changes.firstOrNull() ?: continue
                                 if (change.type != PointerType.Mouse) continue
                                 val at = if (event.type == PointerEventType.Exit) null else fractionOf(change.position.x, size.width)
-                                if (at != null) lastPointer = at
-                                if (at != pointerAt) {
-                                    pointerAt = at
+                                if (at != null) lastPointerRef[0] = at
+                                val active = at != null
+                                if (pointerActive != active) pointerActive = active
+                                if (at != pointerAtRef[0]) {
+                                    pointerAtRef[0] = at
                                     currentOnHover?.invoke(at)
                                 }
                             }
@@ -406,12 +409,13 @@ internal fun ProgressRail(
             size = Size(size.width, track),
             cornerRadius = radius,
         )
+        val ghost = ghostState.value
         if (ghost > 0f) {
             // The track lit up to where a click would land, under the paint.
             drawRoundRect(
                 color = ValenColors.Fill.copy(alpha = ValenColors.Fill.alpha * ghost),
                 topLeft = Offset(0f, cy - track / 2f),
-                size = Size((size.width * lastPointer).coerceAtLeast(track), track),
+                size = Size((size.width * lastPointerRef[0]).coerceAtLeast(track), track),
                 cornerRadius = radius,
             )
         }

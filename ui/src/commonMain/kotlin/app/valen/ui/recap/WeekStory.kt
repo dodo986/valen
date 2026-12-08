@@ -110,15 +110,25 @@ fun WeekStoryHost(coordinator: PlaybackCoordinator, playlists: PlaylistManager) 
         enter = fadeIn(tween(1)),
         exit = if (reduced) fadeOut(Motion.fade()) else fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 1.03f),
     ) {
-        val pour by transition.animateFloat(
+        val pourState = transition.animateFloat(
             transitionSpec = { if (reduced) Motion.fade() else Motion.pour() },
             label = "storyPour",
         ) { if (it == EnterExitState.PreEnter && !reduced) 0f else 1f }
         val paint = ValenColors.Primary
+        val buffers = remember { app.valen.ui.components.ArrivalBuffers() }
         Box(
             Modifier
                 .fillMaxSize()
-                .drawWithContent { drawArrival(PageArrival.Pour, pour, seed = 986, paint = paint, origin = Offset.Zero) },
+                .drawWithContent {
+                    drawArrival(
+                        PageArrival.Pour,
+                        pourState.value,
+                        seed = 986,
+                        paint = paint,
+                        origin = Offset.Zero,
+                        buffers = buffers,
+                    )
+                },
         ) {
             WeekStory(coordinator, playlists, startAt = recap.startAt, turns = recap.turns, onClose = recap::close)
         }

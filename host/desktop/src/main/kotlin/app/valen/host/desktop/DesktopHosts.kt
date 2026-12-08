@@ -10,7 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.OkHttpClient
 import java.net.URI
+import java.util.concurrent.TimeUnit
 
 /**
  * The desktop host:
@@ -24,7 +26,16 @@ class DesktopHosts(
     val chrome: ChromeLauncher = ChromeLauncher(),
     val sessions: DesktopSessionStore = DesktopSessionStore(),
     val cookieReader: BrowserCookieReader = BrowserCookieReader(),
+    val http: OkHttpClient = OkHttpClient(),
 ) : SignInTabs, AutoCloseable {
+
+    init {
+        CdpBrowser.setHttp(http)
+    }
+
+    private val cdpHttp: OkHttpClient by lazy {
+        http.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+    }
 
     val cdpUrl: String get() = chrome.cdpUrl
 
@@ -139,7 +150,11 @@ class DesktopHosts(
         check(!browserSession.closed) { "Valen is closing" }
         val existing = spotifyHost?.takeIf { it.isOpen }
         if (existing != null) return@withLock existing
-        val host = CdpHost.connect(cdpUrl = cdpUrl)
+        val host = CdpHost.connect(
+            cdpUrl = cdpUrl,
+            http = cdpHttp,
+            stripVisualAssets = chrome.headless,
+        )
         synchronized(stateGuard) {
             if (browserSession.closed) { host.close(); error("Valen is closing") }
             if (spotifyHost != null) { spotifyHost?.close(); generation.value += 1 }
@@ -165,6 +180,7 @@ class DesktopHosts(
             startUrl = YtMusicSignIn.HOME,
             sessionUrls = YOUTUBE_SESSION_URLS,
             cdpUrl = cdpUrl,
+            http = cdpHttp,
         ).also { host ->
             synchronized(stateGuard) {
                 if (browserSession.closed) { host.close(); error("Valen is closing") }
@@ -181,6 +197,7 @@ class DesktopHosts(
             startUrl = SoundCloudSignIn.HOME,
             sessionUrls = SOUNDCLOUD_SESSION_URLS,
             cdpUrl = cdpUrl,
+            http = cdpHttp,
         ).also { host ->
             synchronized(stateGuard) {
                 if (browserSession.closed) { host.close(); error("Valen is closing") }
@@ -212,6 +229,16 @@ class DesktopHosts(
             }
             host.setCookies(cookies, "soundcloud.com", httpOnly = true)
         }
+    }
+
+    /**
+     * Hibernates the headless Chrome when Spotify has been idle or another provider is playing,
+     * closing all CDP hosts and stopping the browser cleanly.
+     */
+    suspend fun hibernateBrowser(): Boolean {
+        if (!chrome.headless) return false
+        dropHosts()
+        return chrome.stopBrowser()
     }
 
     /**
