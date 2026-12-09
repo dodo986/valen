@@ -57,6 +57,7 @@ class NativeEngine(
     private val env: Environment,
     private val config: EngineConfig = EngineConfig(),
     private val scope: CoroutineScope,
+    private val autoAdvance: Boolean = true,
 ) {
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<EngineEvent> = _events
@@ -366,6 +367,20 @@ class NativeEngine(
         if (!acted) putState(cur, "modify_current_state", cur.lastPosition, cur.lastPosition)
     }
 
+    suspend fun setVolume(level: Int) {
+        val v = level.coerceIn(0, 65535)
+        volume = v
+        player.setVolume(v)
+        if (spclient.isNotEmpty() && deviceId.isNotEmpty()) {
+            runCatching {
+                sp.send(
+                    "PUT", "$spclient/track-playback/v1/devices/$deviceId/volume", HeaderProfile.PLAYER,
+                    body = Bodies.volume(++seq, v, "").toString().encodeToByteArray(), contentType = "application/json",
+                )
+            }
+        }
+    }
+
     private suspend fun setVolume(cmd: TrackPlaybackCommand) {
         volume = (cmd.volume ?: return).toInt().coerceIn(0, 65535)
         player.setVolume(volume)
@@ -386,7 +401,7 @@ class NativeEngine(
 
     /** [track] comes from the same state machine as [state]: a PUT answer in between may renumber tracks. */
     private suspend fun load(state: SmState, track: SmTrack, position: Long, paused: Boolean, reasonStart: String, previousPosition: Long?) {
-        if (track.contentType == "AD") {
+        if (track.contentType == "AD" || track.metadata.uri.startsWith("spotify:ad:")) {
             // No ad request is made and nothing is reported as played (decision of 2026-10-16).
             current = null
             player.stop()
@@ -528,6 +543,13 @@ class NativeEngine(
 
     /** The natural end: finalize, then follow `advance` of the current state like the Web Player. */
     private suspend fun trackEnded(p: Playback, shownPosition: Long) {
+        if (!autoAdvance) {
+            finalize(p, "trackdone", null, shownPosition, keepMachine = true)
+            current = null
+            player.stop()
+            emit(EngineEvent.ContextEnded)
+            return
+        }
         val sm = machine
         val state = sm?.states?.getOrNull(stateIndex)?.takeIf { it.id == p.stateId } ?: sm?.states?.firstOrNull { it.id == p.stateId }
         val next = state?.transitions?.advance

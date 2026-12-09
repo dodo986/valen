@@ -2336,9 +2336,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     override suspend fun volume(): Double = bridge.call("volume.get").jsonPrimitive.double
 
     override suspend fun setVolume(level: Double) {
-        wantedVolume = level.coerceIn(0.0, 1.0)
-        if (fadeBackTo != null) fadeBackTo = level.coerceIn(0.0, 1.0)
-        bridge.call("volume.set", buildJsonObject { put("level", level.coerceIn(0.0, 1.0)) })
+        val v = level.coerceIn(0.0, 1.0)
+        wantedVolume = v
+        if (fadeBackTo != null) fadeBackTo = v
+        outside()?.let { a -> a.setVolume(v); return }
+        bridge.call("volume.set", buildJsonObject { put("level", v) })
     }
 
     /**
@@ -2348,12 +2350,14 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * the element by the time the song starts either way.
      */
     suspend fun setVolumeQuickly(level: Double, timeoutMs: Long = 700) {
-        wantedVolume = level.coerceIn(0.0, 1.0)
-        if (fadeBackTo != null) fadeBackTo = level.coerceIn(0.0, 1.0)
+        val v = level.coerceIn(0.0, 1.0)
+        wantedVolume = v
+        if (fadeBackTo != null) fadeBackTo = v
+        outside()?.let { a -> a.setVolume(v); return }
         try {
             bridge.call(
                 "volume.set",
-                buildJsonObject { put("level", level.coerceIn(0.0, 1.0)) },
+                buildJsonObject { put("level", v) },
                 timeoutMs = timeoutMs,
                 quiet = true,
             )

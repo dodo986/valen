@@ -132,7 +132,7 @@ class SpotifyProvider(
      */
     override suspend fun serviceLyrics(query: LyricsQuery): Lyrics? {
         if (session.value !is SessionState.Connected) return null
-        if (!api.ready.value) throw LyricsSkipped("Spotify's player is not up")
+        if (!api.ready.value && !api.http.hasToken()) throw LyricsSkipped("Spotify's player is not up")
         val id = api.copyOf(query) ?: return null
         return api.extras.lyrics("spotify:track:$id")?.toValen(query.durationMs)
     }
@@ -299,6 +299,7 @@ class SpotifyProvider(
     override suspend fun connect() = signIn.connect()
 
     override suspend fun disconnect() {
+        runCatching { api.player.audio?.stop() }
         AccountPlan.set(null)
         AdSchedule.clear()
         AdBlock.setActive(false)
@@ -310,7 +311,7 @@ class SpotifyProvider(
     override suspend fun search(query: String, limit: Int): List<Track> {
         // A search at startup often beat the Web Player's own start: give it a moment instead of
         // refusing with "not ready".
-        if (!awaitReady(BOOT_WAIT_MS)) throw IllegalStateException("Spotify is still starting; try again in a moment")
+        if (!api.http.hasToken() && !awaitReady(BOOT_WAIT_MS)) throw IllegalStateException("Spotify is still starting; try again in a moment")
         return api.search.tracks(query, 0, limit).items.mapNotNull { it.toValenTrack() }
     }
 
@@ -319,6 +320,26 @@ class SpotifyProvider(
         endedByAdBypassUri = null
         val gen = ++playGen
         retryLostJob?.cancel()
+        val nativeAudio = api.player.audio
+        if (nativeAudio?.on == true) {
+            if (!api.http.hasToken() && !awaitReady(playWaitMs)) {
+                throw IllegalStateException("Spotify is still starting; try again in a moment")
+            }
+            pausedByUser = false
+            if (System.currentTimeMillis() - volumeSetAt > VOLUME_FRESH_MS) {
+                api.player.setVolumeQuickly(volume.toDouble())
+                volumeSetAt = System.currentTimeMillis()
+            }
+            val nativeOk = try {
+                api.player.play(uri, positionMs = startMs.takeIf { it > 0 })
+                api.player.audio?.on == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (nativeOk) return
+        }
         // A page that was just reopened (its browser was closed and is being restarted) is not
         // ready for a play yet. Waiting here is better than losing the song the user asked for.
         if (!awaitReady(playWaitMs)) {
@@ -377,6 +398,7 @@ class SpotifyProvider(
 
     override suspend fun close() {
         retryLostJob?.cancel()
+        runCatching { api.player.audio?.stop() }
         // The vendored API has no close of its own: its work runs in the caller's scope. Stopping this
         // adapter's child scope ends the snapshot flow and both watchers.
         ownScope.cancel()
@@ -453,7 +475,7 @@ class SpotifyProvider(
             }
             if (!wasReady) return@collect
             delay(LOST_AFTER_MS)
-            while (!api.ready.value && api.player.isReloading) {
+            while (!api.ready.value && (api.player.isReloading || api.player.audio?.holdsPlayback == true || (api.player.audio?.on == true && api.http.hasToken()))) {
                 delay(LOST_AFTER_MS)
             }
             if (!api.ready.value) {

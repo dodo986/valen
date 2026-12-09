@@ -37,4 +37,6 @@ interface AccountAudio {
     suspend fun seek(positionMs: Long)
     suspend fun next()
     suspend fun previous()
+    fun setVolume(volume: Double) {}
+    suspend fun stop() {}
 }

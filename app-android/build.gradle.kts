@@ -24,6 +24,8 @@ fun signingSetting(name: String): String =
     (providers.gradleProperty(name).orNull ?: System.getenv(name) ?: localProperties.getProperty(name)).orEmpty().trim()
 val releaseKeystore = signingSetting("VALEN_KEYSTORE")
 val spotifyOnAndroid = (findProperty("valen.android.spotify") as String?)?.trim()?.toBoolean() ?: true
+val customAppIdSuffix = (findProperty("valen.android.applicationIdSuffix") as String?)?.trim().orEmpty()
+val customAppName = (findProperty("valen.android.appName") as String?)?.trim().orEmpty()
 
 android {
     namespace = "app.valen.android"
@@ -31,6 +33,10 @@ android {
 
     defaultConfig {
         applicationId = "app.valen"
+        if (customAppIdSuffix.isNotEmpty()) {
+            applicationIdSuffix = customAppIdSuffix
+        }
+        manifestPlaceholders["appName"] = customAppName.ifEmpty { "@string/app_name" }
         minSdk = 29
         targetSdk = 36
         versionCode = rootProject.extra["valenVersionCode"] as Int

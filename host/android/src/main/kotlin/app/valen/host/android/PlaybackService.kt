@@ -262,10 +262,13 @@ class PlaybackService : Service() {
         lastIndex = AndroidPlayback.index
         // Also while the next song starts (it is looked up over the network with the screen off).
         holdCpu(info?.isPlaying == true || info?.isBuffering == true)
-        setNoisyReceiver(info?.isPlaying == true)
-        if (info?.isPlaying == true && info.track?.provider == app.valen.core.ProviderId.SPOTIFY) {
+        val webViewSpotifyPlaying = info?.isPlaying == true &&
+            info.track?.provider == app.valen.core.ProviderId.SPOTIFY &&
+            !AndroidPlayback.nativeSpotifyActive
+        setNoisyReceiver(webViewSpotifyPlaying)
+        if (webViewSpotifyPlaying) {
             requestAudioFocus()
-        } else if (info?.isPlaying != true || info.track?.provider != app.valen.core.ProviderId.SPOTIFY) {
+        } else {
             abandonAudioFocus()
         }
         applyMetadata(info)

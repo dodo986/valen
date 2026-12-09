@@ -18,6 +18,7 @@ import app.valen.core.ListeningStats
 import app.valen.core.ListeningStore
 import app.valen.core.SettingsStore
 import app.valen.host.android.AndroidPlayback
+import app.valen.host.android.engine.NativeSpotifyAudio
 import app.valen.host.android.AndroidSignIn
 import app.valen.host.android.HiddenPageHost
 import app.valen.host.android.WebPlayerHost
@@ -85,6 +86,9 @@ object ValenRuntime {
      */
     var webPlayer: WebPlayerHost? = null
         private set
+
+    private var nativeSpotify: NativeSpotifyAudio? = null
+    private var spotifyProvider: SpotifyProvider? = null
 
     /** Updates from Valen's GitHub releases; the install receiver reports back to it. */
     var updater: GithubUpdater? = null
@@ -343,27 +347,44 @@ object ValenRuntime {
         // or later on first Spotify play/search. Idle Spotify hibernates to free WebView RAM.
         val page = webPlayer
         val spotifySignIn = signIns[ProviderId.SPOTIFY]
+        val sp = spotifyProvider
         if (page != null && spotifySignIn != null) {
             scope.launch {
                 kotlinx.coroutines.delay(WEB_PLAYER_DELAY_MS)
                 val restored = coordinator.nowPlaying.value?.track
-                if (restored?.provider == ProviderId.SPOTIFY && !coordinator.isKept(restored) && spotifySignIn.state.value is SessionState.Connected) {
+                val needsPage = restored?.provider == ProviderId.SPOTIFY &&
+                    !coordinator.isKept(restored) &&
+                    spotifySignIn.state.value is SessionState.Connected &&
+                    (nativeSpotify?.on != true || sp?.api?.http?.hasToken() != true)
+                if (needsPage) {
                     page.ensureLoaded()
                 }
             }
             scope.launch {
                 var lastSpotifyActiveMs = System.currentTimeMillis()
+                var nativePlayingSinceMs = 0L
                 while (isActive) {
                     delay(15_000)
+                    val now = System.currentTimeMillis()
                     val active = coordinator.nowPlaying.value?.track?.provider
                     val isPlaying = coordinator.snapshot.value?.isPlaying == true
                     if (isPlaying && active == ProviderId.SPOTIFY) {
-                        lastSpotifyActiveMs = System.currentTimeMillis()
+                        lastSpotifyActiveMs = now
+                        if (nativeSpotify?.holdsPlayback == true && sp?.api?.http?.hasToken() == true) {
+                            if (nativePlayingSinceMs == 0L) nativePlayingSinceMs = now
+                            if (now - nativePlayingSinceMs >= NATIVE_WEBVIEW_HIBERNATE_MS) {
+                                page.hibernate()
+                            }
+                        } else {
+                            nativePlayingSinceMs = 0L
+                        }
                     } else {
+                        nativePlayingSinceMs = 0L
                         val otherPlaying = isPlaying && active != null && active != ProviderId.SPOTIFY
                         val threshold = if (otherPlaying) OTHER_PROVIDER_HIBERNATE_MS else IDLE_HIBERNATE_MS
-                        if (System.currentTimeMillis() - lastSpotifyActiveMs >= threshold) {
+                        if (now - lastSpotifyActiveMs >= threshold) {
                             page.hibernate()
+                            nativeSpotify?.let { runCatching { it.stop() } }
                         }
                     }
                 }
@@ -423,6 +444,23 @@ object ValenRuntime {
                 if (until > android.os.SystemClock.elapsedRealtime()) runCatching { spotify.api.player.pause() }
             }
         }
+        val nativeAudio = NativeSpotifyAudio(
+            context = app,
+            spotifyHttp = spotify.api.http,
+            identity = page.identity,
+            okHttp = http,
+            onStartForeground = { AndroidPlayback.start(app) },
+            scope = scope,
+        )
+        nativeSpotify = nativeAudio
+        spotifyProvider = spotify
+        spotify.api.player.audio = nativeAudio
+        spotify.api.devices.ownDeviceId = { nativeAudio.deviceId }
+        scope.launch {
+            nativeAudio.now.collect { now ->
+                AndroidPlayback.setNativeSpotifyActive(now != null)
+            }
+        }
         return spotify
     }
 
@@ -450,6 +488,7 @@ object ValenRuntime {
 
     /** How long after start a signed-in account's Web Player is loaded. */
     private const val WEB_PLAYER_DELAY_MS = 4_000L
+    private const val NATIVE_WEBVIEW_HIBERNATE_MS = 30_000L
     private const val IDLE_HIBERNATE_MS = 180_000L
     private const val OTHER_PROVIDER_HIBERNATE_MS = 60_000L
 }

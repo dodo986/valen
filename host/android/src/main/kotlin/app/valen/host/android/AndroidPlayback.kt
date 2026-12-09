@@ -43,6 +43,17 @@ object AndroidPlayback {
     @Volatile
     internal var current: PlayerSnapshot? = null
 
+    /** True while [app.valen.host.android.engine.NativeSpotifyAudio] plays Spotify via ExoPlayer (which owns AudioFocus). */
+    @Volatile
+    var nativeSpotifyActive: Boolean = false
+        private set
+
+    fun setNativeSpotifyActive(active: Boolean) {
+        if (nativeSpotifyActive == active) return
+        nativeSpotifyActive = active
+        service?.publish()
+    }
+
     /** How many seconds of song pass per second (the effects' speed): the lock screen's clock runs at it. */
     @Volatile
     var rate: Float = 1f

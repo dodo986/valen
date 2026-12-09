@@ -21,6 +21,10 @@ plumbing of Orpheon (formerly Myspoti), by kota-zo and contributors:
   it relies on. `WebPlayerHost` also adapts Orpheon/Revera's DRM watchdog and audio licence hold.
   `BrowserIdentity` is a trimmed port of Orpheon's `Fingerprint` (user agent and client hints that
   agree).
+  `host/android/.../engine/` (`AndroidEnvironment`, `NativeHttp`, `OkHttpWebSockets`,
+  `SegmentDataSource`, `Media3DrmPlayer`, `NativeTokens`, `NativeSpotifyAudio`) adapts Orpheon's
+  `base/engine-android`, `base/host-android/NativeTokens.kt`, and `base/app/.../NativeAudio.kt`
+  for native Widevine + Media3 ExoPlayer Spotify playback on Android.
 
 Every source file carries its SPDX header. Orpheon's authors require credit, retention of notices, and
 that derivative works are published under GPL-3.0 with complete source. Valen complies.
