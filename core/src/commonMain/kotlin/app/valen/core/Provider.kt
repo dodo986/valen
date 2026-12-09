@@ -350,4 +350,6 @@ data class SavedSession(
     val generated: Boolean = false,
     /** Songs Valen added to the queue to keep it going ([AppSettings.keepPlaying]), by [Track.key]. */
     val offered: List<String> = emptyList(),
+    /** Pending cross-provider playback routes keyed by original [Track.key]. */
+    val routed: Map<String, ProviderId> = emptyMap(),
 )

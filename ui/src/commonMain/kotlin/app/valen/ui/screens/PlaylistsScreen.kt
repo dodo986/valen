@@ -688,10 +688,17 @@ private fun PlaylistDetail(
     var order by rememberPageValue("playlist-order:${playlist.id}", ListOrder.Own)
     var reversed by rememberPageValue("playlist-reversed:${playlist.id}", false)
     var find by remember(playlist.id) { mutableStateOf("") }
+    var playThrough by rememberPageValue<ProviderId?>("playlist-via:${playlist.id}", null)
     val sorted = remember(playlist.tracks, order, reversed) { arrangeSongs(playlist.tracks, order, reversed) }
     val shown = remember(sorted, find) { if (find.isBlank()) sorted else arrangeSongs(sorted.map { it.value }, ListOrder.Own, find = find).map { sorted[it.index] } }
 
-    val playable = sorted.map { it.value }.filter { manager.canPlay(it) }
+    val singleProvider = remember(playlist.tracks) { playlist.tracks.map { it.provider }.distinct().singleOrNull() }
+    val effectiveTarget = playThrough?.takeIf { it != singleProvider && coordinator.canUseProvider(it) }
+    val playable = if (effectiveTarget != null) {
+        sorted.map { it.value }
+    } else {
+        sorted.map { it.value }.filter { manager.canPlay(it) }
+    }
     val source = playlist.source?.link()
 
     // Kept on this device: the shelf's state for this list, when the platform keeps songs at all.
@@ -704,22 +711,41 @@ private fun PlaylistDetail(
     // The song Shuffle will start with is picked when the page opens, so it can be looked up ahead
     // like Play's first song: both buttons then start at once.
     val shuffleFirst = remember(playlist.id, playable.size) { playable.randomOrNull() }
-    LaunchedEffect(playlist.id) {
-        playable.firstOrNull()?.let(coordinator::warm)
-        shuffleFirst?.let(coordinator::warm)
+    LaunchedEffect(playlist.id, effectiveTarget) {
+        if (effectiveTarget != null) {
+            playable.firstOrNull()?.let { coordinator.warmVia(it, effectiveTarget) }
+            shuffleFirst?.let { coordinator.warmVia(it, effectiveTarget) }
+        } else {
+            playable.firstOrNull()?.let(coordinator::warm)
+            shuffleFirst?.let(coordinator::warm)
+        }
     }
 
     fun play() {
         val first = playable.firstOrNull() ?: return
         // A saved mix is a list Valen made: its listening counts as offered, not chosen.
-        scope.launch { coordinator.play(first, playable, from = playlist.name, generated = playlist.smart != null) }
+        scope.launch {
+            val target = effectiveTarget
+            if (target != null) {
+                coordinator.playVia(target, first, playable, from = playlist.name, generated = playlist.smart != null)
+            } else {
+                coordinator.play(first, playable, from = playlist.name, generated = playlist.smart != null)
+            }
+        }
     }
 
     /** Shuffle on, from a song picked at random. */
     fun shuffle() {
         val first = shuffleFirst ?: playable.randomOrNull() ?: return
         coordinator.setShuffle(true)
-        scope.launch { coordinator.play(first, playable, from = playlist.name, generated = playlist.smart != null) }
+        scope.launch {
+            val target = effectiveTarget
+            if (target != null) {
+                coordinator.playVia(target, first, playable, from = playlist.name, generated = playlist.smart != null)
+            } else {
+                coordinator.play(first, playable, from = playlist.name, generated = playlist.smart != null)
+            }
+        }
     }
 
     fun rename() {
@@ -1027,6 +1053,15 @@ private fun PlaylistDetail(
                                 )
                                 QuietButton(label = "Keep", small = true, onClick = { unkeeping = false })
                             }
+                            if (playlist.tracks.isNotEmpty()) {
+                                app.valen.ui.menu.PlayThroughDropdown(
+                                    key = "playlist:${playlist.id}",
+                                    selected = effectiveTarget,
+                                    originalProvider = singleProvider,
+                                    coordinator = coordinator,
+                                    onSelect = { playThrough = it },
+                                )
+                            }
                         }
                         if (download != null && shelf != null) {
                             DownloadProgress(download, offline.resting, shelf.folder, onRetry = { shelf.keep(playlist) })
@@ -1143,7 +1178,7 @@ private fun PlaylistDetail(
             itemsIndexed(shown, key = { _, entry -> "${entry.index}:${entry.value.key}" }) { i, entry ->
                 val track = entry.value
                 PageRow(Modifier.animateItem(placementSpec = Motion.QueueReorder)) {
-                    if (manager.canPlay(track)) {
+                    if (effectiveTarget != null || manager.canPlay(track)) {
                         ResultRow(
                             modifier = Modifier.rise(i + 2),
                             menu = MenuOrigin.InPlaylist(playlist.id),
@@ -1153,7 +1188,14 @@ private fun PlaylistDetail(
                             accent = accent,
                             onPlay = {
                                 val start = playable.firstOrNull { it.key == track.key } ?: track
-                                scope.launch { coordinator.play(start, playable.ifEmpty { listOf(track) }, from = playlist.name, generated = playlist.smart != null) }
+                                scope.launch {
+                                    val target = effectiveTarget
+                                    if (target != null) {
+                                        coordinator.playVia(target, start, playable.ifEmpty { listOf(track) }, from = playlist.name, generated = playlist.smart != null)
+                                    } else {
+                                        coordinator.play(start, playable.ifEmpty { listOf(track) }, from = playlist.name, generated = playlist.smart != null)
+                                    }
+                                }
                             },
                             onEnqueue = { coordinator.enqueue(track) },
                         )

@@ -196,6 +196,7 @@ fun PlaylistMenuHost(
 ) {
     val state = LocalPlaylistMenu.current
     val songMenu = LocalSongMenu.current
+    val providerPicker = LocalProviderPicker.current
     val scope = LocalAppScope.current
     var pendingCoverTarget by remember { mutableStateOf<PlaylistTarget?>(null) }
     val pickCover = rememberPicturePicker(PictureKind.Cover) { uri ->
@@ -226,7 +227,10 @@ fun PlaylistMenuHost(
     }
     val request = state.request
     LaunchedEffect(request?.id) {
-        if (request != null) songMenu.close()
+        if (request != null) {
+            songMenu.close()
+            providerPicker.close()
+        }
     }
     var shown by remember { mutableStateOf<PlaylistMenuRequest?>(null) }
     if (request != null && request.id != shown?.id) shown = request

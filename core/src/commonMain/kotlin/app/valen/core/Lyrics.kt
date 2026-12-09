@@ -56,12 +56,15 @@ data class Lyrics(
     val source: String,
     /** The source knows the song and says it has no words. */
     val instrumental: Boolean = false,
+    /** Optional web URL for attributing the lyrics source (e.g. `https://lrc.red/s/{isrc}`). */
+    val sourceUrl: String? = null,
 ) {
     /** The voices the lyrics name, in the order they first sing. */
     val voices: List<String> get() = lines.mapNotNull { it.voice }.distinct()
 
     companion object {
-        fun instrumental(source: String) = Lyrics(emptyList(), LyricsTiming.None, source, instrumental = true)
+        fun instrumental(source: String, sourceUrl: String? = null) =
+            Lyrics(emptyList(), LyricsTiming.None, source, instrumental = true, sourceUrl = sourceUrl)
     }
 }
 

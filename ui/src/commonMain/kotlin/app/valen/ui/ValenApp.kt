@@ -88,9 +88,12 @@ import app.valen.ui.components.PageMemory
 import app.valen.ui.components.SidebarPlaylist
 import app.valen.ui.menu.LocalSongMenu
 import app.valen.ui.menu.LocalPlaylistMenu
+import app.valen.ui.menu.LocalProviderPicker
 import app.valen.ui.menu.PlaylistMenuHost
 import app.valen.ui.menu.PlaylistMenuState
 import app.valen.ui.menu.PlaylistTarget
+import app.valen.ui.menu.ProviderPickerHost
+import app.valen.ui.menu.ProviderPickerState
 import app.valen.ui.artist.Browser
 import app.valen.ui.artist.BrowsePage
 import app.valen.ui.artist.BrowseScreen
@@ -245,6 +248,7 @@ fun ValenApp(
             LocalPageMemory provides pageMemory,
             LocalSongMenu provides songMenu,
             LocalPlaylistMenu provides playlistMenu,
+            LocalProviderPicker provides remember { ProviderPickerState() },
             LocalBrowser provides browser,
             LocalRecap provides recap,
             app.valen.ui.update.LocalUpdateSheet provides remember { app.valen.ui.update.UpdateSheetState() },
@@ -537,6 +541,12 @@ private fun WideApp(
             bottom = chrome.bottom,
             modifier = Modifier.fillMaxSize(),
         )
+        ProviderPickerHost(
+            compact = false,
+            start = chrome.start,
+            bottom = chrome.bottom,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // A new release: by itself once it is ready, or from Settings → About.
         app.valen.ui.update.UpdateSheetHost(
@@ -724,6 +734,7 @@ private fun PhoneApp(
         // The song menu over everything, sheets included.
         SongMenuHost(coordinator = coordinator, playlists = playlists, onSound = { nav.open(Route.Sound) }, compact = true, modifier = Modifier.fillMaxSize())
         AppPlaylistMenuHost(coordinator = coordinator, playlists = playlists, nav = nav, compact = true, modifier = Modifier.fillMaxSize())
+        ProviderPickerHost(compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.update.UpdateSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.signin.SignInSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
     }

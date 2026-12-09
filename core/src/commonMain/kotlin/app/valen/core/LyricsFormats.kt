@@ -424,13 +424,19 @@ private object Ttml {
                 "x-bg" -> if (aside) spanWords(span, kids.getOrNull(i + 1), words) else {
                     val inner = span.elements().filter { it.name == "span" && it.attr("role") !in IGNORED }
                     if (inner.isEmpty()) {
-                        backingText = span.text().trim().trim('(', ')').ifBlank { null }
+                        if (span.attr("begin") != null && span.attr("end") != null) {
+                            spanWords(span, null, backing)
+                            backingText = backing.joinToString("") { it.text + if (it.space) " " else "" }.trim().trim('(', ')').ifBlank { null }
+                        } else {
+                            val bgText = span.text().trim().trim('(', ')').ifBlank { null }
+                            if (bgText != null) backingText = listOfNotNull(backingText, bgText).joinToString(" ")
+                        }
                     } else {
                         for ((j, w) in span.children.withIndex()) {
                             val ws = w as? Xml.Element ?: continue
                             if (ws.name == "span" && ws.attr("role") !in IGNORED) spanWords(ws, span.children.getOrNull(j + 1), backing)
                         }
-                        backingText = backing.joinToString("") { it.text + if (it.space) " " else "" }.trim().trim('(', ')')
+                        backingText = backing.joinToString("") { it.text + if (it.space) " " else "" }.trim().trim('(', ')').ifBlank { null }
                     }
                 }
                 else -> spanWords(span, kids.getOrNull(i + 1), words)

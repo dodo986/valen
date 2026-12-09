@@ -1196,6 +1196,78 @@ class PlaybackCoordinatorTest {
         testScheduler.advanceTimeBy(1_600)
         assertEquals(y1, ytm.played)
     }
+
+    @Test
+    fun `playVia routes a signed-out Spotify playlist through YouTube Music`() = runTest {
+        val spotify = FakeProvider(ProviderId.SPOTIFY) // SignedOut by default
+        val ytm = object : MusicProvider by FakeProvider(ProviderId.YOUTUBE_MUSIC) {
+            val inner = FakeProvider(ProviderId.YOUTUBE_MUSIC)
+            override val player = inner.player
+            override val events = inner.events
+            override suspend fun search(query: String, limit: Int): List<Track> = when {
+                "Alpha" in query -> listOf(track(ProviderId.YOUTUBE_MUSIC, "yt-alpha", "Alpha"))
+                "Beta" in query -> listOf(track(ProviderId.YOUTUBE_MUSIC, "yt-beta", "Beta"))
+                else -> emptyList()
+            }
+            override suspend fun play(track: Track, startMs: Long) = inner.play(track, startMs)
+            override suspend fun prepare(track: Track) = inner.prepare(track)
+            override suspend fun pause() = inner.pause()
+            override suspend fun stop() = inner.stop()
+            override suspend fun setVolume(volume: Float) = inner.setVolume(volume)
+        }
+        val coordinator = PlaybackCoordinator(listOf(spotify, ytm), backgroundScope, settings())
+        val s1 = track(ProviderId.SPOTIFY, "sp-1", "Alpha")
+        val s2 = track(ProviderId.SPOTIFY, "sp-2", "Beta")
+        val s3 = track(ProviderId.SPOTIFY, "sp-3", "Unmatched Song")
+
+        coordinator.playVia(ProviderId.YOUTUBE_MUSIC, s1, listOf(s1, s2, s3), from = "Spotify List")
+        assertEquals(ProviderId.YOUTUBE_MUSIC, coordinator.active.value)
+        assertEquals("yt-alpha", ytm.inner.played?.id)
+        // Track 2 was pre-matched and prepared by prepareNext; Track 3 remains pending until reached.
+        assertTrue(ytm.inner.prepared.any { it.id == "yt-beta" })
+        assertEquals("yt-beta", coordinator.queue.value[1].id)
+
+        // Advancing to track 2 plays the already-matched YouTube Music track.
+        coordinator.next()
+        assertEquals("yt-beta", ytm.inner.played?.id)
+
+        // Advancing to track 3 (no match) reports failure and does not fall back to Spotify.
+        coordinator.next()
+        assertTrue(coordinator.notice.value?.contains("Not found on YouTube Music") == true)
+        assertNull(spotify.played)
+
+        // Normal play() clears any pending routes.
+        val yDirect = track(ProviderId.YOUTUBE_MUSIC, "yt-direct", "Direct")
+        coordinator.play(yDirect, listOf(yDirect))
+        assertEquals("yt-direct", ytm.inner.played?.id)
+    }
+
+    @Test
+    fun `SavedSession preserves pending cross-provider routes`() = runTest {
+        var savedJson: String? = null
+        val store = SettingsStore(read = { savedJson }, write = { savedJson = it })
+        val spotify = FakeProvider(ProviderId.SPOTIFY)
+        val ytm = object : MusicProvider by FakeProvider(ProviderId.YOUTUBE_MUSIC) {
+            val inner = FakeProvider(ProviderId.YOUTUBE_MUSIC)
+            override val player = inner.player
+            override val events = inner.events
+            override suspend fun search(query: String, limit: Int): List<Track> =
+                if ("Alpha" in query) listOf(track(ProviderId.YOUTUBE_MUSIC, "yt-alpha", "Alpha")) else emptyList()
+            override suspend fun play(track: Track, startMs: Long) = inner.play(track, startMs)
+            override suspend fun prepare(track: Track) = inner.prepare(track)
+            override suspend fun pause() = inner.pause()
+            override suspend fun stop() = inner.stop()
+            override suspend fun setVolume(volume: Float) = inner.setVolume(volume)
+        }
+        val first = PlaybackCoordinator(listOf(spotify, ytm), backgroundScope, store)
+        val s1 = track(ProviderId.SPOTIFY, "sp-1", "Alpha")
+        val s2 = track(ProviderId.SPOTIFY, "sp-2", "Gamma")
+        first.playVia(ProviderId.YOUTUBE_MUSIC, s1, listOf(s1, s2))
+        first.saveSession()
+
+        val restored = PlaybackCoordinator(listOf(spotify, ytm), backgroundScope, store)
+        assertEquals(ProviderId.YOUTUBE_MUSIC, restored.settings.value.session?.routed?.get(s2.key))
+    }
 }
 
 /** Takes play() but changes what it shows only when told to ([show]). */

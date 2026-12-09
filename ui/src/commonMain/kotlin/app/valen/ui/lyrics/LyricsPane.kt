@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.ui.semantics.Role
@@ -60,8 +62,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import app.valen.core.LyricLine
@@ -73,6 +79,8 @@ import app.valen.core.Track
 import app.valen.ui.components.EmptyState
 import app.valen.ui.components.bleed
 import app.valen.ui.components.tap
+import app.valen.ui.screens.openLink
+import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.LyricType
 import app.valen.ui.theme.Motion
@@ -146,7 +154,7 @@ fun LyricsPane(
 private sealed class Row(val id: String, val startMs: Long, val endMs: Long) {
     class Line(val index: Int, val line: LyricLine) : Row("l$index", line.startMs, line.endMs)
     class Gap(index: Int, start: Long, end: Long) : Row("g$index", start, end)
-    class Credit(val source: String) : Row("credit", Long.MAX_VALUE / 4, Long.MAX_VALUE / 4)
+    class Credit(val source: String, val url: String?) : Row("credit", Long.MAX_VALUE / 4, Long.MAX_VALUE / 4)
 }
 
 private fun rowsOf(lyrics: Lyrics): List<Row> {
@@ -158,7 +166,7 @@ private fun rowsOf(lyrics: Lyrics): List<Row> {
         val next = lines.getOrNull(i + 1)
         if (next != null && next.startMs - line.endMs >= GAP_MS) rows += Row.Gap(i, line.endMs, next.startMs)
     }
-    rows += Row.Credit(lyrics.source)
+    rows += Row.Credit(lyrics.source, lyrics.sourceUrl)
     return rows
 }
 
@@ -326,10 +334,9 @@ private fun TimedLyrics(
                                 )
                             }
                             is Row.Gap -> Breaths(row, phase, clock, style, soft, level, blurOn)
-                            is Row.Credit -> Text(
-                                text = "Lyrics from ${row.source}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ValenColors.Text3,
+                            is Row.Credit -> LyricsCredit(
+                                source = row.source,
+                                url = row.url,
                                 modifier = Modifier.padding(top = Space.step4, bottom = Space.step2),
                             )
                         }
@@ -620,11 +627,47 @@ private fun UntimedLyrics(lyrics: Lyrics, compact: Boolean) {
             )
             Spacer(Modifier.height(Space.step2))
         }
+        LyricsCredit(
+            source = lyrics.source,
+            url = lyrics.sourceUrl,
+            modifier = Modifier.padding(top = Space.step4),
+        )
+    }
+}
+
+/** Attribution line under the lyrics; links back to the source when [url] is known. */
+@Composable
+private fun LyricsCredit(source: String, url: String?, modifier: Modifier = Modifier) {
+    if (url == null) {
         Text(
-            text = "Lyrics from ${lyrics.source}",
+            text = "Lyrics from $source",
             style = MaterialTheme.typography.bodySmall,
             color = ValenColors.Text3,
-            modifier = Modifier.padding(top = Space.step4),
+            modifier = modifier,
+        )
+        return
+    }
+    val uri = LocalUriHandler.current
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .defaultMinSize(minHeight = Layout.hitTarget)
+            .tap(onClick = { openLink(uri, url) }, shape = Radii.rowShape)
+            .semantics {
+                role = Role.Button
+                contentDescription = "Open $source"
+            }
+            .padding(horizontal = Space.step1),
+    ) {
+        Text(
+            text = buildAnnotatedString {
+                append("Lyrics from ")
+                withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) {
+                    append(source)
+                }
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = ValenColors.Text3,
         )
     }
 }

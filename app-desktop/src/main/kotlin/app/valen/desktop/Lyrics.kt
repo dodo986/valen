@@ -17,13 +17,13 @@ import java.nio.file.Path
 import java.nio.file.Paths
 
 /**
- * The desktop's lyrics: Lyprio when set up (the environment, `lyprio.json` beside settings.json,
- * or the build's own endpoint), with LiriQo behind it for the songs Lyprio cannot time word by
- * word, then Spotify's own for a signed-in account, then LRCLIB, kept under Valen's cache folder.
+ * The desktop's lyrics: lrc.red first (word-timed TTML), with Lyprio (when set up) and LiriQo
+ * behind it, then Spotify's own for a signed-in account, then LRCLIB, kept under Valen's cache
+ * folder.
  *
  * Development: `VALEN_CAPTURE_LYRICS=<file>` answers every song with that file's words (TTML,
  * MLX, LRC or plain text, read by its extension) ahead of the real sources, and keeps nothing,
- * so a screenshot can show word-timed lyrics without a Lyprio key.
+ * so a screenshot can show word-timed lyrics without a network call.
  */
 internal fun desktopLyrics(providers: List<MusicProvider>, http: OkHttpClient = OkHttpClient()): LyricsBook {
     val setup = PlatformDirs.config.resolve("lyprio.json")

@@ -126,6 +126,14 @@ class PlaybackCoordinator(
     private val tickerWake = Channel<Unit>(Channel.CONFLATED)
     private val fallbackTried = HashSet<String>()
 
+    /** Pending cross-provider routes for queued tracks, keyed by original [Track.key]. Guarded by [queueLock]. */
+    private val pendingRoute = LinkedHashMap<String, ProviderId>()
+
+    /** Bounded in-memory cache of cross-provider track matches, keyed by recording bucket + target provider. */
+    private val crossMatches = object : LinkedHashMap<String, Track?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Track?>?) = size > 256
+    }
+
     private val byId = providers.associateBy { it.id }
 
     private val _queue = MutableStateFlow<List<Track>>(emptyList())
@@ -203,6 +211,7 @@ class PlaybackCoordinator(
                 playingFrom = saved.from
                 queueGenerated = saved.generated
                 offered.addAll(saved.offered)
+                pendingRoute.putAll(saved.routed)
                 unshuffled = saved.unshuffled?.takeIf { initial.shuffle }
                 resumeAtMs = saved.positionMs.coerceAtLeast(0)
                 _snapshot.value = PlayerSnapshot(
@@ -476,6 +485,7 @@ class PlaybackCoordinator(
         playingFrom = null
         queueGenerated = false
         offered.clear()
+        pendingRoute.clear()
         forgetKeepPlaying()
         unshuffled = null
         resumeAtMs = null
@@ -907,6 +917,7 @@ class PlaybackCoordinator(
                 queueGenerated = generated
                 // A new queue: what was found to follow the old one does not follow this one.
                 offered.clear()
+                pendingRoute.clear()
                 forgetKeepPlaying()
                 val list = if (context.any { it.key == track.key }) context else context + track
                 if (_settings.value.shuffle && list.size > 1) {
@@ -1138,6 +1149,7 @@ class PlaybackCoordinator(
             unshuffled = unshuffled,
             generated = queueGenerated,
             offered = list.mapNotNull { t -> t.key.takeIf { it in offered } }.distinct(),
+            routed = pendingRoute.toMap(),
         )
         synchronized(settingsLock) {
             latestSession = session
@@ -1148,6 +1160,81 @@ class PlaybackCoordinator(
     /** Flushes any pending async settings/session writes to disk. */
     fun flushSettings() {
         settingsStore.flush()
+    }
+
+    /**
+     * Plays [track] inside [context] routed through [target], matching each track on [target]
+     * lazily as it is played or prepared. Tracks already on [target] play directly.
+     */
+    suspend fun playVia(
+        target: ProviderId,
+        track: Track,
+        context: List<Track> = listOf(track),
+        from: String? = null,
+        generated: Boolean = false,
+    ) {
+        if (!canUseProvider(target)) {
+            say(if (target !in byId) "${target.label} is not available" else "Sign in to ${target.label} to play through it")
+            return
+        }
+        radioFrom = null
+        radioSeedTrack = null
+        val job = commands.withLock {
+            synchronized(queueLock) {
+                playingFrom = from
+                queueGenerated = generated
+                offered.clear()
+                pendingRoute.clear()
+                forgetKeepPlaying()
+                val list = if (context.any { it.key == track.key }) context else context + track
+                for (t in list) {
+                    if (t.provider != target) pendingRoute[t.key] = target
+                }
+                if (_settings.value.shuffle && list.size > 1) {
+                    unshuffled = list
+                    _queue.value = shuffledAround(list, track)
+                    begin(0)
+                } else {
+                    unshuffled = null
+                    _queue.value = list
+                    begin(list.indexOfFirst { it.key == track.key }.coerceAtLeast(0))
+                }
+            }
+        }
+        job?.join()
+    }
+
+    /** Whether [id] can play right now (either signed-out capable or connected). */
+    fun canUseProvider(id: ProviderId): Boolean =
+        byId[id]?.let { it.playsSignedOut || it.session.value is SessionState.Connected } == true
+
+    /** Whether [track] can play in the current queue, accounting for any pending cross-provider route. */
+    private fun canPlayInQueue(track: Track): Boolean =
+        pendingRoute[track.key]?.let(::canUseProvider) ?: canPlayNow(track)
+
+    /** Matches [track] onto [target] using [TrackMatcher.ACCEPT], caching results per recording bucket. */
+    private suspend fun matchOn(track: Track, target: ProviderId): Track? {
+        if (track.provider == target) return track
+        val key = "${recordingKey(track.title, track.artist)}@${track.durationMs.coerceAtLeast(0) / 5_000}|${target.name}"
+        synchronized(crossMatches) {
+            if (crossMatches.containsKey(key)) return crossMatches[key]
+        }
+        val query = TrackMatcher.query(track)
+        if (query.isBlank()) return null
+        val found = try {
+            byId[target]?.search(query, 10).orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        val best = TrackMatcher.best(track, found.filter { it.provider == target }, TrackMatcher.ACCEPT)
+        val enriched = best?.copy(
+            artworkUrl = best.artworkUrl ?: track.artworkUrl,
+            album = best.album ?: track.album,
+        )
+        synchronized(crossMatches) { crossMatches[key] = enriched }
+        return enriched
     }
 
     /**
@@ -1165,13 +1252,99 @@ class PlaybackCoordinator(
         // Moving through the queue passes songs nothing can play right now (a signed-out Spotify);
         // a song asked for by name says why it will not play instead of staying silent.
         if (skipUnplayable) {
-            while (at in list.indices && !canPlayNow(list[at])) at++
+            while (at in list.indices && !canPlayInQueue(list[at])) at++
             if (at !in list.indices) {
                 list.getOrNull(from)?.let { say("Sign in to ${it.provider.label} to play the rest of the queue") }
                 return null
             }
         }
         val track = list.getOrNull(at) ?: return null
+        val routeTo = pendingRoute[track.key]?.takeIf { it != track.provider }
+        if (routeTo != null) {
+            if (!canUseProvider(routeTo)) {
+                say("Sign in to ${routeTo.label} to play this")
+                return null
+            }
+            resumeAtMs = null
+            val position = at
+            val gen = ++startGen
+            _index.value = position
+            staleKey = null
+            asked = track
+            staleSince = clock()
+            _active.value = null
+            _snapshot.value = _snapshot.value?.takeIf { it.track?.key == track.key }?.copy(positionMs = startMs, isBuffering = true)
+                ?: PlayerSnapshot(
+                    track = track,
+                    isPlaying = false,
+                    isBuffering = true,
+                    positionMs = startMs,
+                    durationMs = track.durationMs,
+                    volume = _settings.value.volume,
+                )
+            saveSession()
+            lastRaw = null
+            startJob?.cancel()
+            prepareJob?.cancel()
+            val job = scope.launch {
+                starting.withLock {
+                    if (gen != startGen) return@withLock
+                    byId.values.filter { it.id != routeTo }.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
+                    val matched = matchOn(track, routeTo)
+                    if (gen != startGen) return@withLock
+                    if (matched == null) {
+                        say("Not found on ${routeTo.label}: ${track.title}")
+                        moveOnAfterFailure(gen)
+                        return@withLock
+                    }
+                    val playTarget = targetFor(matched) ?: run {
+                        say("${matched.provider.label} is not available")
+                        moveOnAfterFailure(gen)
+                        return@withLock
+                    }
+                    synchronized(queueLock) {
+                        if (gen != startGen) return@withLock
+                        val curList = _queue.value
+                        if (position in curList.indices && curList[position].key == track.key) {
+                            _queue.value = curList.toMutableList().also { it[position] = matched }
+                            unshuffled = unshuffled?.map { if (it.key == track.key) matched else it }
+                        }
+                        pendingRoute.remove(track.key)
+                        staleKey = playTarget.player.value?.track?.key?.takeIf { it != matched.key }
+                        asked = matched
+                        staleSince = clock()
+                        _active.value = playTarget.id
+                        _settings.update { it.copy(lastProvider = matched.provider) }
+                        _snapshot.value = PlayerSnapshot(
+                            track = matched,
+                            isPlaying = false,
+                            isBuffering = true,
+                            positionMs = startMs,
+                            durationMs = matched.durationMs,
+                            volume = _settings.value.volume,
+                        )
+                        saveSession()
+                    }
+                    byId.values.filter { it.id != playTarget.id }.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
+                    try {
+                        playTarget.setVolume(_settings.value.volume)
+                        if (playTarget.effectSupport == EffectSupport.Full) runCatching { playTarget.setEffects(_settings.value.sound.effective()) }
+                        if (gen != startGen) return@withLock
+                        playTarget.play(matched, startMs)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (gen == startGen) {
+                            say(e.message ?: "${matched.provider.label} could not play this")
+                            moveOnAfterFailure(gen)
+                        }
+                    }
+                }
+                if (gen == startGen) prepareNext(gen)
+            }
+            startJob = job
+            return job
+        }
         val target = targetFor(track) ?: run {
             say("${track.provider.label} is not available")
             return null
@@ -1375,10 +1548,34 @@ class PlaybackCoordinator(
         val next = ahead(1) ?: return
         val then = ahead(2)?.takeIf { it.key != next.key }
         prepareJob = scope.launch {
+            suspend fun resolveQueued(track: Track): Track? {
+                val routeTo = synchronized(queueLock) { pendingRoute[track.key]?.takeIf { it != track.provider } } ?: return track
+                val matched = matchOn(track, routeTo) ?: return null
+                if (gen != startGen) return null
+                synchronized(queueLock) {
+                    val cur = _queue.value
+                    val idx = cur.indexOfFirst { it.key == track.key }
+                    if (idx >= 0) {
+                        _queue.value = cur.toMutableList().also { it[idx] = matched }
+                        unshuffled = unshuffled?.map { if (it.key == track.key) matched else it }
+                    }
+                    pendingRoute.remove(track.key)
+                    saveSession()
+                }
+                return matched
+            }
             if (gen != startGen) return@launch
-            targetFor(next)?.let { p -> runCatching { p.prepare(next) } }
-            if (then == null || isKept(then) || gen != startGen) return@launch
-            targetFor(then)?.let { p -> runCatching { p.warm(then) } }
+            val resolvedNext = resolveQueued(next)
+            if (resolvedNext != null && gen == startGen) {
+                targetFor(resolvedNext)?.let { p -> runCatching { p.prepare(resolvedNext) } }
+                if (gen == startGen && _settings.value.lyrics && lyrics.hasSources) {
+                    runCatching { lyrics.lyricsFor(resolvedNext) }
+                }
+            }
+            if (then == null || gen != startGen) return@launch
+            val resolvedThen = resolveQueued(then) ?: return@launch
+            if (isKept(resolvedThen) || gen != startGen) return@launch
+            targetFor(resolvedThen)?.let { p -> runCatching { p.warm(resolvedThen) } }
         }
     }
 
@@ -1406,6 +1603,28 @@ class PlaybackCoordinator(
         }
         warmJob?.cancel()
         warmJob = scope.launch { runCatching { provider.warm(track) } }
+    }
+
+    /** Warms [track] on [target], matching it across providers first when needed. */
+    fun warmVia(track: Track, target: ProviderId) {
+        if (!canUseProvider(target)) return
+        if (track.provider == target) {
+            warm(track)
+            return
+        }
+        val now = clock()
+        val warmKey = "${track.key}|${target.name}"
+        synchronized(warmed) {
+            warmed[warmKey]?.let { if (now - it < WARM_KEEP_MS) return }
+            if (warmed.values.count { now - it < 60_000L } >= WARM_PER_MINUTE) return
+            warmed[warmKey] = now
+            if (warmed.size > 64) warmed.entries.iterator().let { it.next(); it.remove() }
+        }
+        warmJob?.cancel()
+        warmJob = scope.launch {
+            val matched = matchOn(track, target) ?: return@launch
+            runCatching { byId[matched.provider]?.warm(matched) }
+        }
     }
 
     /** Whether [track] plays with no network: downloaded, or kept whole by its service's cache. */
@@ -1522,9 +1741,9 @@ class PlaybackCoordinator(
             return begin(_index.value)
         }
         val next = _index.value + 1
-        if (next in _queue.value.indices && _queue.value.drop(next).any(::canPlayNow)) {
+        if (next in _queue.value.indices && _queue.value.drop(next).any(::canPlayInQueue)) {
             return begin(next, skipUnplayable = true)
-        } else if (_settings.value.repeat != RepeatMode.OFF && _queue.value.any(::canPlayNow)) {
+        } else if (_settings.value.repeat != RepeatMode.OFF && _queue.value.any(::canPlayInQueue)) {
             return begin(0, skipUnplayable = true)
         } else {
             // The end of the queue, unless songs like it are there to go on with.
@@ -1643,6 +1862,7 @@ class PlaybackCoordinator(
         val from: String?,
         val unshuffled: List<Track>?,
         val generated: Boolean,
+        val routed: Map<String, ProviderId>,
     )
 
     @Volatile private var lent: Lent? = null
@@ -1665,6 +1885,7 @@ class PlaybackCoordinator(
                 from = playingFrom,
                 unshuffled = unshuffled,
                 generated = queueGenerated,
+                routed = pendingRoute.toMap(),
             )
         }
     }
@@ -1702,6 +1923,8 @@ class PlaybackCoordinator(
                 playingFrom = back.from
                 unshuffled = back.unshuffled
                 queueGenerated = back.generated
+                pendingRoute.clear()
+                pendingRoute.putAll(back.routed)
                 when {
                     back.index !in back.queue.indices -> {
                         _index.value = -1
@@ -2093,6 +2316,7 @@ class PlaybackCoordinator(
         synchronized(queueLock) {
         silence()
         offered.clear()
+        pendingRoute.clear()
         forgetKeepPlaying()
         _queue.value = emptyList()
         _index.value = -1

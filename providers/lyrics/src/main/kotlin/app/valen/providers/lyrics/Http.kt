@@ -45,3 +45,6 @@ internal const val MAX_BODY = 8L * 1024 * 1024
 
 /** Who is asking, as the lyrics services ask apps to say. No person's details are in it. */
 internal const val USER_AGENT = "Valen/1.0 (music player)"
+
+/** User-Agent required by lrc.red: app name, project link, and contact email. */
+internal const val LRC_RED_USER_AGENT = "Valen/1.0 (https://github.com/dodo986/valen; dodo986@users.noreply.github.com)"

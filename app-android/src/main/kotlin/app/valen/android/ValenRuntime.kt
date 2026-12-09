@@ -253,7 +253,7 @@ object ValenRuntime {
             scope = workScope,
             settingsStore = settings,
             stats = ListeningStats(ListeningStore(File(app.filesDir, "listening.json"), async = true)),
-            // Lyprio (with LiriQo behind an untimed answer), Spotify and LRCLIB; kept in the cache.
+            // lrc.red first, then Lyprio/LiriQo, Spotify, and LRCLIB; kept in the cache.
             lyrics = LyricsBook(
                 LyricsSetup.sources(
                     http,

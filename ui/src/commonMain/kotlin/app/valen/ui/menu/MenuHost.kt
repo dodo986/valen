@@ -129,9 +129,13 @@ fun SongMenuHost(
 ) {
     val state = LocalSongMenu.current
     val playlistMenu = LocalPlaylistMenu.current
+    val providerPicker = LocalProviderPicker.current
     val request = state.request
     LaunchedEffect(request?.id) {
-        if (request != null) playlistMenu.close()
+        if (request != null) {
+            playlistMenu.close()
+            providerPicker.close()
+        }
     }
     var shown by remember { mutableStateOf<MenuRequest?>(null) }
     if (request != null && request.id != shown?.id) shown = request

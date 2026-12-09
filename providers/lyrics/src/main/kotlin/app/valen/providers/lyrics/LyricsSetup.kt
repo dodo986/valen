@@ -27,27 +27,33 @@ import java.util.concurrent.TimeUnit
 object LyricsSetup {
 
     /**
-     * Lyprio when set up, with LiriQo behind it for the songs Lyprio cannot time word by word, then
-     * music services' own lyrics ([services]: Spotify's card, for a signed-in account), then
-     * LRCLIB. Both platforms use this same chain.
+     * lrc.red first (word-timed TTML), with Lyprio/LiriQo behind it for anything lrc.red misses or
+     * only has line-timed, then music services' own lyrics ([services]: Spotify's card, for a
+     * signed-in account), then LRCLIB. Both platforms use this same chain.
      */
     fun sources(http: OkHttpClient, lyprio: LyprioEndpoint?, services: List<LyricsSource> = emptyList()): List<LyricsSource> = buildList {
+        val lrcRedClient = http.newBuilder()
+            .callTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
         val client = http.newBuilder()
             .callTimeout(30, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .build()
+        val lrcRed = LrcRedLyrics(lrcRedClient)
         val liriqo = LiriqoLyrics(client)
-        if (lyprio != null) add(WordTimedFallback(LyprioLyrics(client, lyprio), liriqo)) else add(liriqo)
+        val secondary = if (lyprio != null) WordTimedFallback(LyprioLyrics(client, lyprio), liriqo) else liriqo
+        add(WordTimedFallback(lrcRed, secondary))
         addAll(services)
         add(LrclibLyrics(client))
     }
 
     /**
-     * The folder carries the selection rule: an older answer (or miss) must not bypass the LiriQo
-     * word-timing fallback, and an untimed Lyprio answer kept before it existed is exactly what
-     * must be looked up again. Previous folders stay untouched.
+     * The folder carries the selection rule: an older answer (or miss) must not bypass lrc.red or
+     * the word-timing fallback, and an earlier answer kept before lrc.red was primary is looked up
+     * again. Previous folders stay untouched.
      */
-    fun store(dir: Path): LyricsStore = DiskLyricsStore(dir.resolve("lyprio-timed-v1"))
+    fun store(dir: Path): LyricsStore = DiskLyricsStore(dir.resolve("lrcred-v1"))
 
     /** Lyprio's endpoint from the environment, the config file, or the build; null when none is set up. */
     fun lyprio(

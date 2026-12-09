@@ -793,6 +793,8 @@ private fun ListPage(coordinator: PlaybackCoordinator, playlists: PlaylistManage
     val read = (state as? Loaded.Ready<ReadPlaylist>)?.value
     val songs = read?.tracks.orEmpty()
     var saving by remember(list.id) { mutableStateOf<String?>(null) }
+    var playThrough by app.valen.ui.components.rememberPageValue<ProviderId?>("list-via:${list.provider.name}:${list.id}", null)
+    val effectiveTarget = playThrough?.takeIf { it != list.provider && coordinator.canUseProvider(it) }
     TrackListPage(
         coordinator = coordinator,
         key = "list:" + list.provider.name + list.id,
@@ -807,6 +809,7 @@ private fun ListPage(coordinator: PlaybackCoordinator, playlists: PlaylistManage
         songs = songs,
         from = read?.name ?: list.title,
         onRetry = { attempt++ },
+        playThrough = effectiveTarget,
         extra = {
             val url = list.link?.url
             if (url != null) {
@@ -823,6 +826,15 @@ private fun ListPage(coordinator: PlaybackCoordinator, playlists: PlaylistManage
                             }
                         }
                     },
+                )
+            }
+            if (songs.isNotEmpty()) {
+                app.valen.ui.menu.PlayThroughDropdown(
+                    key = "list:${list.provider.name}:${list.id}",
+                    selected = effectiveTarget,
+                    originalProvider = list.provider,
+                    coordinator = coordinator,
+                    onSelect = { playThrough = it },
                 )
             }
         },
@@ -848,6 +860,7 @@ private fun TrackListPage(
     songs: List<Track>,
     from: String,
     onRetry: () -> Unit,
+    playThrough: ProviderId? = null,
     extra: @Composable () -> Unit = {},
 ) {
     val chrome = LocalChrome.current
@@ -863,10 +876,17 @@ private fun TrackListPage(
     val listState = rememberPageList(key)
 
     fun play(from0: Track?, shuffle: Boolean = false) {
-        val playable = songs.filter { coordinator.canPlayNow(it) }.ifEmpty { songs }
+        val target = playThrough?.takeIf { coordinator.canUseProvider(it) }
+        val playable = if (target != null) songs else songs.filter { coordinator.canPlayNow(it) }.ifEmpty { songs }
         val first = (if (shuffle) playable.randomOrNull() else from0 ?: playable.firstOrNull()) ?: return
         if (shuffle) coordinator.setShuffle(true)
-        scope.launch { coordinator.play(first, playable, from = from) }
+        scope.launch {
+            if (target != null) {
+                coordinator.playVia(target, first, playable, from = from)
+            } else {
+                coordinator.play(first, playable, from = from)
+            }
+        }
     }
 
     LazyColumn(
@@ -920,7 +940,11 @@ private fun TrackListPage(
                         Column(modifier = Modifier.weight(1f)) { words() }
                     }
                     Spacer(Modifier.height(Space.step6))
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.step2), verticalAlignment = Alignment.CenterVertically) {
+                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                        verticalArrangement = Arrangement.spacedBy(Space.step2),
+                    ) {
                         PrimaryButton(label = "Play", icon = Icons.Rounded.PlayArrow, enabled = songs.isNotEmpty(), onClick = { play(null) })
                         QuietButton(label = "Shuffle", icon = Icons.Rounded.Shuffle, enabled = songs.size > 1, onClick = { play(null, shuffle = true) })
                         extra()

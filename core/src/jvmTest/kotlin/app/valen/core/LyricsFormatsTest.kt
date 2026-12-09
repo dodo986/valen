@@ -128,6 +128,30 @@ class LyricsFormatsTest {
     }
 
     @Test
+    fun `lrc_red TTML reads syllable spans, multi-word spans, agent, and direct x-bg`() {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" lrc:timing="Word">
+              <head><metadata><ttm:agent type="person" xml:id="v1"><ttm:name type="full">The Walls</ttm:name></ttm:agent></metadata></head>
+              <body dur="3:01.000">
+                <div begin="1.000" end="5.000" lrc:songPart="Verse">
+                  <p begin="1.000" end="2.500" lrc:key="L1" ttm:agent="v1"><span begin="1.000" end="1.300">When</span> <span begin="1.300" end="1.600">you were</span> <span begin="1.600" end="2.000">be</span><span begin="2.000" end="2.500">fore</span><span ttm:role="x-bg" begin="2.100" end="2.500">(oh)</span></p>
+                </div>
+              </body>
+            </tt>
+        """.trimIndent()
+        val lyrics = need(LyricsFormats.parse(ttml, "ttml", "lrc.red"))
+        assertEquals(LyricsTiming.Words, lyrics.timing)
+        val first = lyrics.lines[0]
+        assertEquals(listOf("When", "you were", "be", "fore"), first.words.map { it.text })
+        assertTrue(first.words[0].space)
+        assertTrue(first.words[1].space)
+        assertFalse(first.words[2].space)
+        assertEquals("oh", first.backingText)
+        assertEquals(1, first.backing.size)
+        assertEquals("v1", first.voice)
+    }
+
+    @Test
     fun `plain text is untimed`() {
         val lyrics = need(LyricsFormats.parse("one\n\n two \nthree", "plain", "x"))
         assertEquals(LyricsTiming.None, lyrics.timing)

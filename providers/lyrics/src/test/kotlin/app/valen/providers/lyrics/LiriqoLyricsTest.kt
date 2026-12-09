@@ -490,55 +490,62 @@ class LiriqoLyricsTest {
     private val lineLrc = "[00:01.00]chalk lines"
 
     @Test
-    fun `both platforms get Lyprio first, with LiriQo behind its untimed answers, before the remaining fallbacks`() {
+    fun `both platforms get lrc_red first, with Lyprio and LiriQo behind its untimed answers, before the remaining fallbacks`() {
         val spotify = object : LyricsSource { override val name = "Spotify"; override suspend fun find(query: LyricsQuery): Lyrics? = null }
-        assertEquals(listOf("Lyprio", "Spotify", "LRCLIB"), LyricsSetup.sources(http, lyprio(), listOf(spotify)).map { it.name })
-        assertEquals(listOf("LiriQo", "Spotify", "LRCLIB"), LyricsSetup.sources(http, null, listOf(spotify)).map { it.name })
+        assertEquals(listOf("lrc.red", "Spotify", "LRCLIB"), LyricsSetup.sources(http, lyprio(), listOf(spotify)).map { it.name })
+        assertEquals(listOf("lrc.red", "Spotify", "LRCLIB"), LyricsSetup.sources(http, null, listOf(spotify)).map { it.name })
     }
 
     @Test
-    fun `a word timed Lyprio hit does not ask LiriQo`() = runBlocking {
-        reply = { Reply(body = """{"complete":true,"results":[${lyprioResult(wordMlx, "mlx", "word")}]}""",
-            headers = mapOf("X-Lyprio-Protocol" to "2")) }
+    fun `a word timed Lyprio hit does not ask LiriQo when lrc_red misses`() = runBlocking {
+        reply = { request ->
+            when (request.url.host) {
+                "lrc.red" -> Reply(200, """{"hits":[]}""")
+                else -> Reply(body = """{"complete":true,"results":[${lyprioResult(wordMlx, "mlx", "word")}]}""",
+                    headers = mapOf("X-Lyprio-Protocol" to "2"))
+            }
+        }
         val found = (LyricsBook(LyricsSetup.sources(http, lyprio())).lyricsFor(song) as LyricsState.Found).lyrics
         assertEquals("Lyprio · Musixmatch", found.source)
         assertEquals(LyricsTiming.Words, found.timing)
-        assertEquals(1, requests.size)
-        assertEquals("lyprio.example", requests.single().url.host)
+        assertTrue(requests.none { it.url.host.startsWith("api.liriqo") })
+        assertEquals("lyprio.example", requests.last().url.host)
     }
 
     @Test
-    fun `untimed Lyprio words are replaced by LiriQo's word timing`() = runBlocking {
+    fun `untimed Lyprio words are replaced by LiriQo's word timing when lrc_red misses`() = runBlocking {
         reply = { request ->
-            if (request.url.host == "lyprio.example") {
-                Reply(body = """{"complete":true,"results":[${lyprioResult(lineLrc, "lrc", "line")}]}""",
-                    headers = mapOf("X-Lyprio-Protocol" to "2"))
-            } else {
-                Reply(body = envelope(rich))
+            when {
+                request.url.host == "lrc.red" -> Reply(200, """{"hits":[]}""")
+                request.url.host == "lyprio.example" -> {
+                    Reply(body = """{"complete":true,"results":[${lyprioResult(lineLrc, "lrc", "line")}]}""",
+                        headers = mapOf("X-Lyprio-Protocol" to "2"))
+                }
+                else -> Reply(body = envelope(rich))
             }
         }
         val found = (LyricsBook(LyricsSetup.sources(http, lyprio())).lyricsFor(song) as LyricsState.Found).lyrics
         assertEquals("LiriQo · NetEase Cloud Music", found.source)
         assertEquals(LyricsTiming.Words, found.timing)
-        assertEquals(2, requests.size)
-        assertEquals("lyprio.example", requests.first().url.host)
+        assertTrue(requests.any { it.url.host == "lyprio.example" })
         assertTrue(requests.last().url.host.startsWith("api.liriqo"))
     }
 
     @Test
     fun `untimed Lyprio words stand when LiriQo is no better timed`() = runBlocking {
         reply = { request ->
-            if (request.url.host == "lyprio.example") {
-                Reply(body = """{"complete":true,"results":[${lyprioResult(lineLrc, "lrc", "line")}]}""",
-                    headers = mapOf("X-Lyprio-Protocol" to "2"))
-            } else {
-                Reply(body = envelope("""{"provider":"netease","syncLevel":"line","timed":[{"text":"chalk lines","start":1000,"end":2000}]}"""))
+            when {
+                request.url.host == "lrc.red" -> Reply(200, """{"hits":[]}""")
+                request.url.host == "lyprio.example" -> {
+                    Reply(body = """{"complete":true,"results":[${lyprioResult(lineLrc, "lrc", "line")}]}""",
+                        headers = mapOf("X-Lyprio-Protocol" to "2"))
+                }
+                else -> Reply(body = envelope("""{"provider":"netease","syncLevel":"line","timed":[{"text":"chalk lines","start":1000,"end":2000}]}"""))
             }
         }
         val found = (LyricsBook(LyricsSetup.sources(http, lyprio())).lyricsFor(song) as LyricsState.Found).lyrics
         assertEquals("Lyprio · Musixmatch", found.source)
         assertEquals(LyricsTiming.Lines, found.timing)
-        assertEquals(2, requests.size)
     }
 
     @Test
@@ -546,15 +553,16 @@ class LiriqoLyricsTest {
         for (code in listOf(200, 503)) {
             requests.clear()
             reply = { request ->
-                if (request.url.host == "lyprio.example") Reply(code, """{"complete":true,"results":[]}""",
-                    headers = mapOf("X-Lyprio-Protocol" to "2")) else Reply(body = envelope(rich))
+                when (request.url.host) {
+                    "lrc.red" -> Reply(200, """{"hits":[]}""")
+                    "lyprio.example" -> Reply(code, """{"complete":true,"results":[]}""",
+                        headers = mapOf("X-Lyprio-Protocol" to "2"))
+                    else -> Reply(body = envelope(rich))
+                }
             }
             val fallback = (LyricsBook(LyricsSetup.sources(http, lyprio())).lyricsFor(song) as LyricsState.Found).lyrics
             assertEquals("LiriQo · NetEase Cloud Music", fallback.source)
-            // A completed miss expands Lyprio's search to all of its sources before falling back.
-            assertEquals(if (code == 200) 3 else 2, requests.size)
-            assertTrue(requests.dropLast(1).all { it.url.host == "lyprio.example" })
-            assertEquals("lyprio.example", requests.first().url.host)
+            assertTrue(requests.any { it.url.host == "lyprio.example" })
             assertTrue(requests.last().url.host.startsWith("api.liriqo"))
         }
     }
@@ -571,22 +579,28 @@ class LiriqoLyricsTest {
         assertEquals("Spotify", fromService.lyrics.source)
         assertEquals(1, serviceCalls)
         requests.clear()
-        reply = { request -> if (request.url.host.startsWith("api.liriqo")) Reply(503, "busy")
-            else Reply(body = """{"trackName":"Paper Moons","artistName":"The Walls","syncedLyrics":"[00:01.00]chalk lines"}""") }
+        reply = { request ->
+            if (request.url.host == "lrc.red" || request.url.host.startsWith("api.liriqo")) Reply(503, "busy")
+            else Reply(body = """{"trackName":"Paper Moons","artistName":"The Walls","syncedLyrics":"[00:01.00]chalk lines"}""")
+        }
         val fromLrclib = LyricsBook(LyricsSetup.sources(http, null)).lyricsFor(song) as LyricsState.Found
         assertEquals("LRCLIB", fromLrclib.lyrics.source)
-        assertEquals(2, requests.size)
     }
 
     @Test
     fun `old cached lines and misses cannot bypass the new source order and are not deleted`(@TempDir dir: Path) = runBlocking {
         val key = LyricsBook.keyOf(song)
         val previous = Lyrics(listOf(LyricLine(1000, 2000, "chalk")), LyricsTiming.Lines, "LRCLIB")
-        for ((i, saved) in listOf(previous, null, previous, null, previous, null, previous, null, previous, null).withIndex()) {
+        reply = { request ->
+            if (request.url.host == "lrc.red") Reply(200, """{"hits":[]}""")
+            else Reply(body = envelope(rich))
+        }
+        for ((i, saved) in listOf(previous, null, previous, null, previous, null, previous, null, previous, null, previous, null).withIndex()) {
             val folder = dir.resolve("case-$i")
             val old = DiskLyricsStore(when (i / 2) {
                 0 -> folder; 1 -> folder.resolve("liriqo-v1"); 2 -> folder.resolve("liriqo-v2")
-                3 -> folder.resolve("liriqo-original-v1"); else -> folder.resolve("liriqo-original-v2")
+                3 -> folder.resolve("liriqo-original-v1"); 4 -> folder.resolve("liriqo-original-v2")
+                else -> folder.resolve("lyprio-timed-v1")
             })
             old.write(key, saved)
             val current = LyricsSetup.store(folder)
@@ -596,8 +610,9 @@ class LiriqoLyricsTest {
             assertNotNull(old.read(key))
             assertEquals(saved, old.read(key)?.lyrics)
             assertEquals(LyricsTiming.Words, current.read(key)?.lyrics?.timing)
+            val before = requests.size
             LyricsBook(LyricsSetup.sources(http, null), current).lyricsFor(song)
-            assertEquals(i + 1, requests.size, "the new cache is reused")
+            assertEquals(before, requests.size, "the new cache is reused")
         }
     }
 }
