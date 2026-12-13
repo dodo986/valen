@@ -278,7 +278,7 @@ compose.desktop {
             // The Chrome launcher probes the DevTools port with java.net.http, which the
             // trimmed runtime leaves out too (NoClassDefFoundError: java/net/http/HttpClient).
             // java.sql is the JVM's own reader of a browser's cookie store.
-            modules("jdk.security.auth", "java.sql")
+            modules("jdk.security.auth", "java.sql", "java.desktop")
             vendor = "Valen"
             copyright = "© 2026 Valen contributors. GPL-3.0-only."
             licenseFile.set(rootProject.file("LICENSE"))

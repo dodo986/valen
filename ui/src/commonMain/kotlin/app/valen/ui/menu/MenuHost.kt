@@ -4,6 +4,7 @@ package app.valen.ui.menu
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -75,6 +77,7 @@ import androidx.compose.ui.util.lerp
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistManager
 import app.valen.ui.SystemBack
+import app.valen.ui.lyrics.LyricsOffsetSheet
 import app.valen.ui.components.GlassSurface
 import app.valen.ui.components.LocalPageEntrance
 import app.valen.ui.components.drawGlassLight
@@ -158,7 +161,25 @@ fun SongMenuHost(
         )
     }
     Box(modifier = modifier) {
-        if (compact) {
+        if (page == MenuPage.ShareLyric) {
+            GlassStudioHost(
+                key = current.id,
+                open = open,
+                compact = compact,
+                onDismiss = {
+                    if (current.page == MenuPage.ShareLyric) state.close() else page = MenuPage.Main
+                },
+                onGone = gone,
+            ) {
+                app.valen.ui.lyrics.LyricsShareSheet(
+                    track = current.track,
+                    coordinator = coordinator,
+                    onClose = {
+                        if (current.page == MenuPage.ShareLyric) state.close() else page = MenuPage.Main
+                    },
+                )
+            }
+        } else if (compact) {
             PouredSheet(key = current.id, open = open, onDismiss = state::close, onGone = gone) { body(false) }
         } else {
             PouredPanel(
@@ -172,6 +193,101 @@ fun SongMenuHost(
                 onDismiss = state::close,
                 onGone = gone,
             ) { body(true) }
+        }
+    }
+}
+
+@Composable
+private fun GlassStudioHost(
+    key: Any,
+    open: Boolean,
+    compact: Boolean,
+    onDismiss: () -> Unit,
+    onGone: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val reduced = LocalReducedMotion.current
+    val progress = remember(key) { Animatable(0f) }
+    val scrimAlpha = remember(key) { Animatable(0f) }
+    var openedSweep by remember(key) { mutableIntStateOf(0) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(key) { runCatching { focus.requestFocus() } }
+
+    LaunchedEffect(key, open) {
+        if (open) {
+            if (reduced) {
+                scrimAlpha.snapTo(1f)
+                progress.snapTo(1f)
+            } else {
+                coroutineScope {
+                    launch { scrimAlpha.animateTo(1f, Motion.fade()) }
+                    launch { progress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 420f)) }
+                    launch {
+                        delay(70L)
+                        openedSweep++
+                    }
+                }
+            }
+        } else {
+            coroutineScope {
+                launch { scrimAlpha.animateTo(0f, Motion.fade()) }
+                launch { progress.animateTo(0f, if (reduced) Motion.fade() else Motion.exit()) }
+            }
+            onGone()
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .focusRequester(focus)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.key == Key.Escape && ev.type == KeyEventType.KeyDown) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            }
+            .drawWithContent {
+                val a = scrimAlpha.value.coerceIn(0f, 1f) * 0.44f
+                if (a > 0f) drawRect(Color.Black.copy(alpha = a))
+                drawContent()
+            }
+            .clickable(
+                interactionSource = rememberInteraction(),
+                indication = null,
+                onClick = onDismiss,
+            )
+            .padding(if (compact) Space.step2 else Space.step6),
+    ) {
+        val glassModifier = if (compact) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier.widthIn(max = 980.dp).heightIn(max = 760.dp).fillMaxSize()
+        }
+        GlassSurface(
+            shape = Radii.cardShape,
+            corner = Radii.card,
+            sweepKey = openedSweep,
+            modifier = glassModifier
+                .graphicsLayer {
+                    val p = progress.value
+                    alpha = p.coerceIn(0f, 1f)
+                    val s = lerp(0.92f, 1f, p)
+                    scaleX = s
+                    scaleY = s
+                    translationY = (1f - p) * 26.dp.toPx()
+                }
+                .clickable(
+                    interactionSource = rememberInteraction(),
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            content()
         }
     }
 }
@@ -216,6 +332,10 @@ private fun MenuBody(
                     MenuPage.Main -> MainPage(request, coordinator, playlists, glass, onPage, onClose, onSound)
                     MenuPage.AddToPlaylist -> AddToPlaylistPage(request.track, coordinator, playlists, glass) { onPage(MenuPage.Main) }
                     MenuPage.Sleep -> SleepPage(coordinator, glass) { onPage(MenuPage.Main) }
+                    MenuPage.LyricsOffset -> LyricsOffsetSheet(request.track, coordinator) { onPage(MenuPage.Main) }
+                    MenuPage.TranslateLang -> TranslateLanguagePage(coordinator, glass) { onPage(MenuPage.Main) }
+                    MenuPage.ShareLyric -> app.valen.ui.lyrics.LyricsShareSheet(request.track, coordinator) { onPage(MenuPage.Main) }
+                    MenuPage.Credits -> CreditsSheet(request.track, coordinator) { onPage(MenuPage.Main) }
                 }
             }
         }

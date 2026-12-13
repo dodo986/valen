@@ -251,7 +251,11 @@ class NativePlayback(
 
     @Volatile private var isPreview = false
 
-    suspend fun play(track: Track, startMs: Long) {
+    suspend fun play(track: Track, startMs: Long) = play(track, startMs, crossfadeMs = 0)
+
+    suspend fun crossfadeTo(track: Track, durationMs: Int) = play(track, 0L, crossfadeMs = durationMs)
+
+    private suspend fun play(track: Track, startMs: Long, crossfadeMs: Int) {
         val gen = generation.incrementAndGet()
         recovery?.cancel()
         recovering = false
@@ -320,7 +324,8 @@ class NativePlayback(
                     if (gen != generation.get()) return
                     synchronized(publishing) { fromKept = kept; fromDisk = offline != null; isPreview = stream.preview }
                     try {
-                        player.play(stream.withDurationOf(track, fromCache = offline != null), at)
+                        val resolved = stream.withDurationOf(track, fromCache = offline != null)
+                        if (crossfadeMs > 0) player.crossfadeTo(resolved, crossfadeMs) else player.play(resolved, at)
                         if (offline == null && mayCache(track, stream)) cache?.keep(key, stream, playing = true)
                     } catch (e: CancellationException) {
                         throw e
@@ -330,7 +335,8 @@ class NativePlayback(
                         if (offline != null) cache?.forget(key)
                         synchronized(publishing) { fromKept = false; fromDisk = false }
                         val fresh = streamFor(id, fresh = true).copy(cacheKey = key)
-                        player.play(fresh.withDurationOf(track), at)
+                        val resolvedFresh = fresh.withDurationOf(track)
+                        if (crossfadeMs > 0) player.crossfadeTo(resolvedFresh, crossfadeMs) else player.play(resolvedFresh, at)
                         if (mayCache(track, fresh)) cache?.keep(key, fresh, playing = true)
                     }
                 }

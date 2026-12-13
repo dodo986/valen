@@ -39,14 +39,17 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +84,7 @@ import app.valen.core.PlaylistManager
 import app.valen.core.ProviderId
 import app.valen.core.SleepTimer
 import app.valen.core.SoundPresets
+import app.valen.core.TranslationLanguages
 import app.valen.ui.components.FilterPill
 import app.valen.core.Track
 import app.valen.core.webLink
@@ -194,6 +198,39 @@ internal fun MainPage(
     }
 
     val rows = buildList<@Composable () -> Unit> {
+        if (origin == MenuOrigin.Lyrics) {
+            add {
+                val offsetMs = coordinator.lyricsOffsetFor(track)
+                MenuRow(Icons.Rounded.Schedule, "Lyrics timing", onClick = { onPage(MenuPage.LyricsOffset) }) {
+                    Text(
+                        text = if (offsetMs == 0L) "0 ms" else "${if (offsetMs > 0) "+" else ""}$offsetMs ms",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (offsetMs != 0L) ValenColors.Primary else ValenColors.Text2,
+                    )
+                    Chevron()
+                }
+            }
+            add {
+                val langLabel = TranslationLanguages.labelFor(settings.lyricsTranslateLang)
+                MenuRow(
+                    Icons.Rounded.Translate,
+                    "Translate lyrics",
+                    onClick = { onPage(MenuPage.TranslateLang) },
+                ) {
+                    Text(
+                        text = langLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (settings.lyricsTranslateLang != null) ValenColors.Primary else ValenColors.Text2,
+                    )
+                    Chevron()
+                }
+            }
+            add {
+                MenuRow(Icons.Rounded.Share, "Share lyric poster", onClick = { onPage(MenuPage.ShareLyric) }) {
+                    Chevron()
+                }
+            }
+        }
         if (origin == MenuOrigin.Player) {
             if (!glass) {
                 add {
@@ -244,6 +281,42 @@ internal fun MainPage(
                         Toggle(checked = settings.keepScreenOn, onChange = coordinator::setKeepScreenOn, label = "Keep screen on")
                     }
                 }
+            }
+            add {
+                val offsetMs = coordinator.lyricsOffsetFor(track)
+                MenuRow(Icons.Rounded.Schedule, "Lyrics timing", onClick = { onPage(MenuPage.LyricsOffset) }) {
+                    Text(
+                        text = if (offsetMs == 0L) "0 ms" else "${if (offsetMs > 0) "+" else ""}$offsetMs ms",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (offsetMs != 0L) ValenColors.Primary else ValenColors.Text2,
+                    )
+                    Chevron()
+                }
+            }
+            add {
+                val langLabel = TranslationLanguages.labelFor(settings.lyricsTranslateLang)
+                MenuRow(
+                    Icons.Rounded.Translate,
+                    "Translate lyrics",
+                    onClick = { onPage(MenuPage.TranslateLang) },
+                ) {
+                    Text(
+                        text = langLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (settings.lyricsTranslateLang != null) ValenColors.Primary else ValenColors.Text2,
+                    )
+                    Chevron()
+                }
+            }
+            add {
+                MenuRow(Icons.Rounded.Share, "Share lyric poster", onClick = { onPage(MenuPage.ShareLyric) }) {
+                    Chevron()
+                }
+            }
+        }
+        add {
+            MenuRow(Icons.Rounded.Info, "Credits & about", onClick = { onPage(MenuPage.Credits) }) {
+                Chevron()
             }
         }
         val shelf = coordinator.offline
@@ -604,13 +677,19 @@ internal fun SleepPage(coordinator: PlaybackCoordinator, glass: Boolean, onBack:
         ) {
             DrainRing(fraction = (left.toFloat() / whole).coerceIn(0f, 1f))
             Spacer(Modifier.width(Space.step4))
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text(formatTime(left), style = TrackType.headline.copy(fontFeatureSettings = "tnum"), color = ValenColors.Text)
                 Text(
                     text = if (timer is SleepTimer.At) "until the music stops" else "Stops when this song ends",
                     style = MaterialTheme.typography.bodySmall,
                     color = ValenColors.Text2,
                 )
+            }
+            if (timer is SleepTimer.At) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.step1)) {
+                    QuietButton(label = "-1m", small = true, onClick = { coordinator.nudgeSleep(-60_000L) })
+                    QuietButton(label = "+1m", small = true, onClick = { coordinator.nudgeSleep(60_000L) })
+                }
             }
         }
     }
@@ -791,4 +870,63 @@ private fun DrainRing(fraction: Float) {
         drawArc(track, 0f, 360f, useCenter = false, topLeft = Offset(inset, inset), size = box, style = Stroke(stroke))
         drawArc(primary, -90f, 360f * shown, useCenter = false, topLeft = Offset(inset, inset), size = box, style = Stroke(stroke, cap = StrokeCap.Round))
     }
+}
+
+@Composable
+internal fun TranslateLanguagePage(
+    coordinator: PlaybackCoordinator,
+    glass: Boolean,
+    onBack: () -> Unit,
+) {
+    val settings by coordinator.settings.collectAsState()
+    val current = settings.lyricsTranslateLang
+    var custom by remember(current) { mutableStateOf(current.orEmpty()) }
+    val fill = stepFill(glass)
+
+    PageHead("Translate lyrics", onBack, Modifier.rise(0))
+    Spacer(Modifier.height(Space.step3))
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+        modifier = Modifier.fillMaxWidth().rise(1),
+    ) {
+        androidx.compose.material3.OutlinedTextField(
+            value = custom,
+            onValueChange = { custom = it },
+            placeholder = { Text("Language code (e.g. en, tr, ja)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        QuietButton(
+            label = "Use",
+            small = true,
+            onClick = {
+                val code = custom.trim().takeIf { it.isNotEmpty() }
+                coordinator.setLyricsTranslateLang(code)
+                onBack()
+            },
+        )
+    }
+
+    Spacer(Modifier.height(Space.step4))
+    val rows = buildList<@Composable () -> Unit> {
+        add {
+            MenuRow(null, "Off", onClick = { coordinator.setLyricsTranslateLang(null); onBack() }) {
+                CheckMark(current == null, quiet = true)
+            }
+        }
+        TranslationLanguages.all.forEach { lang ->
+            add {
+                MenuRow(
+                    null,
+                    "${lang.label} (${lang.code})",
+                    onClick = { coordinator.setLyricsTranslateLang(lang.code); onBack() },
+                ) {
+                    CheckMark(current.equals(lang.code, ignoreCase = true), quiet = true)
+                }
+            }
+        }
+    }
+    Group(rows, fill = fill, modifier = Modifier.rise(2))
 }

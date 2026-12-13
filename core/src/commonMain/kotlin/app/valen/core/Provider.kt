@@ -201,6 +201,11 @@ interface MusicProvider {
     suspend fun pause()
     suspend fun resume()
 
+    /** Starts [track] with an overlapping crossfade of [durationMs] ms when supported. */
+    suspend fun crossfadeTo(track: Track, durationMs: Int) {
+        play(track, 0L)
+    }
+
     /**
      * Lets go of the song altogether (another service's song is starting): nothing kept sounding,
      * nothing kept open. A service that cannot let go pauses.
@@ -229,6 +234,9 @@ interface MusicProvider {
     /** Audio quality is a preference; an adapter that cannot honour it keeps its own. */
     suspend fun setQuality(quality: AudioQuality) {}
 
+    /** Configures opt-in crossfade duration (0 = off) on adapters that manage their own transitions. */
+    fun setCrossfadeMs(ms: Int) {}
+
     /** Whether this service's player can take Valen's sound effects here, and why not. */
     val effectSupport: EffectSupport get() = EffectSupport.None("This service plays its own sound")
 
@@ -253,6 +261,28 @@ enum class AudioQuality(val label: String) {
  */
 @kotlinx.serialization.Serializable
 enum class PenFrequency { SPARSE, STANDARD, FREQUENT }
+
+@kotlinx.serialization.Serializable
+enum class CrossfadeMode { OFF, AUTO, MANUAL, CROSSMIX }
+
+@kotlinx.serialization.Serializable
+enum class NowPlayingStyle { IMMERSIVE, CLASSIC }
+
+@kotlinx.serialization.Serializable
+enum class ColorPreset(val label: String, val seedHex: Long) {
+    VALEN_PINK("Valen Pink", 0xFFE84C8B),
+    CRIMSON("Crimson", 0xFFE53955),
+    SUNSET("Sunset", 0xFFF07B3F),
+    AMBER("Amber Gold", 0xFFEAB308),
+    EMERALD("Emerald", 0xFF34D399),
+    CYAN("Electric Cyan", 0xFF22D3EE),
+    COBALT("Cobalt Blue", 0xFF5B8DEF),
+    INDIGO("Indigo", 0xFF818CF8),
+    VIOLET("Violet", 0xFFA855F7),
+    ORCHID("Orchid", 0xFFD946EF),
+    ROSE("Rose", 0xFFF472B6),
+    MONOCHROME("Monochrome", 0xFFD4D4DC),
+}
 
 @kotlinx.serialization.Serializable
 data class AppSettings(
@@ -311,6 +341,30 @@ data class AppSettings(
     val lyricsPenFrequency: PenFrequency = PenFrequency.STANDARD,
     /** Sung words rise a little, held notes ripple and the lines pour after each other. */
     val lyricsMotion: Boolean = true,
+    /** In-app animation speed multiplier (0.5x..2.0x; 0 = off). */
+    val motionSpeed: Float = 1f,
+    /** Depth-of-field blur on lyrics and decorative elements (independent of glass chrome). */
+    val elementBlur: Boolean = true,
+    /** Per-recording lyrics timing offset in milliseconds, keyed by [recordingKey]. */
+    val lyricsOffsetsMs: Map<String, Long> = emptyMap(),
+    /** Target language code for inline lyrics translation (null = off). */
+    val lyricsTranslateLang: String? = null,
+    /** Per-recording speed/pitch/preset overrides ("This song only"), keyed by [recordingKey]. */
+    val songTunings: Map<String, SongTuning> = emptyMap(),
+    /** Opt-in crossfade duration in milliseconds (0 = gapless/off). */
+    val crossfadeMs: Int = 0,
+    /** Opt-in DJ Crossmix mode (energy/duration-aware overlap windows). */
+    val crossmix: Boolean = false,
+    /** Selected crossfade mode (Off, Auto, Manual, Crossmix). */
+    val crossfadeMode: CrossfadeMode = CrossfadeMode.OFF,
+    /** When true, consecutive tracks from the same album stay gapless even when crossfade is on. */
+    val crossfadeGaplessAlbums: Boolean = false,
+    /** Selected accent color preset when [coverColour] is false. */
+    val colorPreset: ColorPreset = ColorPreset.VALEN_PINK,
+    /** Now Playing screen layout style (Immersive default or Classic). */
+    val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.IMMERSIVE,
+    /** Whether lightweight music videos play on the Immersive Now Playing stage when available. */
+    val nowPlayingMusicVideo: Boolean = true,
     /** The sound effects, for every song a player can apply them to. */
     val sound: SoundEffects = SoundEffects(),
     val parametricEqLibrary: ParametricEqLibrary = ParametricEqLibrary(),
@@ -323,6 +377,30 @@ data class AppSettings(
     val recapAlways: Boolean = false,
     /** Whether Valen looks for new releases, and whether test builds count (Settings → About). */
     val updates: UpdatePrefs = UpdatePrefs(),
+    /** Last app version whose What's New showcase was seen or completed at onboarding. */
+    val lastSeenVersion: String? = null,
+) {
+    fun effectiveCrossfadeMode(): CrossfadeMode = when {
+        crossfadeMode != CrossfadeMode.OFF -> crossfadeMode
+        crossfadeMs > 0 && crossmix -> CrossfadeMode.CROSSMIX
+        crossfadeMs > 0 -> CrossfadeMode.MANUAL
+        else -> CrossfadeMode.OFF
+    }
+
+    fun effectiveCrossfadeMs(): Int = when (effectiveCrossfadeMode()) {
+        CrossfadeMode.OFF -> 0
+        CrossfadeMode.AUTO -> 5_000
+        CrossfadeMode.MANUAL -> crossfadeMs.coerceIn(1_000, 12_000)
+        CrossfadeMode.CROSSMIX -> crossfadeMs.takeIf { it > 0 }?.coerceIn(2_000, 12_000) ?: 6_000
+    }
+}
+
+@kotlinx.serialization.Serializable
+data class SongTuning(
+    val speed: Float = 1f,
+    val pitch: Float = 0f,
+    val vinyl: Boolean = false,
+    val parametricPreset: String? = null,
 )
 
 /** Whether a service's player can apply Valen's sound effects. */

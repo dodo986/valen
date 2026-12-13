@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -108,6 +109,9 @@ class FfplayPlayer(
     /** The rate actually running; a newly selected rate takes effect only after the restart. */
     @Volatile private var processRate: Double = 1.0
     private var restart: Job? = null
+    @Volatile private var fadingProcess: Process? = null
+    @Volatile private var fadingOutProcess: Process? = null
+    private var fadeCleanupJob: Job? = null
     private var reader: Job? = null
     private var earlyRetries = 0
     @Volatile private var mediaDurationMs = 0L
@@ -115,6 +119,8 @@ class FfplayPlayer(
     // A Valen that is killed leaves no FFmpeg behind playing to an empty room.
     private val shutdownHook = Thread {
         synchronized(lock) { process }?.let { proc -> runCatching { proc.destroyForcibly() } }
+        fadingProcess?.let { proc -> runCatching { proc.destroyForcibly() } }
+        fadingOutProcess?.let { proc -> runCatching { proc.destroyForcibly() } }
     }
 
     init {
@@ -133,8 +139,156 @@ class FfplayPlayer(
 
     override suspend fun play(stream: ResolvedStream, startMs: Long) = ops.withLock { playLocked(stream, startMs) }
 
+    override suspend fun crossfadeTo(stream: ResolvedStream, durationMs: Int) = ops.withLock {
+        val bin = binary ?: throw IllegalStateException(MISSING_FFPLAY)
+        val outgoing = process
+        val outgoingStream = this.stream
+        if (outgoing == null || outgoingStream == null || durationMs <= 0) {
+            playLocked(stream, 0L)
+            return@withLock
+        }
+        restart?.cancel()
+        fadeCleanupJob?.cancel()
+        fadingProcess?.let { runCatching { it.destroyForcibly() } }
+        fadingOutProcess?.let { runCatching { it.destroyForcibly() } }
+        fadingProcess = outgoing
+        fadingOutProcess = null
+        val outgoingBasePosMs = positionOf(System.nanoTime())
+        val outgoingCapturedNanos = System.nanoTime()
+        val outgoingRate = processRate
+        val outgoingFilter = filter
+        val outgoingVol = (volume * 100).toInt().coerceIn(0, 100).toString()
+        synchronized(lock) { process = null }
+        val overlapMs = durationMs.coerceIn(300, 12_000).toLong()
+        val fadeSec = String.format(java.util.Locale.ROOT, "%.2f", overlapMs / 1000.0)
+        val fadeOutFilter = appendAudioFilter(
+            outgoingFilter,
+            "asetpts=PTS-STARTPTS,afade=t=out:st=0:d=$fadeSec:curve=qsin",
+        )
+
+        this.stream = stream
+        mediaDurationMs = stream.durationMs.coerceAtLeast(0L)
+        earlyRetries = 0
+        lastError = null
+        offsetMs = 0L
+        pausedAtMs = null
+        pausedByStop = false
+        _state.value = AudioState(
+            hasStream = true,
+            positionMs = 0L,
+            durationMs = stream.durationMs,
+            playing = true,
+            buffering = true,
+            volume = volume,
+        )
+        val proc = try {
+            start(bin, stream, 0L, fadeInMs = overlapMs.toInt())
+        } catch (e: Exception) {
+            runCatching { outgoing.destroyForcibly() }
+            if (fadingProcess === outgoing) fadingProcess = null
+            val message = e.message ?: MISSING_FFPLAY
+            lastError = message
+            _state.value = _state.value.copy(playing = false, buffering = false, error = message)
+            throw IllegalStateException(message, e)
+        }
+        attach(proc)
+        tick()
+
+        fadeCleanupJob = scope.launch(Dispatchers.IO) {
+            var fadeOutProc: Process? = null
+            try {
+                // Keep outgoing playing untouched until incoming starts producing audio.
+                val waitStart = System.currentTimeMillis()
+                while (isActive && !clockSeen && System.currentTimeMillis() - waitStart < 2_500L) {
+                    delay(25L)
+                }
+                val elapsedWaitMs = ((System.nanoTime() - outgoingCapturedNanos).coerceAtLeast(0L) / 1_000_000.0 * outgoingRate).toLong()
+                val outgoingAtMs = (outgoingBasePosMs + elapsedWaitMs).coerceAtLeast(0L)
+                fadeOutProc = runCatching {
+                    val cmd = ArrayList<String>(24)
+                    cmd += bin
+                    cmd += listOf(
+                        "-hide_banner", "-loglevel", "level+info", "-stats", "-nodisp", "-autoexit",
+                        "-volume", outgoingVol,
+                    )
+                    if (outgoingAtMs > 0) {
+                        cmd += listOf("-ss", String.format(java.util.Locale.ROOT, "%.3f", outgoingAtMs / 1000.0))
+                    }
+                    cmd += listOf("-t", fadeSec, "-af", fadeOutFilter)
+                    if (outgoingStream.headers.isNotEmpty()) {
+                        cmd += listOf("-headers", outgoingStream.headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" })
+                    }
+                    if (outgoingStream.url.startsWith("http://") || outgoingStream.url.startsWith("https://")) {
+                        cmd += listOf(
+                            "-reconnect", "1",
+                            "-reconnect_streamed", "1",
+                            "-reconnect_on_network_error", "1",
+                            "-reconnect_delay_max", "5",
+                        )
+                    }
+                    cmd += outgoingStream.url
+                    ProcessBuilder(cmd)
+                        .redirectErrorStream(true)
+                        .also { it.environment().putAll(environment) }
+                        .start()
+                }.getOrNull()
+                fadingOutProcess = fadeOutProc
+
+                if (fadeOutProc != null) {
+                    // Wait until fadeOutProc emits its first audio clock line (capped at 900 ms)
+                    // so there is zero silence gap when outgoing is stopped, then keep draining its
+                    // stderr pipe so the OS buffer never fills and stalls the fade-out.
+                    val reader = fadeOutProc.inputStream.bufferedReader()
+                    withTimeoutOrNull(900L) {
+                        runCatching {
+                            while (isActive) {
+                                val line = reader.readLine() ?: break
+                                val (_, clean) = splitLevel(line)
+                                if (STATUS.find(clean) != null) break
+                            }
+                        }
+                    }
+                    runCatching { outgoing.destroy() }
+                    runCatching { outgoing.waitFor(200, TimeUnit.MILLISECONDS) }
+                    if (outgoing.isAlive) runCatching { outgoing.destroyForcibly() }
+                    if (fadingProcess === outgoing) fadingProcess = null
+                    withTimeoutOrNull(overlapMs + 400L) {
+                        runCatching {
+                            while (isActive) {
+                                if (reader.readLine() == null) break
+                            }
+                        }
+                    }
+                } else {
+                    delay(overlapMs)
+                }
+            } finally {
+                runCatching { outgoing.destroy() }
+                runCatching { outgoing.waitFor(200, TimeUnit.MILLISECONDS) }
+                if (outgoing.isAlive) runCatching { outgoing.destroyForcibly() }
+                if (fadingProcess === outgoing) fadingProcess = null
+                fadeOutProc?.let { p ->
+                    runCatching { p.destroy() }
+                    runCatching { p.waitFor(200, TimeUnit.MILLISECONDS) }
+                    if (p.isAlive) runCatching { p.destroyForcibly() }
+                    if (fadingOutProcess === p) fadingOutProcess = null
+                }
+            }
+        }
+    }
+
+    private fun cancelCrossfadeLocked() {
+        fadeCleanupJob?.cancel()
+        fadeCleanupJob = null
+        fadingProcess?.let { runCatching { it.destroyForcibly() } }
+        fadingOutProcess?.let { runCatching { it.destroyForcibly() } }
+        fadingProcess = null
+        fadingOutProcess = null
+    }
+
     private suspend fun playLocked(stream: ResolvedStream, startMs: Long) {
         restart?.cancel()
+        cancelCrossfadeLocked()
         stopProcess()
         val bin = binary ?: throw IllegalStateException(MISSING_FFPLAY)
         this.stream = stream
@@ -166,6 +320,7 @@ class FfplayPlayer(
     override suspend fun pause() = ops.withLock { pauseLocked() }
 
     private suspend fun pauseLocked() {
+        cancelCrossfadeLocked()
         val proc = process ?: return
         if (pausedAtMs != null) return
         val at = positionOf(System.nanoTime())
@@ -225,6 +380,7 @@ class FfplayPlayer(
     }
 
     private suspend fun seekLocked(positionMs: Long) {
+        cancelCrossfadeLocked()
         val s = stream ?: return
         val bin = binary ?: return
         val at = positionMs.coerceAtLeast(0L).coerceAtMost(if (mediaDurationMs > 0) mediaDurationMs else Long.MAX_VALUE)
@@ -323,8 +479,9 @@ class FfplayPlayer(
 
     override suspend fun stop() = ops.withLock { stopLocked() }
 
-    private fun stopLocked() {
+    private suspend fun stopLocked() {
         restart?.cancel()
+        cancelCrossfadeLocked()
         stopProcess()
         stream = null
         offsetMs = 0
@@ -344,7 +501,7 @@ class FfplayPlayer(
 
     // ── The process ──
 
-    private fun start(bin: String, stream: ResolvedStream, atMs: Long): Process {
+    private fun start(bin: String, stream: ResolvedStream, atMs: Long, fadeInMs: Int = 0): Process {
         val command = ArrayList<String>(16)
         command += bin
         command += listOf(
@@ -352,7 +509,11 @@ class FfplayPlayer(
             "-volume", (volume * 100).toInt().coerceIn(0, 100).toString(),
         )
         if (atMs > 0) command += listOf("-ss", String.format(java.util.Locale.ROOT, "%.3f", atMs / 1000.0))
-        filter?.let { command += listOf("-af", it) }
+        val effectiveFilter = if (fadeInMs > 0) {
+            val fadeSec = String.format(java.util.Locale.ROOT, "%.2f", fadeInMs / 1000.0)
+            appendAudioFilter(filter, "asetpts=PTS-STARTPTS,afade=t=in:st=0:d=$fadeSec:curve=qsin")
+        } else filter
+        effectiveFilter?.let { command += listOf("-af", it) }
         if (stream.headers.isNotEmpty()) {
             command += listOf("-headers", stream.headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" })
         }
@@ -489,7 +650,7 @@ class FfplayPlayer(
         }
     }
 
-    private fun stopProcess() {
+    private suspend fun stopProcess() {
         val proc = synchronized(lock) {
             val p = process
             process = null
@@ -499,9 +660,10 @@ class FfplayPlayer(
         // A paused process is stopped (SIGSTOP) and would hold a polite TERM until it is continued:
         // it goes at once. A playing one gets the chance to close its stream.
         if (pausedAtMs != null) runCatching { proc.destroyForcibly() } else runCatching { proc.destroy() }
-        // Wait for it here rather than only in the background: a replacement started right after
-        // this must never find the old stream still alive, or two ffplays sound at once.
-        runCatching { proc.waitFor(400, TimeUnit.MILLISECONDS) }
+        // Wait for it on IO rather than blocking a Default worker thread.
+        withContext(Dispatchers.IO) {
+            runCatching { proc.waitFor(400, TimeUnit.MILLISECONDS) }
+        }
         scope.launch(Dispatchers.IO) {
             if (!proc.waitFor(600, TimeUnit.MILLISECONDS)) runCatching { proc.destroyForcibly() }
         }
@@ -711,5 +873,19 @@ class FfplayPlayer(
         /** Windows decides by extension, not by a mode bit. */
         private fun runnable(file: File): Boolean =
             System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true) || file.canExecute()
+
+        /**
+         * Appends [extra] to an FFmpeg `-af` filtergraph, injecting it before a trailing `[out]`
+         * pad when present so complex `[in]...[out]` graphs remain valid.
+         */
+        internal fun appendAudioFilter(base: String?, extra: String): String {
+            val trimmed = base?.trim().orEmpty()
+            if (trimmed.isEmpty()) return extra
+            return if (trimmed.endsWith("[out]")) {
+                "${trimmed.removeSuffix("[out]")},$extra[out]"
+            } else {
+                "$trimmed,$extra"
+            }
+        }
     }
 }

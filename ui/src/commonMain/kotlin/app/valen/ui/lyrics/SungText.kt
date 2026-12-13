@@ -231,7 +231,7 @@ private fun DrawScope.sung(
         val edge = g.edge(row, t, feather)
         // All clipped runs on this row share the same paint. In particular, a held note
         // must not allocate a gradient (and native shader) again for every letter.
-        val rowBrush = brush(sung, unsung, edge, feather, g.rtl)
+        val rowBrush = brush(g, sung, unsung, edge, feather, g.rtl)
         // The light at the sung edge, and the ink a short word takes as it begins: both behind the
         // letters, so the words stay whole.
         val at = g.wordAt(row, t)
@@ -300,12 +300,16 @@ private fun DrawScope.sung(
 }
 
 /** The soft edge between sung and unsung, as a paint for one row. */
-private fun brush(sung: Color, unsung: Color, edge: Float, feather: Float, rtl: Boolean): Brush =
+private fun brush(g: Geometry, sung: Color, unsung: Color, edge: Float, feather: Float, rtl: Boolean): Brush {
     if (rtl) {
-        Brush.horizontalGradient(listOf(unsung, sung), startX = edge - feather / 2f, endX = edge + feather / 2f)
+        g.brushColors[0] = unsung
+        g.brushColors[1] = sung
     } else {
-        Brush.horizontalGradient(listOf(sung, unsung), startX = edge - feather / 2f, endX = edge + feather / 2f)
+        g.brushColors[0] = sung
+        g.brushColors[1] = unsung
     }
+    return Brush.horizontalGradient(g.brushColors, startX = edge - feather / 2f, endX = edge + feather / 2f)
+}
 
 /**
  * The light field behind the line being sung: one wide pool of the one colour, reaching
@@ -421,6 +425,7 @@ private class Geometry(
     val inks: Array<ScribbleInk?>,
 ) {
     val motionStarts = lyricMotionStarts(words)
+    val brushColors = ArrayList<Color>(2).apply { add(Color.Transparent); add(Color.Transparent) }
 
     // Android's paragraph bounding-box queries can measure character advances. Keep them
     // across frames; a long held word previously queried each letter twice on every frame.

@@ -30,6 +30,7 @@ import app.valen.core.SessionState
 import app.valen.audio.DiskAudioCache
 import app.valen.audio.FfplayPlayer
 import app.valen.audio.NativePlayback
+import app.valen.audio.SharedAudioPlayer
 import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
 import app.valen.audio.StreamFetcher
@@ -114,6 +115,7 @@ suspend fun buildProviders(
     // plays from the file with no lookup and no network.
     val cacheDir = PlatformDirs.cache.resolve("audio").toFile()
     val songs = DiskAudioCache(cacheDir, DiskAudioCache.budget(cacheDir, SONG_CACHE_BYTES), http = http)
+    val sharedSink = SharedAudioPlayer(sink(scope), scope)
     val builders = listOf(
         Builder(
             id = ProviderId.SPOTIFY,
@@ -133,7 +135,7 @@ suspend fun buildProviders(
             ensureHost = { null },
             unavailable = "YouTube Music did not start",
             build = {
-                val playback = NativePlayback(sink(scope), scope, cache = songs) { id, quality -> youtube.resolve(id, quality) }
+                val playback = NativePlayback(sharedSink.lease(), scope, cache = songs) { id, quality -> youtube.resolve(id, quality) }
                 val ytmCookies: suspend () -> String? = {
                     hosts.sessions.youtubeCookies() ?: hosts.cookiesFor(YtMusicSignIn.ORIGIN)
                 }
@@ -159,7 +161,7 @@ suspend fun buildProviders(
             ensureHost = { null },
             unavailable = "SoundCloud did not start",
             build = {
-                val playback = NativePlayback(sink(scope), scope, cache = songs) { id, quality -> soundcloud.resolve(id, quality) }
+                val playback = NativePlayback(sharedSink.lease(), scope, cache = songs) { id, quality -> soundcloud.resolve(id, quality) }
                 SoundcloudNativeProvider(
                     hosts.soundCloudSignIn,
                     playback,
@@ -254,7 +256,7 @@ suspend fun buildProviders(
     }.onFailure { System.err.println("valen: downloads unavailable: ${it.message}") }.getOrNull()
     val localSongs = AtomicReference<() -> List<Track>> { emptyList() }
     providers += LocalProvider(
-        playback = LocalProvider.playback(sink(scope), scope) { shelf?.fileFor(it) },
+        playback = LocalProvider.playback(sharedSink.lease(), scope) { shelf?.fileFor(it) },
         tags = FfprobeTags(cacheDir.parentFile.resolve("covers")),
         known = { localSongs.get()() },
         musicFolder = PlatformDirs.music.toFile(),
@@ -714,6 +716,15 @@ internal class RetryingProvider(
     override suspend fun play(track: Track, startMs: Long) {
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         provider.play(track, startMs)
+    }
+
+    override suspend fun crossfadeTo(track: Track, durationMs: Int) {
+        val provider = ready() ?: throw IllegalStateException(reasonNow())
+        provider.crossfadeTo(track, durationMs)
+    }
+
+    override fun setCrossfadeMs(ms: Int) {
+        current()?.setCrossfadeMs(ms)
     }
 
     override suspend fun pause() {

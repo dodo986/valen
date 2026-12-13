@@ -19,6 +19,7 @@ import app.valen.ui.LocalAppScope
 import app.valen.ui.components.PrimaryButton
 import app.valen.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -175,7 +176,15 @@ fun SoundScreen(
                     SongPage(track = track, notes = notes, dimmed = !sound.on, coordinator = coordinator, playlists = playlists, modifier = m)
                 }
                 val settingsPage: @Composable (Modifier) -> Unit = { m ->
-                    SettingsPage(sound = sound, wide = spread, onChange = ::change, onPreset = { coordinator.usePreset(it) }, modifier = m)
+                    SettingsPage(
+                        sound = sound,
+                        track = track,
+                        coordinator = coordinator,
+                        wide = spread,
+                        onChange = ::change,
+                        onPreset = { coordinator.usePreset(it) },
+                        modifier = m,
+                    )
                 }
                 if (spread) {
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
@@ -379,6 +388,8 @@ private fun Fact(label: String, value: String) {
 @Composable
 private fun SettingsPage(
     sound: SoundEffects,
+    track: Track?,
+    coordinator: PlaybackCoordinator,
     wide: Boolean,
     onChange: ((SoundEffects) -> SoundEffects) -> Unit,
     onPreset: (app.valen.core.SoundPreset) -> Unit,
@@ -398,8 +409,8 @@ private fun SettingsPage(
             ) {
                 when (shown) {
                     0 -> PresetsTab(sound, wide, onPreset)
-                    1 -> EqTab(sound, onChange)
-                    2 -> TimeTab(sound, onChange)
+                    1 -> EqTab(sound, coordinator, onChange)
+                    2 -> TimeTab(sound, track, coordinator, onChange)
                     3 -> SpaceTab(sound, onChange)
                     else -> ToneTab(sound, onChange)
                 }
@@ -432,34 +443,88 @@ private fun PresetsTab(sound: SoundEffects, wide: Boolean, onPreset: (app.valen.
 }
 
 @Composable
-private fun EqTab(sound: SoundEffects, onChange: ((SoundEffects) -> SoundEffects) -> Unit) {
-    EqSketch(effects = sound, onBand = { i, g -> onChange { s -> s.copy(bands = s.normalized().bands.toMutableList().also { it[i] = g }) } })
-    Spacer(Modifier.height(Space.step2))
-    Text(
-        "Drag a band up or down. Double tap a band to flatten it.",
-        style = MaterialTheme.typography.bodySmall,
-        color = ValenColors.Text2,
-    )
-    Spacer(Modifier.height(Space.step4))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        QuietButton(
-            label = "Flatten",
-            small = true,
-            enabled = sound.normalized().bands.any { abs(it) >= 0.05f },
-            onClick = { onChange { it.copy(bands = SoundEffects.FLAT_BANDS) } },
+private fun EqTab(
+    sound: SoundEffects,
+    coordinator: PlaybackCoordinator,
+    onChange: ((SoundEffects) -> SoundEffects) -> Unit,
+) {
+    val parametricOn = sound.parametricEq.enabled
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.step2), modifier = Modifier.padding(bottom = Space.step3)) {
+        listOf(false to "10-Band", true to "Parametric").forEach { (isParam, label) ->
+            val sel = parametricOn == isParam
+            Box(
+                modifier = Modifier
+                    .clip(Radii.pillShape)
+                    .background(if (sel) ValenColors.Container else ValenColors.Surface)
+                    .clickable {
+                        onChange { s ->
+                            val nextEq = if (isParam && s.parametricEq.bands.isEmpty()) {
+                                val flat = app.valen.core.ParametricPresets.all.first()
+                                app.valen.core.ParametricEq(enabled = true, preamp = flat.preamp, bands = flat.bands)
+                            } else {
+                                s.parametricEq.copy(enabled = isParam)
+                            }
+                            s.copy(parametricEq = nextEq)
+                        }
+                    }
+                    .padding(horizontal = Space.step4, vertical = 6.dp),
+            ) {
+                Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) ValenColors.OnContainer else ValenColors.Text2)
+            }
+        }
+    }
+    if (parametricOn) {
+        ParametricEqEditor(
+            eq = sound.parametricEq,
+            autoEq = coordinator.autoEq,
+            onChange = { nextEq -> onChange { it.copy(parametricEq = nextEq) } },
+            onNotice = coordinator::confirm,
         )
-        Spacer(Modifier.width(Space.step3))
+    } else {
+        EqSketch(effects = sound, onBand = { i, g -> onChange { s -> s.copy(bands = s.normalized().bands.toMutableList().also { it[i] = g }) } })
+        Spacer(Modifier.height(Space.step2))
         Text(
-            "${EQ_BANDS.size} bands, 31 Hz to 16 kHz",
-            style = MaterialTheme.typography.labelMedium,
-            color = ValenColors.Text3,
+            "Drag a band up or down. Double tap a band to flatten it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ValenColors.Text2,
         )
+        Spacer(Modifier.height(Space.step4))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            QuietButton(
+                label = "Flatten",
+                small = true,
+                enabled = sound.normalized().bands.any { abs(it) >= 0.05f },
+                onClick = { onChange { it.copy(bands = SoundEffects.FLAT_BANDS) } },
+            )
+            Spacer(Modifier.width(Space.step3))
+            Text(
+                "${EQ_BANDS.size} bands, 31 Hz to 16 kHz",
+                style = MaterialTheme.typography.labelMedium,
+                color = ValenColors.Text3,
+            )
+        }
     }
 }
 
 @Composable
-private fun TimeTab(sound: SoundEffects, onChange: ((SoundEffects) -> SoundEffects) -> Unit) {
-    val n = sound.normalized()
+private fun TimeTab(
+    sound: SoundEffects,
+    track: Track?,
+    coordinator: PlaybackCoordinator,
+    onChange: ((SoundEffects) -> SoundEffects) -> Unit,
+) {
+    val songTuning = track?.let { coordinator.songTuningFor(it) }
+    val activeSpeed = songTuning?.speed ?: sound.speed
+    val activePitch = songTuning?.pitch ?: sound.pitch
+    val activeVinyl = songTuning?.vinyl ?: sound.vinyl
+    val n = sound.copy(speed = activeSpeed, pitch = activePitch, vinyl = activeVinyl).normalized()
+    fun updateTime(speed: Float = n.speed, pitch: Float = n.pitch, vinyl: Boolean = n.vinyl) {
+        if (songTuning != null && track != null) {
+            coordinator.setSongTuning(track, songTuning.copy(speed = speed, pitch = pitch, vinyl = vinyl))
+        } else {
+            onChange { it.copy(speed = speed, pitch = pitch, vinyl = vinyl) }
+        }
+    }
     Big(
         value = "${n.speed.fixed2()}×",
         words = when {
@@ -470,7 +535,7 @@ private fun TimeTab(sound: SoundEffects, onChange: ((SoundEffects) -> SoundEffec
     )
     Ruler(
         value = n.speed,
-        onValue = { v -> onChange { it.copy(speed = v) } },
+        onValue = { v -> updateTime(speed = v) },
         range = 0.5f..2f,
         step = 0.01f,
         mid = 5,
@@ -493,7 +558,7 @@ private fun TimeTab(sound: SoundEffects, onChange: ((SoundEffects) -> SoundEffec
     )
     Ruler(
         value = if (n.vinyl) pitch.coerceIn(-12f, 12f) else n.pitch,
-        onValue = { v -> onChange { it.copy(pitch = v) } },
+        onValue = { v -> updateTime(pitch = v) },
         range = -12f..12f,
         step = 0.5f,
         mid = 2,
@@ -511,11 +576,27 @@ private fun TimeTab(sound: SoundEffects, onChange: ((SoundEffects) -> SoundEffec
             Text("Pitch follows speed", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
             Text("Like a turntable: slower is deeper, faster is higher.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
         }
-        Toggle(checked = n.vinyl, onChange = { on -> onChange { it.copy(vinyl = on) } }, label = "Pitch follows speed")
+        Toggle(checked = n.vinyl, onChange = { on -> updateTime(vinyl = on) }, label = "Pitch follows speed")
+    }
+    if (track != null) {
+        Spacer(Modifier.height(Space.step4))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("This song only", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
+                Text("Keep speed and pitch separate for ${track.title}.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Toggle(
+                checked = songTuning != null,
+                onChange = { on ->
+                    coordinator.setSongTuning(track, if (on) app.valen.core.SongTuning(n.speed, n.pitch, n.vinyl) else null)
+                },
+                label = "This song only",
+            )
+        }
     }
     if (abs(n.speed - 1f) >= 0.005f || abs(n.pitch) >= 0.05f) {
         Spacer(Modifier.height(Space.step3))
-        QuietButton(label = "Back to 1×", small = true, onClick = { onChange { it.copy(speed = 1f, pitch = 0f) } })
+        QuietButton(label = "Back to 1×", small = true, onClick = { updateTime(speed = 1f, pitch = 0f) })
     }
 }
 
@@ -536,6 +617,15 @@ private fun SpaceTab(sound: SoundEffects, onChange: ((SoundEffects) -> SoundEffe
         { if (it < 0.02f) "Mono" else if (abs(it - 1f) < 0.01f) "As recorded" else percent(it) },
         rest = 1f, step = 0.01f,
     )
+    PencilSlider(
+        "Crossfeed", n.crossfeed, { v -> onChange { it.copy(crossfeed = v) } }, 0f..1f,
+        { if (it < 0.01f) "Off" else percent(it) },
+        rest = 0f, step = 0.02f, enabled = !n.mono,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = Space.step2)) {
+        Text("Mono downmix", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text, modifier = Modifier.weight(1f))
+        Toggle(checked = n.mono, onChange = { on -> onChange { it.copy(mono = on) } }, label = "Mono downmix")
+    }
     Section("8D")
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Turn around your head", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text, modifier = Modifier.weight(1f))
@@ -580,6 +670,21 @@ private fun ToneTab(sound: SoundEffects, onChange: ((SoundEffects) -> SoundEffec
     }
     PencilSlider("Even out", n.evenOut, { v -> onChange { it.copy(evenOut = v) } }, 0f..1f, ::percent, step = 0.01f)
     PencilSlider("Preamp", n.preamp, { v -> onChange { it.copy(preamp = v) } }, -12f..12f, ::decibels, rest = 0f, step = 0.5f)
+    Spacer(Modifier.height(Space.step3))
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = Space.step2)) {
+        Column(Modifier.weight(1f)) {
+            Text("Normalize volume", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
+            Text("Balances loudness differences between tracks.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+        }
+        Toggle(checked = n.normalizeVolume, onChange = { on -> onChange { it.copy(normalizeVolume = on) } }, label = "Normalize volume")
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.weight(1f)) {
+            Text("Skip silence", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
+            Text("Shortens long silent intros and outros.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+        }
+        Toggle(checked = n.skipSilence, onChange = { on -> onChange { it.copy(skipSilence = on) } }, label = "Skip silence")
+    }
 }
 
 /** A section of a settings page: its name with a dab of the marker before it. */

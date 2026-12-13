@@ -7,6 +7,7 @@ package app.valen.android
 
 import android.content.Context
 import android.view.ViewGroup
+import app.valen.core.FileBackupController
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLibrary
@@ -22,12 +23,23 @@ import app.valen.host.android.engine.NativeSpotifyAudio
 import app.valen.host.android.AndroidSignIn
 import app.valen.host.android.HiddenPageHost
 import app.valen.host.android.WebPlayerHost
+import app.valen.android.widget.ValenWidgetProvider
+import app.valen.audio.AutoEqRepository
+import app.valen.audio.ExternalPlaylistFetcher
 import app.valen.audio.NativePlayback
+import app.valen.audio.cast.LanCastController
+import app.valen.audio.scrobble.Audioscrobbler
+import app.valen.audio.scrobble.ScrobbleQueue
+import app.valen.audio.scrobble.ScrobbleTimer
+import app.valen.audio.SharedAudioPlayer
 import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
 import app.valen.audio.YoutubeAudio
+import app.valen.audio.YoutubeVideoResolver
 import app.valen.audio.DiskAudioCache
 import app.valen.audio.StreamFetcher
+import app.valen.providers.lyrics.AggregatedTrackInfoCatalog
+import app.valen.providers.lyrics.GoogleLyricsTranslator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import app.valen.host.android.ExoAudioPlayer
@@ -89,6 +101,7 @@ object ValenRuntime {
 
     private var nativeSpotify: NativeSpotifyAudio? = null
     private var spotifyProvider: SpotifyProvider? = null
+    private var sharedExo: SharedAudioPlayer? = null
 
     /** Updates from Valen's GitHub releases; the install receiver reports back to it. */
     var updater: GithubUpdater? = null
@@ -111,6 +124,28 @@ object ValenRuntime {
         if (!started) return
         hidden.values.forEach { it.flush() }
         webPlayer?.let { page -> android.os.Handler(android.os.Looper.getMainLooper()).post { page.flushCookies() } }
+    }
+
+    fun coordinatorOrNull(): PlaybackCoordinator? = if (started) coordinator else null
+
+    fun scopeOrNull(): CoroutineScope? = if (started) scope else null
+
+    fun setForeground(foreground: Boolean) {
+        if (!started) return
+        sharedExo?.setForeground(foreground)
+        if (::coordinator.isInitialized) coordinator.setForeground(foreground)
+    }
+
+    fun flushOffMain() {
+        if (!started) return
+        scope.launch(Dispatchers.IO) {
+            if (::coordinator.isInitialized) {
+                runCatching { coordinator.stats.flush() }
+                runCatching { coordinator.saveSession() }
+                runCatching { coordinator.flushSettings() }
+            }
+        }
+        flushSessions()
     }
 
     /** The sign-in of a service: its state is the session the UI shows. */
@@ -169,18 +204,20 @@ object ValenRuntime {
                 )
             },
         )
-        // Songs kept on disk for both, one cache (ExoPlayer allows one per folder).
+        // Songs kept on disk for both, one cache (ExoPlayer allows one per folder) and one shared
+        // ExoPlayer across YTM, SoundCloud, and Local so provider switches never tear down the sink.
         val songs = ExoStreamCache(app, DiskAudioCache.budget(File(app.cacheDir, "songs"), SONG_CACHE_BYTES), http, scope)
+        val sharedExo = SharedAudioPlayer(ExoAudioPlayer(app, scope, http, songs), scope).also { this.sharedExo = it }
         val ytmusic = YtmusicNativeProvider(
             ytmSignIn,
-            NativePlayback(ExoAudioPlayer(app, scope, http, songs), scope, cache = songs) { id, quality -> youtube.resolve(id, quality) },
+            NativePlayback(sharedExo.lease(), scope, cache = songs) { id, quality -> youtube.resolve(id, quality) },
             scope,
             cookies = { ytmHost.header(AndroidSignIn.YTM_ORIGIN) },
             accountHttp = http,
         )
         val soundcloud = SoundcloudNativeProvider(
             scSignIn,
-            NativePlayback(ExoAudioPlayer(app, scope, http, songs), scope, cache = songs) { id, quality -> soundcloudAudio.resolve(id, quality) },
+            NativePlayback(sharedExo.lease(), scope, cache = songs) { id, quality -> soundcloudAudio.resolve(id, quality) },
             soundcloudAudio,
             session = {
                 val header = scHost.header(AndroidSignIn.SC_ORIGIN)
@@ -228,7 +265,7 @@ object ValenRuntime {
         // one more ExoPlayer, effects included.
         val localSongs = AtomicReference<() -> List<Track>> { emptyList() }
         val local = LocalProvider(
-            playback = LocalProvider.playback(ExoAudioPlayer(app, scope, http), scope) { shelf?.fileFor(it) },
+            playback = LocalProvider.playback(sharedExo.lease(), scope) { shelf?.fileFor(it) },
             tags = AndroidTags(File(app.cacheDir, "covers")),
             known = { localSongs.get()() },
             musicFolder = AndroidStorage.music(),
@@ -266,7 +303,36 @@ object ValenRuntime {
             offline = shelf,
             version = version,
             updates = updater,
+            trackInfo = AggregatedTrackInfoCatalog(http),
+            lyricsTranslator = GoogleLyricsTranslator(http),
+            autoEq = AutoEqRepository(File(app.filesDir, "autoeq"), http),
+            scrobble = ScrobbleTimer(
+                client = Audioscrobbler(http),
+                configFile = File(app.filesDir, "scrobble.json"),
+                queue = ScrobbleQueue(File(app.filesDir, "scrobble-queue.json")),
+                scope = scope,
+            ),
+            backup = FileBackupController(
+                configDir = app.filesDir,
+                dataDir = app.filesDir,
+                defaultArchive = File(app.getExternalFilesDir(null) ?: app.filesDir, "valen-backup.zip"),
+            ),
+            cast = LanCastController(http, scope),
+            videoResolver = YoutubeVideoResolver(http),
         )
+        scope.launch {
+            var lastKey: String? = null
+            var lastPlaying: Boolean? = null
+            coordinator.snapshot.collect { snap ->
+                val key = snap?.track?.key
+                val playing = snap?.isPlaying
+                if (key != lastKey || playing != lastPlaying) {
+                    lastKey = key
+                    lastPlaying = playing
+                    ValenWidgetProvider.pushUpdate(app)
+                }
+            }
+        }
         updater.start(coordinator.settings.map { it.updates })
         val library = PlaylistLibrary(
             PlaylistStore(File(app.filesDir, "playlists.json"), async = true),
@@ -295,6 +361,7 @@ object ValenRuntime {
                         coordinator.sessions.value[track.provider] is SessionState.Connected))
             },
             priority = { coordinator.priorityOrder() },
+            externalReader = ExternalPlaylistFetcher(http),
         )
 
         AndroidPlayback.controls = object : AndroidPlayback.Controls {

@@ -78,6 +78,7 @@ class PlaylistManager(
     /** The services to look on, in the user's order: the first one with the song wins. */
     private val priority: () -> List<ProviderId> = { ProviderId.services },
     private val connected: (ProviderId) -> Boolean = { false },
+    private val externalReader: ExternalPlaylistReader? = null,
 ) {
     private val catalogs = catalogs.associateBy { it.provider }
     private val cacheLock = Mutex()
@@ -174,10 +175,55 @@ class PlaylistManager(
 
     /** Imports whatever playlist the pasted address names. */
     suspend fun importLink(input: String, onProgress: (ImportProgress) -> Unit = {}): ImportResult {
-        val link = parsePlaylistLink(input) ?: return ImportResult.Failed(
-            "That is not a Spotify, YouTube Music or SoundCloud playlist link, or a playlist file on this device",
+        val link = parsePlaylistLink(input)
+        if (link != null) return importFrom(link, onProgress)
+        val ext = parseExternalPlaylistLink(input) ?: return ImportResult.Failed(
+            "That is not a Spotify, YouTube Music, SoundCloud, Apple Music or Deezer playlist link, or a playlist file on this device",
         )
-        return importFrom(link, onProgress)
+        if (externalReader == null) {
+            return ImportResult.Failed("Reading ${ext.host.label} playlists is not available on this device")
+        }
+        return importFrom(
+            PlaylistLink(ProviderId.LOCAL, "${ext.host.name.lowercase()}:${ext.id}", ext.url),
+            onProgress,
+        )
+    }
+
+    /** Imports a playlist from CSV text (TuneMyMusic / Exportify / Valen CSV). */
+    suspend fun importCsv(name: String, csv: String, onProgress: (ImportProgress) -> Unit = {}): ImportResult {
+        val parsed = CsvTransfer.parse(name, csv)
+        if (parsed.tracks.isEmpty()) return ImportResult.Failed("That CSV file has no songs Valen can read")
+        val imported = PlaylistImporter(search, playable).import(
+            parsed, priority(), matchUnavailable = true, onProgress = onProgress,
+        )
+        if (imported.tracks.isEmpty() && imported.unmatched.isEmpty()) {
+            return ImportResult.Failed("No matching songs were found for that CSV")
+        }
+        val playlist = library.add(
+            name = imported.name,
+            tracks = imported.tracks,
+            artworkUrl = imported.artworkUrl,
+            unmatched = imported.unmatched,
+            note = imported.notes.firstOrNull(),
+        )
+        return ImportResult.Imported(playlist)
+    }
+
+    /** Returns true if [track] (by key or normalized title+artist) is already in [playlistId]. */
+    fun hasDuplicate(playlistId: String, track: Track): Boolean {
+        val playlist = library.get(playlistId) ?: cachedAccountPlaylist(playlistId) ?: return false
+        val normTitle = track.title.trim().lowercase()
+        val normArtist = track.artist.trim().lowercase()
+        return playlist.tracks.any {
+            it.key == track.key ||
+                (it.title.trim().lowercase() == normTitle && it.artist.trim().lowercase() == normArtist)
+        }
+    }
+
+    /** Re-syncs [id] from its source and returns the previous snapshot alongside the result for Undo. */
+    suspend fun refreshWithUndo(id: String, onProgress: (ImportProgress) -> Unit = {}): Pair<ImportResult, Playlist?> {
+        val before = library.get(id)
+        return refresh(id, onProgress) to before
     }
 
     /** Imports a playlist the service itself listed. */
@@ -560,17 +606,31 @@ class PlaylistManager(
         onProgress: (ImportProgress) -> Unit,
         matchUnavailable: Boolean = true,
     ): ReadResult {
-        val catalog = catalogs[link.provider] ?: return ReadResult.Failure(
-            "Reading ${link.provider.label} playlists is not available on this device",
-        )
-        val source = try {
-            catalog.read(link)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return ReadResult.Failure(
-                e.message ?: if (link.provider == ProviderId.LOCAL) "Could not read that playlist" else "Could not read that ${link.provider.label} playlist",
+        val extRef = if (link.provider == ProviderId.LOCAL) parseExternalPlaylistLink(link.url) else null
+        val source = if (extRef != null) {
+            val reader = externalReader ?: return ReadResult.Failure(
+                "Reading ${extRef.host.label} playlists is not available on this device",
             )
+            try {
+                reader.read(extRef)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return ReadResult.Failure(e.message ?: "Could not read that ${extRef.host.label} playlist")
+            }
+        } else {
+            val catalog = catalogs[link.provider] ?: return ReadResult.Failure(
+                "Reading ${link.provider.label} playlists is not available on this device",
+            )
+            try {
+                catalog.read(link)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return ReadResult.Failure(
+                    e.message ?: if (link.provider == ProviderId.LOCAL) "Could not read that playlist" else "Could not read that ${link.provider.label} playlist",
+                )
+            }
         }
 
         // A fresh importer per run: its cache is only good for the songs of this one import.

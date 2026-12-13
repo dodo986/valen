@@ -42,6 +42,16 @@ class SoundDsp {
 
     private var filters: Array<Filter> = emptyArray()
     private var gain = 1f
+    private var targetGain = 1f
+    private var gainStep = 0.002f
+    @Volatile private var trackLoudnessDb: Float? = null
+
+    // Crossfeed (Bauer headphone crossfeed: low-passed opposite channel blended in).
+    private var crossfeedAmount = 0f
+    private var crossfeedFeed = 0f
+    private var crossfeedLp = 0f
+    private var crossfeedL = 0f
+    private var crossfeedR = 0f
 
     // Compressor.
     private var compressing = false
@@ -90,6 +100,14 @@ class SoundDsp {
         envelopeDb = -120f
         limit = 1f
         phase = 0.0
+        crossfeedL = 0f
+        crossfeedR = 0f
+    }
+
+    /** Optional per-track loudness metadata in dB (e.g. YouTube loudnessDb or ReplayGain). */
+    fun setTrackLoudness(loudnessDb: Float?) {
+        trackLoudnessDb = loudnessDb
+        pending.compareAndSet(null, e)
     }
 
     /** New settings ([SoundEffects.effective] is taken here: off is flat). */
@@ -112,6 +130,7 @@ class SoundDsp {
         val n = channels
         for (f in 0 until frames) {
             val i = f * n
+            gain += (targetGain - gain) * gainStep
             var l = samples[i] * gain
             var r = if (n == 2) samples[i + 1] * gain else l
             for (filter in filters) {
@@ -152,7 +171,20 @@ class SoundDsp {
                 l = l * dry + room.outL
                 r = r * dry + room.outR
             }
-            if (n == 2 && abs(e.width - 1f) >= 0.01f) {
+            if (n == 2 && crossfeedAmount >= 0.005f) {
+                crossfeedL += crossfeedLp * (l - crossfeedL)
+                crossfeedR += crossfeedLp * (r - crossfeedR)
+                val nl = l + crossfeedR * crossfeedFeed
+                val nr = r + crossfeedL * crossfeedFeed
+                l = nl
+                r = nr
+            }
+            if (e.mono && n == 2) {
+                val m = (l + r) * 0.5f
+                l = m
+                r = m
+            }
+            if (n == 2 && !e.mono && abs(e.width - 1f) >= 0.01f) {
                 val mid = (l + r) * 0.5f
                 val side = (l - r) * 0.5f * e.width
                 l = mid + side
@@ -209,8 +241,15 @@ class SoundDsp {
         // A filter still in the chain keeps its memory, so a change in one band does not click in the others.
         val old = filters
         filters = list.map { f -> old.firstOrNull { it.same(f) }?.let { f.carryOn(it) } ?: f }.toTypedArray()
-        val preampDb = s.preamp + (if (parametric.enabled) parametric.preamp else 0f) + s.outputHeadroomDb(sr)
-        gain = 10f.pow(preampDb / 20f)
+        val normDb = if (s.normalizeVolume) (-(trackLoudnessDb ?: 0f)).coerceIn(-12f, 6f) else 0f
+        val preampDb = s.preamp + (if (parametric.enabled) parametric.preamp else 0f) + s.outputHeadroomDb(sr) + normDb
+        targetGain = 10f.pow(preampDb / 20f)
+        gainStep = (1f - exp(-1f / (0.012f * sr))).coerceIn(0.0005f, 0.05f)
+        if (filters.isEmpty() && old.isEmpty()) gain = targetGain
+
+        crossfeedAmount = s.crossfeed
+        crossfeedFeed = 0.45f * s.crossfeed
+        crossfeedLp = 1f - exp(-2f * PI.toFloat() * 700f / sr)
 
         compressing = s.evenOut >= 0.005f
         thresholdDb = -10f - 18f * s.evenOut

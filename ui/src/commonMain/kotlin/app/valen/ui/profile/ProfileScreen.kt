@@ -700,11 +700,10 @@ private fun Ranked(title: String, rows: List<Rank>) {
                 .height(64.dp)
                 .arrive(6 + i),
         ) {
-            Text(
-                text = "${i + 1}",
+            app.valen.ui.components.OdometerNumber(
+                value = "${i + 1}",
                 style = MaterialTheme.typography.headlineLarge,
                 color = if (i == 0) ValenColors.Primary else ValenColors.Text3,
-                textAlign = TextAlign.Center,
                 modifier = Modifier.width(40.dp),
             )
             ArtworkSquare(url = row.artwork, size = 44.dp)

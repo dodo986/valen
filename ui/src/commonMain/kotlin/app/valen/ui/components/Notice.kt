@@ -37,6 +37,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -69,10 +81,16 @@ fun NoticeToast(
     confirmation: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    artworkUrl: String? = null,
+    undoLabel: String? = null,
+    onUndo: (() -> Unit)? = null,
 ) {
+    var held by remember(message) { mutableStateOf(false) }
+    var dragX by remember(message) { mutableFloatStateOf(0f) }
     if (confirmation) {
-        LaunchedEffect(message) {
-            delay(Motion.ToastMs)
+        LaunchedEffect(message, held, onUndo) {
+            if (held) return@LaunchedEffect
+            delay(if (onUndo != null) 5_000L else Motion.ToastMs)
             onDismiss()
         }
     }
@@ -81,13 +99,40 @@ fun NoticeToast(
         corner = Radii.card * 0.62f,
         modifier = modifier
             .widthIn(max = 560.dp)
-            .heightIn(min = 48.dp),
+            .heightIn(min = 48.dp)
+            .offset { IntOffset(dragX.roundToInt(), 0) }
+            .pointerInput(message) {
+                detectTapGestures(
+                    onPress = {
+                        held = true
+                        tryAwaitRelease()
+                        held = false
+                    },
+                )
+            }
+            .pointerInput(message) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (abs(dragX) > 96f) onDismiss() else dragX = 0f
+                    },
+                    onDragCancel = { dragX = 0f },
+                ) { _, delta ->
+                    dragX += delta
+                }
+            },
     ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(start = Space.step4, end = if (confirmation) Space.step5 else Space.step1),
+        modifier = Modifier.padding(start = Space.step4, end = if (confirmation && onUndo == null) Space.step5 else Space.step2),
     ) {
-        if (confirmation) {
+        if (!artworkUrl.isNullOrBlank()) {
+            Artwork(
+                url = artworkUrl,
+                shape = Radii.artworkShape,
+                contentDescription = null,
+                modifier = Modifier.padding(end = Space.step3).size(36.dp),
+            )
+        } else if (confirmation) {
             DrawnTick(key = message, color = ValenColors.Success, modifier = Modifier.size(20.dp))
         } else {
             Icon(
@@ -105,6 +150,16 @@ fun NoticeToast(
                 .weight(1f, fill = false)
                 .padding(horizontal = Space.step3, vertical = Space.step3),
         )
+        if (onUndo != null) {
+            QuietButton(
+                label = undoLabel ?: "Undo",
+                small = true,
+                onClick = {
+                    onUndo()
+                    onDismiss()
+                },
+            )
+        }
         if (!confirmation) {
             IconTap(icon = Icons.Rounded.Close, label = "Dismiss", onClick = onDismiss, iconSize = 18.dp)
         }

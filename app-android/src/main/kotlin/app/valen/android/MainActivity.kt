@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         route.value = intent.getStringExtra("route")
         query.value = intent.getStringExtra("query")
+        handleIncomingIntent(intent)
         askNotificationPermission()
 
         val root = FrameLayout(this)
@@ -99,13 +100,13 @@ class MainActivity : ComponentActivity() {
                                 .statusBarsPadding()
                                 .padding(12.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(SCRIM)
+                                .background(app.valen.ui.theme.ValenColors.Surface2.copy(alpha = 0.92f))
                                 .clickable { AndroidSignInHub.close() }
                                 .padding(horizontal = 20.dp, vertical = 12.dp)
                         ) {
                             BasicText(
                                 stringResource(R.string.valen_close),
-                                style = TextStyle(color = Color(0xFFF4F4F5), fontSize = 15.sp),
+                                style = TextStyle(color = app.valen.ui.theme.ValenColors.Text, fontSize = 15.sp),
                             )
                         }
                     }
@@ -144,18 +145,45 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         route.value = intent.getStringExtra("route")
         query.value = intent.getStringExtra("query")
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val data = intent.dataString?.takeIf { it.isNotBlank() } ?: return
+        if (ValenRuntime.isStarted &&
+            (app.valen.core.parsePlaylistLink(data) != null || app.valen.core.parseExternalPlaylistLink(data) != null)
+        ) {
+            val s = ValenRuntime.scopeOrNull()
+            val coord = ValenRuntime.coordinatorOrNull()
+            if (s != null && coord != null) {
+                s.launch {
+                    val res = ValenRuntime.playlists.importLink(data)
+                    if (res is app.valen.core.ImportResult.Imported) {
+                        coord.confirm("Imported ${res.playlist.name}")
+                        route.value = "playlists"
+                    } else if (res is app.valen.core.ImportResult.Failed) {
+                        coord.confirm(res.reason)
+                    }
+                }
+            }
+        } else {
+            query.value = data
+            route.value = "search"
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (ValenRuntime.isStarted) ValenRuntime.setForeground(true)
     }
 
     override fun onStop() {
         // Android may end the process any time after this without another word: flush off the
         // main thread so the UI never stalls on fsync().
         if (ValenRuntime.isStarted) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                runCatching { ValenRuntime.coordinator.stats.flush() }
-                runCatching { ValenRuntime.coordinator.saveSession() }
-                runCatching { ValenRuntime.coordinator.flushSettings() }
-            }
-            runCatching { ValenRuntime.flushSessions() }
+            ValenRuntime.setForeground(false)
+            ValenRuntime.flushOffMain()
         }
         super.onStop()
     }

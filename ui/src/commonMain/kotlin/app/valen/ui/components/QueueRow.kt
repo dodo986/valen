@@ -216,7 +216,7 @@ fun PlayingBars(playing: Boolean, tint: Color, modifier: Modifier = Modifier) {
             phase.floatValue = (phase.floatValue + step) % (2 * PI).toFloat()
         }
     }
-    Canvas(modifier) {
+    Canvas(modifier.damageBoundary()) {
         val barWidth = size.width / 5f
         val gap = barWidth
         val at = phase.floatValue

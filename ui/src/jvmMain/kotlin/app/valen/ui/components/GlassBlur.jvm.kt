@@ -14,6 +14,7 @@ import kotlin.math.roundToInt
 internal actual object GlassBlur {
     actual val supported: Boolean =
         System.getProperty("skiko.renderApi")?.startsWith("SOFTWARE", ignoreCase = true) != true
+    actual val downscale: Float = 1f
 
     private val lens: RuntimeEffect? by lazy {
         runCatching { RuntimeEffect.makeForShader(LensShader) }

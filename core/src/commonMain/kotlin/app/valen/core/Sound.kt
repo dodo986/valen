@@ -74,6 +74,14 @@ data class SoundEffects(
     val peakLimiter: Boolean = true,
     /** Astra-compatible parametric EQ; replaces the graphic tone stage while enabled. */
     val parametricEq: ParametricEq = ParametricEq(),
+    /** Normalize track loudness using ReplayGain / track loudness metadata. */
+    val normalizeVolume: Boolean = false,
+    /** Skip sustained silence during playback. */
+    val skipSilence: Boolean = false,
+    /** Bauer headphone crossfeed amount, 0 (off) to 1 (full). */
+    val crossfeed: Float = 0f,
+    /** Mix stereo channels to mono. */
+    val mono: Boolean = false,
 ) {
     /** Within every range, the band list ten long. */
     fun normalized(): SoundEffects = copy(
@@ -95,6 +103,7 @@ data class SoundEffects(
         rotate = if (rotate.clean() <= 0f) 0f else rotate.coerceIn(2f, 30f),
         evenOut = evenOut.clean().coerceIn(0f, 1f),
         parametricEq = parametricEq.normalized(),
+        crossfeed = crossfeed.clean().coerceIn(0f, 1f),
     )
 
     /** What a player is given: these settings, or nothing at all while they are off. */
@@ -114,7 +123,8 @@ data class SoundEffects(
         get() = normalized().let { n ->
             n.bands.all { abs(it) < 0.05f } && abs(n.preamp) < 0.05f && abs(n.bass) < 0.05f && abs(n.treble) < 0.05f &&
                 n.lowCut == 0f && n.highCut == 0f && abs(n.speed - 1f) < 0.005f && (n.vinyl || abs(n.pitch) < 0.05f) &&
-                n.reverb < 0.005f && n.echo < 0.005f && abs(n.width - 1f) < 0.01f && n.rotate == 0f && n.evenOut < 0.005f && !n.parametricEq.active
+                n.reverb < 0.005f && n.echo < 0.005f && abs(n.width - 1f) < 0.01f && n.rotate == 0f && n.evenOut < 0.005f && !n.parametricEq.active &&
+                !n.normalizeVolume && !n.skipSilence && n.crossfeed < 0.005f && !n.mono
         }
 
     /** The pitch heard, in semitones: speed's own on a turntable, the dial's otherwise. */

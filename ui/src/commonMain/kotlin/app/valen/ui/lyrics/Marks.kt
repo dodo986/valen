@@ -65,6 +65,27 @@ internal enum class Scribble(val behind: Boolean = false, val whileHeld: Boolean
 
     /** Small round arcs under it, a scalloped line rather than the zigzag's sharp angles. */
     Scallop,
+
+    /** Three-point street crown floating over the word with a quick base bar. */
+    Crown,
+
+    /** Wildstyle marker sweep under the word ending in a sharp graffiti arrowhead and drip. */
+    ArrowTag(whileHeld = true),
+
+    /** Fat-cap spray mist cloud behind the word with scattered paint specks. */
+    SprayHalo(behind = true),
+
+    /** One-stroke five-point hand-drawn street star thrown beside the word. */
+    StarTag,
+
+    /** Bold slanted chisel-marker slash across the word with wet paint dripping down. */
+    DripSlash,
+
+    /** Opposing wildstyle tag arrows sweeping over and under the word. */
+    DoubleArrow(whileHeld = true),
+
+    /** Twin diagonal graffiti glint crosses at the word's corners. */
+    SparkCross,
 }
 
 /** One mark on one word: what, how it is jittered, and when the pen draws it. */
@@ -177,13 +198,20 @@ private fun timed(kind: Scribble, word: LyricWord, seed: Int): Mark {
         return Mark(kind, seed, start, length, drip)
     }
     val length = when (kind) {
-        Scribble.Strike, Scribble.Swipe, Scribble.Burst, Scribble.DotTrail, Scribble.Caret ->
+        Scribble.Strike, Scribble.Swipe, Scribble.Burst, Scribble.DotTrail, Scribble.Caret,
+        Scribble.StarTag, Scribble.SparkCross, Scribble.DripSlash ->
             Motion.ScribbleQuickMs
-        Scribble.Scratch, Scribble.Loop, Scribble.Box, Scribble.EchoLoop, Scribble.DoubleUnderline ->
+        Scribble.Scratch, Scribble.Loop, Scribble.Box, Scribble.EchoLoop, Scribble.DoubleUnderline,
+        Scribble.Crown, Scribble.ArrowTag, Scribble.DoubleArrow ->
             Motion.ScribbleLongMs
         else -> Motion.ScribbleMs
     }
-    val drip = if (kind == Scribble.Underline || kind == Scribble.DoubleUnderline) 0.3f else 0f
+    val drip = when (kind) {
+        Scribble.Underline, Scribble.DoubleUnderline -> 0.3f
+        Scribble.ArrowTag -> 0.35f
+        Scribble.DripSlash -> 0.55f
+        else -> 0f
+    }
     return Mark(kind, seed, word.endMs + Motion.ScribbleAfterMs, length, drip)
 }
 
@@ -206,12 +234,20 @@ private val PenFrequency.eagerness: Float get() = when (this) {
     PenFrequency.FREQUENT -> 12f
 }
 
-private val HELD = listOf(Scribble.Loop, Scribble.Underline, Scribble.DoubleUnderline)
-private val CROSSED = listOf(Scribble.Strike, Scribble.Cross, Scribble.Scratch, Scribble.Double, Scribble.Hatch)
-private val SHOUTED = listOf(Scribble.Burst, Scribble.Loop, Scribble.Box, Scribble.Brackets, Scribble.Caret)
-private val SHORT = listOf(Scribble.Strike, Scribble.Cross, Scribble.Swipe, Scribble.Box, Scribble.DotTrail)
+private val HELD = listOf(Scribble.Loop, Scribble.Underline, Scribble.DoubleUnderline, Scribble.ArrowTag, Scribble.DoubleArrow)
+private val CROSSED = listOf(Scribble.Strike, Scribble.Cross, Scribble.Scratch, Scribble.Double, Scribble.Hatch, Scribble.DripSlash)
+private val SHOUTED = listOf(
+    Scribble.Burst, Scribble.Loop, Scribble.Box, Scribble.Brackets, Scribble.Caret,
+    Scribble.Crown, Scribble.StarTag, Scribble.SparkCross, Scribble.SprayHalo, Scribble.DoubleArrow,
+)
+private val SHORT = listOf(
+    Scribble.Strike, Scribble.Cross, Scribble.Swipe, Scribble.Box, Scribble.DotTrail,
+    Scribble.StarTag, Scribble.SparkCross, Scribble.SprayHalo,
+)
 private val ANY = listOf(
     Scribble.Strike, Scribble.Double, Scribble.Cross, Scribble.Scratch, Scribble.Hatch,
     Scribble.Zigzag, Scribble.Box, Scribble.Loop, Scribble.Underline, Scribble.Swipe,
     Scribble.EchoLoop, Scribble.Scallop,
+    Scribble.Crown, Scribble.ArrowTag, Scribble.SprayHalo, Scribble.StarTag,
+    Scribble.DripSlash, Scribble.DoubleArrow, Scribble.SparkCross,
 )

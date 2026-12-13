@@ -158,6 +158,29 @@ proprietary Chrome/Widevine binaries requires appropriate authorization from Goo
 - Inter — SIL Open Font License 1.1.
 - Material Symbols Rounded — Apache License 2.0.
 
+## Mochy Music
+
+Selected subsystems, playback optimizations, and UI patterns were adapted or ported from
+Mochy Music (`Mochy-Music`, GPL-3.0-only) and reimplemented in Valen's architecture and design
+language:
+
+- Playback & DSP optimizations: Bauer headphone crossfeed, mono downmix, track loudness
+  normalization, dynamic ExoPlayer audio offload and scheduling, bulk PCM buffer transfer,
+  gapless pre-preparation, smooth transport volume ramps, lightweight `position.json` session
+  saves, and artwork memory trimming.
+- Compose animation & frame-pacing patterns: `DamageBoundary` isolation, Android API 35+
+  `HighRefresh` frame-rate voting, `SmoothFrames` frame pacing, 2× downscaled Android
+  `GlassBackdrop`, zero-allocation glow/blur caches, `OdometerNumber`, and `RevealSeenState`.
+- Lyrics & track enrichment: `GoogleLyricsTranslator`, pure-Kotlin `VocalActivity`/`LyricsAligner`,
+  `AggregatedTrackInfoCatalog` (Genius, Wikidata/Wikipedia, Apple Music editorial notes),
+  per-track lyrics timing offsets, and the `LyricsShareSheet` lyric poster builder.
+- Parametric EQ & AutoEQ: `AutoEqFitter`, `AutoEqRepository`, and per-song tuning overrides.
+- Integrations & transfer: Last.fm / Libre.fm `Audioscrobbler` + 50-track offline
+  `ScrobbleQueue`, FOSS Chromecast/DLNA casting, `CrossmixPlanner`, Apple Music & Deezer
+  external playlist readers, CSV transfer, and token-stripped `.zip` `TransferArchive` backups.
+- Platform UI details: pure-black OLED home screen widget, Bedside OLED stage mode, gesture
+  scrubbers, gyro tilt, and desktop window bounds persistence, tray icon, and drag-and-drop.
+
 ## Quackify — reviewed, not reused
 
 Quackify's native Spotify player (`krespot-player`) is marked by its author as proprietary /

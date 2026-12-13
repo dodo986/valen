@@ -5,6 +5,7 @@ import android.graphics.Shader
 import android.os.Build
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import kotlin.math.roundToInt
 
 /**
  * Android blurs a layer from 12 (API 31). Below that the stage's depth of field keeps every word
@@ -21,11 +22,14 @@ internal actual object LyricsBlur {
 
     actual fun effect(radiusPx: Float): RenderEffect? {
         if (!supported) return null
-        blurred[radiusPx]?.let { return it }
+        val rawSigma = (radiusPx / 2f).let { s -> if (Build.VERSION.SDK_INT <= 34) s.coerceAtMost(54f) else s }
+        val sigma = (rawSigma * 2f).roundToInt() / 2f
+        if (sigma <= 0.5f) return null
+        blurred[sigma]?.let { return it }
         val made = android.graphics.RenderEffect
-            .createBlurEffect(radiusPx / 2f, radiusPx / 2f, Shader.TileMode.CLAMP)
+            .createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP)
             .asComposeRenderEffect()
-        blurred[radiusPx] = made
+        blurred[sigma] = made
         return made
     }
 

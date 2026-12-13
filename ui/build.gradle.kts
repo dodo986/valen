@@ -46,8 +46,15 @@ kotlin {
     }
 }
 
-tasks.withType<Test>().configureEach { useJUnitPlatform() }
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    systemProperty("skiko.data.path", layout.buildDirectory.dir("skiko").get().asFile.absolutePath)
+}
 
 composeCompiler {
     stabilityConfigurationFiles.add(project.layout.projectDirectory.file("compose-stability.conf"))
+    val releaseLike = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true) || it.contains("package", ignoreCase = true)
+    }
+    includeSourceInformation.set(!releaseLike)
 }

@@ -51,3 +51,10 @@
 # os.name check before it ever reaches that, so the reference is never taken.
 -dontwarn java.lang.ProcessHandle
 -dontwarn java.lang.ProcessHandle$Info
+
+# Strip verbose/debug logging from release builds to reduce string allocations and logcat I/O.
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int d(...);
+    public static int v(...);
+}

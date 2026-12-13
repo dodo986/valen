@@ -11,6 +11,9 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 
+val LocalMotionSpeed = compositionLocalOf { 1f }
+val LocalElementBlur = compositionLocalOf { true }
+
 /**
  * One motion vocabulary. Every animation in the app names a token from here; nothing invents a
  * duration or an easing at the call site.
@@ -163,15 +166,17 @@ object Motion {
      * [LyricsCascadeLines]), so they spread like poured paint and gather where they stop. After a
      * scroll by hand they wait [LyricsResumeMs] before following again.
      */
-    fun <T> lyricsFollow(): SpringSpec<T> = SpringSpec(stiffness = 150f, dampingRatio = 0.84f)
-    const val LyricsCascade = 0.075f
-    const val LyricsCascadeLines = 7
-    const val LyricsLagSeconds = 0.08f
+    fun <T> lyricsFollow(): SpringSpec<T> = SpringSpec(stiffness = 115f, dampingRatio = 0.80f)
+    fun <T> lyricFocus(): SpringSpec<T> = SpringSpec(stiffness = 155f, dampingRatio = 0.66f)
+    fun <T> lyricDepth(): SpringSpec<T> = SpringSpec(stiffness = 110f, dampingRatio = 0.80f)
+    const val LyricsCascade = 0.095f
+    const val LyricsCascadeLines = 8
+    const val LyricsLagSeconds = 0.095f
     const val LyricsResumeMs = 2600L
 
     /** A line coming forward as it is sung, and sitting back once it is over. */
     const val LyricLineMs = 420
-    const val LyricRestScale = 0.965f
+    const val LyricRestScale = 0.945f
 
     /** A word rising a little as its singing begins; it stays up until its line is over. */
     const val WordLiftMs = 360
@@ -209,7 +214,7 @@ object Motion {
     const val LyricDepthAlphaNear = 0.62f
     const val LyricDepthAlphaNoBlur = 0.54f
     const val LyricDepthTint = 0.2f
-    val LyricSettleRise = 3.dp
+    val LyricSettleRise = 5.dp
 
     /**
      * The light field behind the line being sung: a feathered pool of the one colour — the cover's,

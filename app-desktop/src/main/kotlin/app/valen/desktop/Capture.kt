@@ -130,6 +130,7 @@ object Capture {
                 "main" -> MenuPage.Main
                 "playlist" -> MenuPage.AddToPlaylist
                 "sleep" -> MenuPage.Sleep
+                "poster" -> MenuPage.ShareLyric
                 else -> null
             }
             val songMenu = SongMenuState()
@@ -212,12 +213,25 @@ object Capture {
             val frames = System.getenv("VALEN_CAPTURE_FRAMES")?.let { Path.of(it) }?.also { Files.createDirectories(it) }
             var frame = 0
             val step = System.getenv("VALEN_CAPTURE_STEP_MS")?.toLongOrNull() ?: STEP_MS
+            val showWhatsNew = System.getenv("VALEN_CAPTURE_WHATS_NEW") != null
+            val whatsNew = app.valen.ui.update.WhatsNewState().apply { if (showWhatsNew) show() }
             val scene = ImageComposeScene(
                 width = width,
                 height = height,
                 density = Density(1f),
             ) {
-                ValenApp(coordinator, playlists, shownRoute.value, query, songMenu = songMenu, pageMemory = pageMemory, recap = recap, keys = keys)
+                ValenApp(
+                    coordinator = coordinator,
+                    playlists = playlists,
+                    startRoute = shownRoute.value,
+                    startQuery = query,
+                    songMenu = songMenu,
+                    pageMemory = pageMemory,
+                    recap = recap,
+                    keys = keys,
+                    whatsNew = whatsNew,
+                    suppressWhatsNew = !showWhatsNew,
+                )
             }
             try {
                 // One frame composes the tree, then the scene is drawn repeatedly while the real

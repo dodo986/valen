@@ -1201,7 +1201,7 @@ class ShellSmokeTest {
         onNode(hasSetTextAction()).performTextInput("https://example.com/not-a-playlist")
         onNodeWithText("Import").performClick()
         settle()
-        onNodeWithText("That is not a Spotify, YouTube Music or SoundCloud playlist link", substring = true).assertExists()
+        onNodeWithText("That is not a Spotify, YouTube Music, SoundCloud, Apple Music or Deezer playlist link", substring = true).assertExists()
         assertEquals(1, playlists.library.playlists.value.size)
 
         // The seeded list is still the three songs the fake services answered with.
@@ -1947,6 +1947,46 @@ class ShellSmokeTest {
                 settle(300)
                 onNodeWithText("8 Followers").assertExists()
             }
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(60)
+    fun `whats new appears after upgrading from beta 1 and marks version seen`() = runSkikoComposeUiTest(
+        Size(1280f, 800f),
+    ) {
+        mainClock.autoAdvance = false
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val coordinator = PlaybackCoordinator(
+                providers = ProviderId.services.map { FakeProvider(it) },
+                scope = scope,
+                settingsStore = SettingsStore(read = { """{"onboarded":true}""" }, write = {}),
+                version = "1.0.0-beta.2",
+            )
+            val playlists = playlists(coordinator)
+            setContent { ValenApp(coordinator, playlists, "home") }
+            settleUntil(5_000) { runCatching { onNodeWithText("What's new in Beta 2").assertExists() }.isSuccess }
+            onNodeWithText("New Now Playing stage").assertExists()
+
+            onNodeWithText("Next").performClick()
+            settle(300)
+            onNodeWithText("Graffiti lyrics & Poster Studio").assertExists()
+
+            onNodeWithText("Next").performClick()
+            settle(300)
+            onNodeWithText("Crossfade, Crossmix & Customizability").assertExists()
+
+            onNodeWithText("Next").performClick()
+            settle(300)
+            onNodeWithText("Pro sound, casting & speed").assertExists()
+
+            onNodeWithText("Start listening").performClick()
+            settle(400)
+            assertEquals("1.0.0-beta.2", coordinator.settings.value.lastSeenVersion)
+            assertTrue(onAllNodesWithText("What's new in Beta 2").fetchSemanticsNodes().isEmpty())
+        } finally {
+            scope.cancel()
         }
     }
 }

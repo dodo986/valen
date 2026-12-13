@@ -12,8 +12,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,10 +51,22 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import app.valen.ui.components.drawDrip
+import kotlin.random.Random
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import app.valen.ui.theme.HighRefreshWhile
+import app.valen.ui.theme.LocalElementBlur
 import androidx.compose.ui.platform.LocalUriHandler
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -124,6 +138,7 @@ fun LyricsPane(
         value = book.lyricsFor(track, again = attempt > 0)
     }
     val reduced = LocalReducedMotion.current
+    HighRefreshWhile { playing && (state as? LyricsState.Found)?.lyrics?.timing != LyricsTiming.None }
     AnimatedContent(
         targetState = state,
         contentKey = { s -> if (s is LyricsState.Found) s.lyrics else s::class },
@@ -184,7 +199,25 @@ private fun TimedLyrics(
 ) {
     val lyrics = remember(original) { original.withAnimationTiming() }
     val reduced = LocalReducedMotion.current
-    val clock = rememberLyricsClock(coordinator, playing, smooth = lyrics.lines.any { it.timedByWord || it.backing.isNotEmpty() })
+    val rawClock = rememberLyricsClock(coordinator, playing, smooth = lyrics.lines.any { it.timedByWord || it.backing.isNotEmpty() })
+    val recKey = remember(track.title, track.artist) { app.valen.core.recordingKey(track.title, track.artist) }
+    val translateLang by remember(coordinator) {
+        coordinator.settings.map { it.lyricsTranslateLang }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.lyricsTranslateLang)
+    val translations by produceState<List<String>?>(initialValue = null, lyrics, track.key, translateLang) {
+        val lang = translateLang
+        val translator = coordinator.lyricsTranslator
+        value = if (lang.isNullOrBlank() || translator == null) null
+        else translator.translate(lyrics.lines.map { it.text }, lang, cacheKey = "${track.key}|$lang")
+    }
+    val offsetMs by remember(coordinator, recKey) {
+        coordinator.settings.map { it.lyricsOffsetsMs[recKey] ?: 0L }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.lyricsOffsetsMs[recKey] ?: 0L)
+    val clock = remember(rawClock) {
+        object : LongState {
+            override val longValue: Long get() = (rawClock.longValue + offsetMs).coerceAtLeast(0L)
+        }
+    }
     val rows = remember(lyrics) { rowsOf(lyrics) }
     val lyricsPrefs by remember(coordinator) {
         coordinator.settings.map { Triple(it.lyricsMarks, it.lyricsPenFrequency, it.lyricsMotion) }.distinctUntilChanged()
@@ -223,7 +256,7 @@ private fun TimedLyrics(
     val density = LocalDensity.current
     val gapPx = with(density) { gap.roundToPx() }
     val anchorShare = if (compact) 0.24f else 0.3f
-    val maxLagPx = with(density) { 140.dp.toPx() }
+    val maxLagPx = with(density) { 180.dp.toPx() }
 
     // The row standing at the anchor, as a fractional row index, sprung toward the active row.
     val pos = remember { Animatable(max(active, 0).toFloat()) }
@@ -296,7 +329,7 @@ private fun TimedLyrics(
             // same one curve, so nothing steps as a line crosses that edge. The depth is not a
             // motion: it stays on under reduced motion too, so the stage never goes flat.
             val lead = max(active, 0)
-            val blurOn = LyricsBlur.supported
+            val blurOn = LyricsBlur.supported && LocalElementBlur.current
             rows.forEachIndexed { i, row ->
                 key(row.id) {
                     val phase = when {
@@ -314,6 +347,7 @@ private fun TimedLyrics(
                                 val end = voices.size >= 2 && row.line.voice == voices[1]
                                 LineRow(
                                     line = row.line,
+                                    translation = translations?.getOrNull(row.index),
                                     marks = marks.getOrNull(row.index).orEmpty(),
                                     phase = phase,
                                     clock = clock,
@@ -362,11 +396,20 @@ private fun TimedLyrics(
             // distance jumped by a whole row at each new phrase, kicking the cascade backwards.
             val rowHeight = LyricsFollow.rowHeight(tops, p)
             val velocityPx = if (following) followVelocity.floatValue * rowHeight else 0f
+            val normVel = (velocityPx / 1800f).coerceIn(-1f, 1f)
+            val stretch = if (soft) 0f else abs(normVel) * 0.032f
             placeables.forEachIndexed { i, placeable ->
                 val cascade = LyricsFollow.cascadeOffset(i - p, velocityPx, maxLagPx)
                 val yPos = (tops[i] - base + anchor + cascade).roundToInt()
                 if (yPos + placeable.height >= -200 && yPos <= height + 200) {
-                    placeable.placeWithLayer(0, yPos)
+                    if (stretch > 0.001f) {
+                        placeable.placeWithLayer(0, yPos) {
+                            scaleY = 1f + stretch
+                            scaleX = 1f - stretch * 0.35f
+                        }
+                    } else {
+                        placeable.place(0, yPos)
+                    }
                 }
             }
         }
@@ -377,6 +420,7 @@ private fun TimedLyrics(
 @Composable
 private fun LineRow(
     line: LyricLine,
+    translation: String? = null,
     marks: List<Mark?>,
     phase: LinePhase,
     clock: LongState,
@@ -397,7 +441,7 @@ private fun LineRow(
     val focus = remember { Animatable(if (phase == LinePhase.Sung) 1f else 0f) }
     LaunchedEffect(phase == LinePhase.Sung, soft) {
         val target = if (phase == LinePhase.Sung) 1f else 0f
-        if (soft) focus.animateTo(target, Motion.soft()) else focus.animateTo(target, Motion.lean())
+        if (soft) focus.animateTo(target, Motion.soft()) else focus.animateTo(target, Motion.lyricFocus())
     }
     val rise = with(LocalDensity.current) { Motion.LyricSettleRise.toPx() }
     val align = if (alignEnd) TextAlign.End else TextAlign.Start
@@ -427,10 +471,10 @@ private fun LineRow(
                     val s = Motion.LyricRestScale + (1f - Motion.LyricRestScale) * focus.value
                     scaleX = s
                     scaleY = s
+                    transformOrigin = TransformOrigin(if (alignEnd) 1f else 0f, 0.5f)
                     // A new active line rises into its place as it settles; the words beneath hold
                     // still, so it is the line that moves, not the pane.
                     translationY = -focus.value * rise
-                    transformOrigin = TransformOrigin(if (alignEnd) 1f else 0f, 0.5f)
                 },
         ) {
             if (line.text.isNotBlank()) {
@@ -470,6 +514,15 @@ private fun LineRow(
                     modifier = Modifier.padding(top = Space.step1),
                 )
             }
+            if (!translation.isNullOrBlank() && translation != line.text) {
+                Text(
+                    text = translation,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ValenColors.Text2.copy(alpha = if (phase == LinePhase.Sung) 0.92f else 0.58f),
+                    textAlign = align,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
         }
     }
 }
@@ -502,45 +555,464 @@ private fun Breaths(
             else -> open.animateTo(0f, tween(Motion.ExitMs, easing = Motion.Exit))
         }
     }
+    val density = LocalDensity.current
+    val em = with(density) { style.fontSize.toPx() }
+    val full = with(density) { (em * PAUSE_EM).toDp() }
+    val maxRibbonPx = with(density) { 320.dp.toPx() }
     val primary = ValenColors.Primary
-    val em = with(LocalDensity.current) { style.fontSize.toPx() }
-    val full = with(LocalDensity.current) { (em * PAUSE_EM).toDp() }
+    val beatStyle = remember(gap.id) {
+        GraffitiBeatStyle.entries[abs(gap.id.hashCode()) % GraffitiBeatStyle.entries.size]
+    }
+    val ribbon = remember(gap.id, em, beatStyle) { GraffitiBeat(gap.id.hashCode(), em, beatStyle) }
+    val segment = remember { Path() }
+
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(full * open.value),
+            .layout { measurable, constraints ->
+                val h = (full.toPx() * open.value).roundToInt().coerceAtLeast(0)
+                val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                layout(placeable.width, h) { placeable.place(0, 0) }
+            },
     ) {
         if (open.value <= 0.01f) return@Canvas
-        val alpha = LyricsDepth.alpha(depth.value, blur)
+        val alpha = LyricsDepth.alpha(depth.value, blur) * open.value
         val t = if (shown) clock.longValue else gap.endMs
         val g = ((t - gap.startMs).toFloat() / (gap.endMs - gap.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
         val leaving = ((t - (gap.endMs - BREATH_OUT_MS)).toFloat() / BREATH_OUT_MS).coerceIn(0f, 1f)
-        val radius = em * 0.17f
-        val y = size.height / 2f
-        val halo = LyricEffects.haloAlpha(g, leaving) * alpha
-        if (halo > 0.002f) {
-            val spread = LyricEffects.haloSpread(g, leaving)
-            pool(
-                center = Offset(radius * 1.2f + em * 0.62f, y),
-                width = Motion.LyricHaloEm * em * spread,
-                height = size.height * 0.92f * spread,
-                color = primary,
-                strength = halo,
+        val fadeAlpha = alpha * (1f - leaving)
+        if (fadeAlpha <= 0.01f) return@Canvas
+
+        val ribbonWidth = min(size.width * 0.62f, maxRibbonPx).coerceAtLeast(em * 4f)
+        val cy = size.height * 0.44f
+        val progress = Motion.Standard.transform(g).coerceIn(0.02f, 1f)
+        val pulse = 0.5f + 0.5f * sin(t / 140f)
+
+        ribbon.draw(
+            scope = this,
+            width = ribbonWidth,
+            cy = cy,
+            progress = progress,
+            pulse = pulse,
+            tMs = t,
+            fadeAlpha = fadeAlpha,
+            primary = primary,
+            segment = segment,
+        )
+    }
+}
+
+private enum class GraffitiBeatStyle {
+    TagPulse,
+    EqualizerBars,
+    SprayLoops,
+    LightningZigzag,
+    StencilDabs,
+}
+
+private class GraffitiBeat(
+    private val seed: Int,
+    private val em: Float,
+    private val style: GraffitiBeatStyle,
+) {
+    class DripPoint(val x: Float, val dy: Float, val length: Float, val along: Float)
+    class BurstSlash(val x0: Float, val y0: Float, val x1: Float, val y1: Float)
+    class BurstPeak(val x: Float, val dy: Float, val along: Float, val slashes: List<BurstSlash>)
+    class BeatSpeck(val x: Float, val dy: Float, val along: Float, val radius: Float, val alpha: Float)
+    class BarSpec(val u: Float, val amp: Float, val slant: Float, val phase: Float, val widthScale: Float, val hasDrip: Boolean, val dripLen: Float)
+    class DabSpec(val u: Float, val dy: Float, val radius: Float, val dripLen: Float, val along: Float)
+
+    private val rng = Random(seed)
+    private val knots = buildList {
+        when (style) {
+            GraffitiBeatStyle.LightningZigzag -> {
+                val count = 11
+                add(0f to 0.06f * em)
+                for (i in 1 until count) {
+                    val u = i.toFloat() / count
+                    val dir = if (i % 2 == 1) -1f else 1f
+                    val amp = if (i == 5) 0.58f * em else (0.28f + rng.nextFloat() * 0.24f) * em
+                    add((u + (rng.nextFloat() - 0.5f) * 0.02f) to (dir * amp))
+                }
+                add(1f to -0.32f * em)
+            }
+            GraffitiBeatStyle.SprayLoops -> {
+                val count = 16
+                for (i in 0..count) {
+                    val u = i.toFloat() / count
+                    val loopAngle = u * PI.toFloat() * 4.5f
+                    val xOff = sin(loopAngle) * 0.035f
+                    val yOff = sin(loopAngle * 0.8f) * 0.42f * em - u * 0.08f * em
+                    add((u + xOff).coerceIn(0f, 1.04f) to yOff)
+                }
+            }
+            else -> {
+                val count = 13
+                add(0f to 0.08f * em)
+                for (i in 1 until count) {
+                    val u = i.toFloat() / count
+                    val dir = if (i % 2 == 1) -1f else 1f
+                    val amp = when {
+                        i == 5 -> 0.56f * em
+                        i % 4 == 1 -> (0.34f + rng.nextFloat() * 0.16f) * em
+                        else -> (0.16f + rng.nextFloat() * 0.22f) * em
+                    }
+                    val jitter = (rng.nextFloat() - 0.5f) * 0.08f * em
+                    add((u + (rng.nextFloat() - 0.5f) * 0.025f) to (dir * amp + jitter))
+                }
+                add(1f to -0.24f * em)
+            }
+        }
+    }
+
+    private val bars = List(8) { idx ->
+        BarSpec(
+            u = (idx + 0.5f) / 8f,
+            amp = (0.24f + rng.nextFloat() * 0.34f) * em,
+            slant = (0.08f + rng.nextFloat() * 0.10f) * em,
+            phase = idx * 0.72f + rng.nextFloat() * 0.4f,
+            widthScale = 0.85f + rng.nextFloat() * 0.45f,
+            hasDrip = idx in listOf(1, 4, 6),
+            dripLen = (0.38f + rng.nextFloat() * 0.36f) * em,
+        )
+    }
+
+    private val dabs = List(4) { idx ->
+        DabSpec(
+            u = 0.10f + idx * 0.25f + (rng.nextFloat() - 0.5f) * 0.04f,
+            dy = (rng.nextFloat() - 0.5f) * 0.18f * em,
+            radius = (0.22f + rng.nextFloat() * 0.10f) * em,
+            dripLen = (0.45f + rng.nextFloat() * 0.40f) * em,
+            along = idx * 0.22f,
+        )
+    }
+
+    private val strokeCap = if (style == GraffitiBeatStyle.LightningZigzag) StrokeCap.Square else StrokeCap.Round
+    private val strokeJoin = if (style == GraffitiBeatStyle.LightningZigzag) StrokeJoin.Miter else StrokeJoin.Round
+    private val haloStroke = Stroke(width = em * 0.14f, cap = strokeCap, join = strokeJoin)
+    private val shadowStroke = Stroke(width = em * 0.12f, cap = strokeCap, join = strokeJoin)
+    private val mainStroke = Stroke(width = em * 0.095f, cap = strokeCap, join = strokeJoin)
+    private val coreStroke = Stroke(width = em * 0.035f, cap = strokeCap, join = strokeJoin)
+
+    private var builtWidth = -1f
+    private var builtCy = Float.NaN
+    val path = Path()
+    val measure = PathMeasure()
+    var totalLength: Float = 1f
+        private set
+    var drips: List<DripPoint> = emptyList()
+        private set
+    var burstPeak: BurstPeak = BurstPeak(0f, 0f, 0.5f, emptyList())
+        private set
+    var specks: List<BeatSpeck> = emptyList()
+        private set
+
+    fun prepare(width: Float, cy: Float) {
+        if (width == builtWidth && cy == builtCy) return
+        builtWidth = width
+        builtCy = cy
+        path.reset()
+        val pts = knots.map { (u, dy) -> Offset(u * width + em * 0.12f, cy + dy) }
+        path.moveTo(pts[0].x, pts[0].y)
+        if (style == GraffitiBeatStyle.LightningZigzag) {
+            for (i in 1 until pts.size) {
+                path.lineTo(pts[i].x, pts[i].y)
+            }
+        } else {
+            for (i in 1 until pts.size - 1) {
+                val mx = (pts[i].x + pts[i + 1].x) / 2f
+                val my = (pts[i].y + pts[i + 1].y) / 2f
+                path.quadraticTo(pts[i].x, pts[i].y, mx, my)
+            }
+            path.lineTo(pts.last().x, pts.last().y)
+        }
+        measure.setPath(path, false)
+        totalLength = measure.length.coerceAtLeast(1f)
+
+        val r = Random(seed + width.toInt())
+        drips = pts.mapIndexedNotNull { idx, pt ->
+            if (idx in listOf(2, 6, 10)) {
+                DripPoint(
+                    x = pt.x,
+                    dy = pt.y - cy,
+                    length = (0.45f + r.nextFloat() * 0.42f) * em,
+                    along = (idx.toFloat() / pts.size).coerceIn(0.15f, 0.85f),
+                )
+            } else null
+        }
+
+        val peakIdx = min(5, pts.lastIndex)
+        val peakPt = pts[peakIdx]
+        burstPeak = BurstPeak(
+            x = peakPt.x,
+            dy = peakPt.y - cy,
+            along = peakIdx.toFloat() / pts.size.coerceAtLeast(1),
+            slashes = listOf(
+                BurstSlash(-0.22f * em, -0.16f * em, -0.34f * em, -0.36f * em),
+                BurstSlash(0.02f * em, -0.20f * em, 0.04f * em, -0.44f * em),
+                BurstSlash(0.24f * em, -0.14f * em, 0.38f * em, -0.34f * em),
+            ),
+        )
+
+        specks = List(26) {
+            val u = r.nextFloat()
+            val pos = measure.getPosition(totalLength * u)
+            BeatSpeck(
+                x = pos.x + (r.nextFloat() - 0.5f) * 0.48f * em,
+                dy = (pos.y - cy) + (r.nextFloat() - 0.5f) * 0.58f * em,
+                along = u,
+                radius = (0.025f + r.nextFloat() * 0.045f) * em,
+                alpha = 0.25f + r.nextFloat() * 0.55f,
             )
         }
-        for (k in 0 until 3) {
-            val local = (g * 3.2f - k).coerceIn(0f, 1f)
-            val grow = 0.55f + 0.45f * Motion.Kinetic.transform(local)
-            // As the next line comes they swell together and are gone.
-            val out = 1f + 0.35f * sin(leaving * PI.toFloat())
-            val dab = (0.28f + 0.72f * local) * (1f - leaving) * open.value * alpha
-            drawCircle(primary.copy(alpha = dab), radius * grow * out, Offset(radius * 1.2f + k * em * 0.62f, y))
+    }
+
+    fun draw(
+        scope: androidx.compose.ui.graphics.drawscope.DrawScope,
+        width: Float,
+        cy: Float,
+        progress: Float,
+        pulse: Float,
+        tMs: Long,
+        fadeAlpha: Float,
+        primary: Color,
+        segment: Path,
+    ) = with(scope) {
+        prepare(width, cy)
+        when (style) {
+            GraffitiBeatStyle.EqualizerBars -> drawEqualizerBars(width, cy, progress, tMs, fadeAlpha, primary)
+            GraffitiBeatStyle.StencilDabs -> drawStencilDabs(width, cy, progress, pulse, fadeAlpha, primary)
+            GraffitiBeatStyle.TagPulse,
+            GraffitiBeatStyle.SprayLoops,
+            GraffitiBeatStyle.LightningZigzag -> drawPathStyle(cy, progress, pulse, fadeAlpha, primary, segment)
+        }
+    }
+
+    private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPathStyle(
+        cy: Float,
+        progress: Float,
+        pulse: Float,
+        fadeAlpha: Float,
+        primary: Color,
+        segment: Path,
+    ) {
+        val drawnLen = totalLength * progress
+        segment.reset()
+        measure.getSegment(0f, drawnLen, segment, true)
+        val tip = measure.getPosition(drawnLen)
+
+        val haloAlpha = (0.16f + 0.14f * pulse) * fadeAlpha
+        if (haloAlpha > 0.005f) {
+            pool(
+                center = tip,
+                width = em * (1.8f + 0.5f * pulse),
+                height = size.height * 0.9f,
+                color = primary,
+                strength = haloAlpha,
+            )
+        }
+
+        translate(top = -em * (0.04f + 0.05f * pulse)) {
+            drawPath(
+                path = segment,
+                color = primary.copy(alpha = fadeAlpha * 0.22f),
+                style = haloStroke,
+            )
+        }
+
+        translate(left = em * 0.03f, top = em * 0.05f) {
+            drawPath(
+                path = segment,
+                color = Color.Black.copy(alpha = fadeAlpha * 0.36f),
+                style = shadowStroke,
+            )
+        }
+
+        val mainColor = if (style == GraffitiBeatStyle.LightningZigzag) {
+            lerp(primary, Color.White, 0.25f)
+        } else {
+            primary
+        }
+        drawPath(
+            path = segment,
+            color = mainColor.copy(alpha = fadeAlpha * 0.94f),
+            style = mainStroke,
+        )
+
+        if (style == GraffitiBeatStyle.LightningZigzag) {
+            drawPath(
+                path = segment,
+                color = Color.White.copy(alpha = fadeAlpha * 0.45f),
+                style = coreStroke,
+            )
+        }
+
+        if (progress < 0.99f) {
+            val tipColor = lerp(primary, Color.White, 0.55f).copy(alpha = fadeAlpha * (1f - progress * 0.3f))
+            drawCircle(color = tipColor, radius = em * (0.085f + 0.025f * pulse), center = tip)
+        }
+
+        for (speck in specks) {
+            if (speck.along <= progress) {
+                val speckAlpha = fadeAlpha * speck.alpha * ((progress - speck.along) * 5f).coerceIn(0f, 1f)
+                drawCircle(
+                    color = primary.copy(alpha = speckAlpha),
+                    radius = speck.radius,
+                    center = Offset(speck.x, cy + speck.dy),
+                )
+            }
+        }
+
+        for (drip in drips) {
+            if (progress > drip.along) {
+                val run = ((progress - drip.along) / (1f - drip.along).coerceAtLeast(0.15f)).coerceIn(0f, 1f)
+                val len = drip.length * Motion.Enter.transform(run)
+                if (len > 1f) {
+                    drawDrip(
+                        Offset(drip.x, cy + drip.dy),
+                        len,
+                        em * 0.068f,
+                        primary.copy(alpha = fadeAlpha * 0.88f),
+                    )
+                }
+            }
+        }
+
+        val peak = burstPeak
+        if (progress > peak.along) {
+            val snap = ((progress - peak.along) * 6f).coerceIn(0f, 1f)
+            val burstColor = lerp(primary, Color.White, 0.40f).copy(alpha = fadeAlpha * 0.9f * snap)
+            for (slash in peak.slashes) {
+                val p0 = Offset(peak.x + slash.x0, cy + peak.dy + slash.y0)
+                val p1 = Offset(
+                    peak.x + slash.x0 + (slash.x1 - slash.x0) * snap,
+                    cy + peak.dy + slash.y0 + (slash.y1 - slash.y0) * snap,
+                )
+                drawLine(color = burstColor, start = p0, end = p1, strokeWidth = em * 0.055f, cap = StrokeCap.Round)
+            }
+        }
+    }
+
+    private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawEqualizerBars(
+        width: Float,
+        cy: Float,
+        progress: Float,
+        tMs: Long,
+        fadeAlpha: Float,
+        primary: Color,
+    ) {
+        val phaseT = tMs / 160f
+        bars.forEachIndexed { idx, bar ->
+            val appear = ((progress - idx * 0.07f) * 5f).coerceIn(0f, 1f)
+            if (appear <= 0.01f) return@forEachIndexed
+            val x = em * 0.25f + bar.u * width
+            val bounce = 0.45f + 0.55f * (0.5f + 0.5f * sin(phaseT + bar.phase))
+            val halfH = bar.amp * bounce * appear
+            val top = Offset(x + bar.slant, cy - halfH)
+            val bot = Offset(x - bar.slant, cy + halfH)
+            val strokeW = em * 0.12f * bar.widthScale
+
+            drawLine(
+                color = Color.Black.copy(alpha = fadeAlpha * 0.35f),
+                start = top + Offset(em * 0.03f, em * 0.05f),
+                end = bot + Offset(em * 0.03f, em * 0.05f),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = primary.copy(alpha = fadeAlpha * (0.72f + 0.28f * bounce)),
+                start = top,
+                end = bot,
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round,
+            )
+            if (bar.hasDrip && appear > 0.7f) {
+                drawDrip(
+                    bot,
+                    bar.dripLen * ((appear - 0.7f) / 0.3f),
+                    em * 0.06f,
+                    primary.copy(alpha = fadeAlpha * 0.82f),
+                )
+            }
+        }
+        for (speck in specks) {
+            if (speck.along <= progress) {
+                drawCircle(
+                    color = primary.copy(alpha = fadeAlpha * speck.alpha * 0.75f),
+                    radius = speck.radius,
+                    center = Offset(speck.x, cy + speck.dy),
+                )
+            }
+        }
+    }
+
+    private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawStencilDabs(
+        width: Float,
+        cy: Float,
+        progress: Float,
+        pulse: Float,
+        fadeAlpha: Float,
+        primary: Color,
+    ) {
+        dabs.forEachIndexed { idx, dab ->
+            val appear = ((progress - dab.along) * 4.5f).coerceIn(0f, 1f)
+            if (appear <= 0.01f) return@forEachIndexed
+            val cx = em * 0.35f + dab.u * width
+            val y = cy + dab.dy
+            val center = Offset(cx, y)
+            val r = dab.radius * (0.85f + 0.22f * pulse) * appear
+
+            pool(
+                center = center,
+                width = r * 4.2f,
+                height = r * 3.6f,
+                color = primary,
+                strength = fadeAlpha * 0.24f * appear,
+            )
+            drawCircle(
+                color = Color.Black.copy(alpha = fadeAlpha * 0.32f * appear),
+                radius = r * 1.05f,
+                center = center + Offset(em * 0.03f, em * 0.05f),
+            )
+            drawCircle(
+                color = primary.copy(alpha = fadeAlpha * 0.90f * appear),
+                radius = r,
+                center = center,
+            )
+            // Quick crossed marker tick inside the spray bloom
+            val tick = r * 0.55f
+            drawLine(
+                color = lerp(primary, Color.White, 0.55f).copy(alpha = fadeAlpha * 0.85f * appear),
+                start = Offset(cx - tick, y + tick * 0.4f),
+                end = Offset(cx + tick, y - tick * 0.5f),
+                strokeWidth = em * 0.055f,
+                cap = StrokeCap.Round,
+            )
+            if (appear > 0.6f) {
+                drawDrip(
+                    Offset(cx, y + r * 0.75f),
+                    dab.dripLen * ((appear - 0.6f) / 0.4f),
+                    em * 0.065f,
+                    primary.copy(alpha = fadeAlpha * 0.85f),
+                )
+            }
+            if (idx == dabs.lastIndex) {
+                for (speck in specks) {
+                    if (speck.along <= progress) {
+                        drawCircle(
+                            color = primary.copy(alpha = fadeAlpha * speck.alpha * 0.8f),
+                            radius = speck.radius,
+                            center = Offset(speck.x, cy + speck.dy),
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
-/** How tall the pause row opens while its halo breathes, in ems of the lyric type. */
-private const val PAUSE_EM = 1.7f
+/** How tall the pause row opens while its graffiti beat ribbon breathes, in ems of the lyric type. */
+private const val PAUSE_EM = 2.1f
 
 private const val BREATH_OUT_MS = 520L
 
@@ -560,15 +1032,20 @@ private fun Arrive(
     soft: Boolean,
     content: @Composable (State<Float>) -> Unit,
 ) {
-    val rise = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
+    val near = abs(index - from) <= 14
+    val rise = remember { Animatable(if (near) 0f else 1f) }
+    LaunchedEffect(near) {
+        if (!near) {
+            rise.snapTo(1f)
+            return@LaunchedEffect
+        }
         delay(min(abs(index - from), Motion.StaggerCap).toLong() * Motion.StaggerMs)
         if (soft) rise.animateTo(1f, Motion.soft()) else rise.animateTo(1f, tween(Motion.EnterMs, easing = Motion.Enter))
     }
     val level = remember { Animatable(focus) }
     LaunchedEffect(focus, soft) {
         // Moving words off and reduced motion keep the depth sweep, on the shorter tween.
-        if (soft) level.animateTo(focus, Motion.soft()) else level.animateTo(focus, tween(Motion.LyricDepthMs, easing = Motion.Standard))
+        if (soft) level.animateTo(focus, Motion.soft()) else level.animateTo(focus, Motion.lyricDepth())
     }
     val shown = remember(level) { level.asState() }
     val distance = with(LocalDensity.current) { Motion.RiseDistance.toPx() }
@@ -577,8 +1054,8 @@ private fun Arrive(
             alpha = rise.value
             translationY = (1f - rise.value) * distance
             // Never the active line: at its own plane the level is 1 and there is no blur to make.
-            val radius = if (blur) LyricsDepth.blurPx(level.value, this) else 0f
-            renderEffect = if (radius > 0.05f) LyricsBlur.effect(radius) else null
+            val radius = if (blur && near) LyricsDepth.blurPx(level.value, this) else 0f
+            renderEffect = if (radius > 0.5f) LyricsBlur.effect(radius) else null
         },
     ) { content(shown) }
 }

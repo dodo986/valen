@@ -13,18 +13,20 @@ import androidx.compose.ui.graphics.drawscope.scale
  * every edge. The stage's light field, its glints and a pause's halo are all this one thing, and
  * none of them has an edge a person could point at.
  */
+private val poolColors = ThreadLocal.withInitial { ArrayList<Color>(4).apply { repeat(4) { add(Color.Transparent) } } }
+
 internal fun DrawScope.pool(center: Offset, width: Float, height: Float, color: Color, strength: Float) {
     if (strength <= 0.004f || width <= 0.5f || height <= 0.5f) return
     val a = color.alpha * strength.coerceIn(0f, 1f)
     if (a <= 0.004f) return
     val radius = height / 2f
+    val colors = poolColors.get()
+    colors[0] = color.copy(alpha = a)
+    colors[1] = color.copy(alpha = a * 0.62f)
+    colors[2] = color.copy(alpha = a * 0.22f)
+    colors[3] = Color.Transparent
     val brush = Brush.radialGradient(
-        colors = listOf(
-            color.copy(alpha = a),
-            color.copy(alpha = a * 0.62f),
-            color.copy(alpha = a * 0.22f),
-            color.copy(alpha = 0f),
-        ),
+        colors = colors,
         center = center,
         radius = radius,
     )

@@ -63,6 +63,12 @@ object FfmpegEffects {
             }
         }
         if (e.evenOut >= 0.005f) chain += compressor(e.evenOut)
+        if (e.normalizeVolume) {
+            if ("dynaudnorm" in filters) chain += "dynaudnorm=f=150:g=15:p=0.92:m=6"
+        }
+        if (e.skipSilence && "silenceremove" in filters) {
+            chain += "silenceremove=start_periods=1:start_silence=0.2:start_threshold=-45dB:stop_periods=-1:stop_duration=0.45:stop_threshold=-45dB"
+        }
         if (e.echo >= 0.005f) chain += echo(e)
 
         val graph = StringBuilder("[in]").append(chain.joinToString(","))
@@ -81,7 +87,13 @@ object FfmpegEffects {
             graph.append(",aecho=1:${num(1f / (1f + e.reverb))}:23|41|67|97:${num(0.5f * e.reverb)}|${num(0.4f * e.reverb)}|${num(0.3f * e.reverb)}|${num(0.2f * e.reverb)}")
         }
         val tail = mutableListOf<String>()
-        if (abs(e.width - 1f) >= 0.01f) {
+        if (e.crossfeed >= 0.005f && !e.mono) {
+            val cross = 1f - 0.55f * e.crossfeed
+            tail += "extrastereo=m=${num(cross)}:c=1"
+        }
+        if (e.mono) {
+            tail += "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1"
+        } else if (abs(e.width - 1f) >= 0.01f) {
             tail += if (e.width < 0.02f) "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1" else "stereotools=mlev=1:slev=${num(e.width.coerceAtLeast(0.016f))}"
         }
         if (e.rotate > 0f) tail += "apulsator=mode=sine:hz=${num(1f / e.rotate, 4)}:amount=0.85:offset_l=0:offset_r=0.5"

@@ -62,6 +62,7 @@ fun Artwork(
     val decodePx = decodeSize?.let {
         val raw = with(LocalDensity.current) { it.roundToPx().coerceAtLeast(1) }
         when {
+            raw <= 64 -> 64
             raw <= 128 -> 128
             raw <= 320 -> 320
             else -> 640

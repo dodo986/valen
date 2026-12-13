@@ -19,12 +19,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -69,10 +71,22 @@ fun SeekBar(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    val latest by rememberUpdatedState(positionMs)
+    SeekBar(positionMs = { latest }, durationMs = durationMs, onSeek = onSeek, modifier = modifier, enabled = enabled)
+}
+
+@Composable
+fun SeekBar(
+    positionMs: () -> Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
     val seek = rememberSeekState(positionMs, durationMs)
     Column(modifier = modifier.fillMaxWidth()) {
         ProgressRail(
-            value = seek.fraction,
+            valueProvider = { seek.fraction },
             enabled = enabled && durationMs > 0L,
             onScrub = { seek.scrub = it },
             onCommit = { seek.commit(it, onSeek) },
@@ -83,15 +97,16 @@ fun SeekBar(
             drop = { fraction -> formatTime((fraction * durationMs).toLong()) },
         )
         val tone by animateColorAsState(if (seek.previewing) ValenColors.Text else ValenColors.Text2, Motion.press(), label = "seekTimes")
+        val shownSecondMs by remember(durationMs) { derivedStateOf { (seek.shownMs / 1000L) * 1000L } }
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = formatTime(seek.shownMs),
+                text = formatTime(shownSecondMs),
                 style = timeStyle(large = true),
                 color = tone,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = if (durationMs > 0L) "-" + formatTime((durationMs - seek.shownMs).coerceAtLeast(0L)) else formatTime(0L),
+                text = if (durationMs > 0L) "-" + formatTime((durationMs - shownSecondMs).coerceAtLeast(0L)) else formatTime(0L),
                 style = timeStyle(large = true),
                 color = tone,
             )
@@ -111,8 +126,21 @@ fun InlineSeek(
     modifier: Modifier = Modifier,
     showTimes: Boolean = true,
 ) {
+    val latest by rememberUpdatedState(positionMs)
+    InlineSeek(positionMs = { latest }, durationMs = durationMs, onSeek = onSeek, modifier = modifier, showTimes = showTimes)
+}
+
+@Composable
+fun InlineSeek(
+    positionMs: () -> Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    showTimes: Boolean = true,
+) {
     val seek = rememberSeekState(positionMs, durationMs)
     val tone by animateColorAsState(if (seek.previewing) ValenColors.Text else ValenColors.Text2, Motion.press(), label = "dockTimes")
+    val shownSecondMs by remember(durationMs) { derivedStateOf { (seek.shownMs / 1000L) * 1000L } }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.step3),
@@ -120,7 +148,7 @@ fun InlineSeek(
     ) {
         if (showTimes) {
             Text(
-                text = formatTime(seek.shownMs),
+                text = formatTime(shownSecondMs),
                 style = timeStyle(),
                 color = tone,
                 textAlign = TextAlign.End,
@@ -128,7 +156,7 @@ fun InlineSeek(
             )
         }
         ProgressRail(
-            value = seek.fraction,
+            valueProvider = { seek.fraction },
             enabled = durationMs > 0L,
             onScrub = { seek.scrub = it },
             onCommit = { seek.commit(it, onSeek) },
@@ -201,10 +229,10 @@ private class SeekState(
 }
 
 @Composable
-private fun rememberSeekState(positionMs: Long, durationMs: Long): SeekState {
+private fun rememberSeekState(positionMs: () -> Long, durationMs: Long): SeekState {
     val position by rememberUpdatedState(positionMs)
     val duration by rememberUpdatedState(durationMs)
-    val state = remember { SeekState({ position }, { duration }) }
+    val state = remember { SeekState({ position() }, { duration }) }
     // The pointer has to rest a moment before the times change: crossing the rail changes nothing.
     val over = state.hover != null
     LaunchedEffect(over) {
@@ -216,8 +244,11 @@ private fun rememberSeekState(positionMs: Long, durationMs: Long): SeekState {
     }
     // Let go of the asked-for place once the player is there, or after a while regardless.
     val at = state.held
-    LaunchedEffect(at, positionMs) {
-        if (at != null && abs(positionMs - at) <= Motion.SeekNearMs) state.held = null
+    LaunchedEffect(at) {
+        if (at == null) return@LaunchedEffect
+        snapshotFlow { position() }.collect { pos ->
+            if (abs(pos - at) <= Motion.SeekNearMs) state.held = null
+        }
     }
     LaunchedEffect(at) {
         if (at == null) return@LaunchedEffect
@@ -251,6 +282,35 @@ internal fun ProgressRail(
     /** While dragged, a drop of paint rises above the finger with this label in it (the stage). */
     drop: ((Float) -> String)? = null,
 ) {
+    val latest by rememberUpdatedState(value)
+    ProgressRail(
+        valueProvider = { latest },
+        enabled = enabled,
+        onScrub = onScrub,
+        onCommit = onCommit,
+        modifier = modifier,
+        height = height,
+        rest = rest,
+        active = active,
+        onHover = onHover,
+        drop = drop,
+    )
+}
+
+@Composable
+internal fun ProgressRail(
+    valueProvider: () -> Float,
+    enabled: Boolean,
+    onScrub: (Float?) -> Unit,
+    onCommit: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 28.dp,
+    rest: Dp = 4.dp,
+    active: Dp = 6.dp,
+    onHover: ((Float?) -> Unit)? = null,
+    /** While dragged, a drop of paint rises above the finger with this label in it (the stage). */
+    drop: ((Float) -> String)? = null,
+) {
     // Pointer handlers outlive recompositions. In particular, a song change replaces the
     // callback that converts the fraction to milliseconds using that song's duration.
     val currentOnScrub by rememberUpdatedState(onScrub)
@@ -258,7 +318,7 @@ internal fun ProgressRail(
     val currentOnHover by rememberUpdatedState(onHover)
     val reduced = LocalReducedMotion.current
     var dragging by remember { mutableStateOf(false) }
-    var dragValue by remember { mutableStateOf(value) }
+    var dragValue by remember { mutableStateOf(valueProvider()) }
     val source = rememberInteraction()
     val hovered by source.collectIsHoveredAsState()
     val trackHeight by animateDpAsState(
@@ -279,23 +339,24 @@ internal fun ProgressRail(
     // The paint: exact while it follows, a run on the run spring when it jumps. A run lives
     // in its own job, so the song's steady ticks (four a second) never restart it: it lands where
     // it was sent and then takes the latest place, a tick at most away.
-    val paint = remember { Animatable(value) }
+    val paint = remember { Animatable(valueProvider()) }
     val runs = rememberCoroutineScope()
     val run = remember { arrayOfNulls<Job>(1) }
-    val latest by rememberUpdatedState(value)
-    LaunchedEffect(value, dragging) {
-        val running = run[0]?.isActive == true
-        when {
-            dragging || reduced -> {
-                run[0]?.cancel()
-                paint.snapTo(value)
+    LaunchedEffect(dragging, reduced) {
+        snapshotFlow { valueProvider() }.collect { value ->
+            val running = run[0]?.isActive == true
+            when {
+                dragging || reduced -> {
+                    run[0]?.cancel()
+                    paint.snapTo(value)
+                }
+                running && abs(value - paint.targetValue) <= Motion.RunFrom -> Unit
+                abs(value - paint.value) > Motion.RunFrom || running -> run[0] = runs.launch {
+                    paint.animateTo(value, Motion.run())
+                    paint.snapTo(valueProvider())
+                }
+                else -> paint.snapTo(value)
             }
-            running && abs(value - paint.targetValue) <= Motion.RunFrom -> Unit
-            abs(value - paint.value) > Motion.RunFrom || running -> run[0] = runs.launch {
-                paint.animateTo(value, Motion.run())
-                paint.snapTo(latest)
-            }
-            else -> paint.snapTo(value)
         }
     }
 
@@ -307,7 +368,8 @@ internal fun ProgressRail(
     val measurer = rememberTextMeasurer()
     val dropStyle = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum", color = ValenColors.OnPrimary)
     val dropUp = remember { Animatable(0f) }
-    val dropAt = remember { androidx.compose.runtime.mutableFloatStateOf(value) }
+    val dropAt = remember { androidx.compose.runtime.mutableFloatStateOf(valueProvider()) }
+    val neckPath = remember { Path() }
     val showDrop = drop != null && dragging && !reduced
     val target by rememberUpdatedState(dragValue)
     LaunchedEffect(showDrop) {
@@ -452,7 +514,8 @@ internal fun ProgressRail(
             val bw = w * s
             val bh = h * s
             // The neck: wide where it leaves the bubble, thinning to the paint's head.
-            val neck = Path().apply {
+            neckPath.reset()
+            neckPath.apply {
                 val top = body.y + bh / 2f - bh * 0.2f
                 val half = bh * 0.32f
                 moveTo(body.x - half, top)
@@ -461,7 +524,7 @@ internal fun ProgressRail(
                 quadraticTo(body.x + half * 0.3f, (top + base.y) / 2f, body.x + half, top)
                 close()
             }
-            drawPath(neck, ink)
+            drawPath(neckPath, ink)
             drawRoundRect(
                 color = ink,
                 topLeft = Offset(body.x - bw / 2f, body.y - bh / 2f),

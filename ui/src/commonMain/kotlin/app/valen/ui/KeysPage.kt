@@ -60,6 +60,10 @@ private val Lines = listOf(
     KeyLine(listOf("Ctrl", "F", Or, "/"), "Search"),
     KeyLine(listOf("N"), "Now playing"),
     KeyLine(listOf("Q"), "The queue"),
+    KeyLine(listOf("Y"), "Lyrics"),
+    KeyLine(listOf("E"), "Sound & EQ"),
+    KeyLine(listOf("P"), "Playlists"),
+    KeyLine(listOf("1", "2", "3"), "Home, Search, Playlists"),
     KeyLine(listOf("Esc"), "Close what is on top"),
     KeyLine(listOf("?"), "This page"),
 )

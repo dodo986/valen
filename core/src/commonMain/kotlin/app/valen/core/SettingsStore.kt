@@ -30,6 +30,9 @@ class SettingsStore private constructor(
         coerceInputValues = true
     }
 
+    private val positionFile: File? = file?.file?.parentFile?.let { File(it, "position.json") }
+    @Volatile private var lastPositionWritten: String? = null
+
     private fun decode(text: String): AppSettings =
         json.decodeFromString<AppSettings>(text).let { s ->
             s.copy(
@@ -45,8 +48,14 @@ class SettingsStore private constructor(
 
     fun load(): AppSettings {
         val target = file
-        if (target != null) return target.load(::decode) { AppSettings() }
-        return runCatching { read()?.let(::decode) }.getOrNull() ?: AppSettings()
+        val loaded = if (target != null) target.load(::decode) { AppSettings() }
+        else runCatching { read()?.let(::decode) }.getOrNull() ?: AppSettings()
+        val pos = loadPosition()
+        val s = loaded.session
+        if (pos != null && s != null && pos.first == s.index && pos.second > 0L) {
+            return loaded.copy(session = s.copy(positionMs = pos.second))
+        }
+        return loaded
     }
 
     fun save(settings: AppSettings) {
@@ -68,5 +77,33 @@ class SettingsStore private constructor(
 
     fun flush() {
         asyncWriter?.flush()
+    }
+
+    /** Lightweight single-file position save so 10s playback ticks avoid double-fsyncing full settings.json. */
+    fun savePosition(index: Int, positionMs: Long) {
+        val target = positionFile ?: return
+        val payload = "{\"index\":$index,\"positionMs\":$positionMs}"
+        if (payload == lastPositionWritten) return
+        lastPositionWritten = payload
+        runCatching {
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            tmp.writeText(payload)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    fun loadPosition(): Pair<Int, Long>? {
+        val target = positionFile ?: return null
+        if (!target.isFile) return null
+        return runCatching {
+            val text = target.readText()
+            val idx = Regex("\"index\"\\s*:\\s*(-?\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            val pos = Regex("\"positionMs\"\\s*:\\s*(\\d+)").find(text)?.groupValues?.get(1)?.toLongOrNull() ?: return null
+            idx to pos
+        }.getOrNull()
     }
 }

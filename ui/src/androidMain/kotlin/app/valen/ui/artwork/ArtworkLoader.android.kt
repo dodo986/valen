@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.artwork
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -35,5 +36,15 @@ fun configureArtworkLoader(context: Context, http: OkHttpClient) {
                 add(OkHttpNetworkFetcherFactory(callFactory = { http }))
             }
             .build()
+    }
+}
+
+@Suppress("DEPRECATION")
+fun trimArtworkMemory(context: Context, level: Int) {
+    val cache = runCatching { SingletonImageLoader.get(context).memoryCache }.getOrNull() ?: return
+    when {
+        level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> cache.clear()
+        level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> cache.trimToSize(cache.maxSize / 4)
+        level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> cache.trimToSize(cache.maxSize / 2)
     }
 }

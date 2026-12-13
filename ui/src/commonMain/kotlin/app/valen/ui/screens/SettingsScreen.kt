@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.scaleIn
@@ -36,13 +37,30 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import app.valen.ui.components.ProgressRail
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material3.Slider
+import app.valen.core.ColorPreset
+import app.valen.core.CrossfadeMode
+import app.valen.core.NowPlayingStyle
+import app.valen.core.TranslationLanguages
+import app.valen.ui.components.FilterPill
+import app.valen.ui.components.NameField
+import app.valen.ui.components.SearchField
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -159,11 +177,23 @@ fun SettingsScreen(
         PartContent(part, coordinator, playlists, onAbout, onCleared)
     }
 
+    var query by rememberPageValue("settings:query", "")
+    var wideSearchOpen by rememberPageValue("settings:wideSearch", false)
     Box(modifier = modifier.fillMaxSize().background(ValenColors.Background)) {
         if (LocalChrome.current.compact) {
-            PhoneSettings(parts, open, onOpen = { openName = it?.name }, onBack = onBack, coordinator = coordinator, content = content)
+            PhoneSettings(parts, open, onOpen = { openName = it?.name }, query = query, onQuery = { query = it }, onBack = onBack, coordinator = coordinator, content = content)
         } else {
-            WideSettings(parts, open ?: parts.first(), onOpen = { openName = it.name }, coordinator = coordinator, content = content)
+            WideSettings(
+                parts = parts,
+                open = open ?: parts.first(),
+                onOpen = { openName = it.name },
+                searchOpen = wideSearchOpen || query.isNotEmpty(),
+                onSearchOpen = { wideSearchOpen = it },
+                query = query,
+                onQuery = { query = it },
+                coordinator = coordinator,
+                content = content,
+            )
         }
     }
 }
@@ -172,12 +202,40 @@ fun SettingsScreen(
 internal enum class SettingsPart(val title: String, val icon: ImageVector) {
     Services("Services", Icons.Rounded.Link),
     Playback("Playback", Icons.Rounded.Headphones),
-    Look("Colour", Icons.Rounded.Palette),
+    Customizability("Customizability", Icons.Rounded.Palette),
     Downloads("Downloads", Icons.Rounded.Download),
     Discord("Discord", Icons.Rounded.Groups),
     About("About", Icons.Rounded.Info),
     Test("Test", Icons.Rounded.Science),
 }
+
+private data class SettingsSearchEntry(
+    val title: String,
+    val part: SettingsPart,
+    val keywords: String,
+)
+
+private val SettingsSearchIndex = listOf(
+    SettingsSearchEntry("Streaming services & accounts", SettingsPart.Services, "spotify youtube music soundcloud sign in connect"),
+    SettingsSearchEntry("Source priority order", SettingsPart.Services, "sources priority order search"),
+    SettingsSearchEntry("Scrobbling (Last.fm & Libre.fm)", SettingsPart.Services, "scrobble lastfm librefm audioscrobbler"),
+    SettingsSearchEntry("Audio quality", SettingsPart.Playback, "auto standard high bitrate stream"),
+    SettingsSearchEntry("Normalize volume & Skip silence", SettingsPart.Playback, "normalize loudness skip silence mono crossfeed"),
+    SettingsSearchEntry("Mono audio & Headphone crossfeed", SettingsPart.Playback, "mono crossfeed stereo headphones"),
+    SettingsSearchEntry("Keep playing (Auto-radio)", SettingsPart.Playback, "queue radio keep playing"),
+    SettingsSearchEntry("Private mode", SettingsPart.Playback, "private incognito history stats recap"),
+    SettingsSearchEntry("Lyrics & Pen marks", SettingsPart.Playback, "lyrics stage pen marks moving words sparse standard frequent"),
+    SettingsSearchEntry("Translate lyrics language", SettingsPart.Playback, "translate translation language code"),
+    SettingsSearchEntry("Crossfade & DJ Crossmix", SettingsPart.Customizability, "crossfade crossmix overlap gapless transition auto manual"),
+    SettingsSearchEntry("Color presets & Cover colour", SettingsPart.Customizability, "colour color pink preset accent palette theme"),
+    SettingsSearchEntry("Now Playing layout & Music videos", SettingsPart.Customizability, "now playing stage immersive classic music video"),
+    SettingsSearchEntry("Motion speed & Element blur", SettingsPart.Customizability, "motion speed animation blur glass performance"),
+    SettingsSearchEntry("Downloads & Offline folder", SettingsPart.Downloads, "offline downloads folder storage"),
+    SettingsSearchEntry("Backup & restore (.zip)", SettingsPart.Downloads, "backup restore zip export import playlists"),
+    SettingsSearchEntry("Discord Rich Presence", SettingsPart.Discord, "discord presence status"),
+    SettingsSearchEntry("Updates, Version & Clear data", SettingsPart.About, "about version updates license clear data reset"),
+    SettingsSearchEntry("Your week on Home", SettingsPart.Test, "test recap your week experimental"),
+)
 
 /**
  * A wide window: the title, then the index on the left — the open part marked by a droplet of
@@ -189,6 +247,10 @@ private fun WideSettings(
     parts: List<SettingsPart>,
     open: SettingsPart,
     onOpen: (SettingsPart) -> Unit,
+    searchOpen: Boolean,
+    onSearchOpen: (Boolean) -> Unit,
+    query: String,
+    onQuery: (String) -> Unit,
     coordinator: PlaybackCoordinator,
     content: @Composable (SettingsPart) -> Unit,
 ) {
@@ -212,8 +274,56 @@ private fun WideSettings(
                 .padding(horizontal = chrome.gutter),
         ) {
             PageTop()
-            PageTitle(title = "Settings")
-            Spacer(Modifier.height(Space.step6))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1f)) { PageTitle(title = "Settings") }
+                QuietButton(
+                    label = if (searchOpen) "Close" else "Search",
+                    icon = Icons.Rounded.Search,
+                    small = true,
+                    onClick = {
+                        if (searchOpen) {
+                            onQuery("")
+                            onSearchOpen(false)
+                        } else {
+                            onSearchOpen(true)
+                        }
+                    },
+                )
+            }
+            Spacer(Modifier.height(Space.step4))
+            if (searchOpen) {
+                SearchField(
+                    value = query,
+                    onValueChange = onQuery,
+                    onClear = {
+                        onQuery("")
+                        onSearchOpen(false)
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = Space.step4),
+                )
+            }
+            val trimmedQuery = query.trim()
+            if (searchOpen && trimmedQuery.isNotEmpty()) {
+                val matches = remember(trimmedQuery, parts) {
+                    SettingsSearchIndex.filter { entry ->
+                        entry.part in parts && (
+                            entry.title.contains(trimmedQuery, ignoreCase = true) ||
+                                entry.keywords.contains(trimmedQuery, ignoreCase = true) ||
+                                entry.part.title.contains(trimmedQuery, ignoreCase = true)
+                            )
+                    }
+                }
+                SettingsSearchResults(
+                    query = trimmedQuery,
+                    matches = matches,
+                    onPick = { picked ->
+                        onQuery("")
+                        onSearchOpen(false)
+                        onOpen(picked)
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            } else {
             Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 Index(
                     parts = parts,
@@ -281,6 +391,7 @@ private fun WideSettings(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -340,7 +451,15 @@ private fun Index(
                         .arrive(i),
                 ) {
                     val ink = if (chosen) ValenColors.OnContainer else ValenColors.Text
-                    Icon(part.icon, contentDescription = null, tint = if (chosen) ValenColors.OnContainer else ValenColors.Text2, modifier = Modifier.size(22.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (chosen) ValenColors.OnContainer.copy(alpha = 0.14f) else ValenColors.Fill),
+                    ) {
+                        Icon(part.icon, contentDescription = null, tint = if (chosen) ValenColors.OnContainer else ValenColors.Text2, modifier = Modifier.size(18.dp))
+                    }
                     Spacer(Modifier.width(Space.step3))
                     Column(Modifier.weight(1f)) {
                         Text(part.title, style = MaterialTheme.typography.titleMedium, color = ink, maxLines = 1)
@@ -361,6 +480,8 @@ private fun PhoneSettings(
     parts: List<SettingsPart>,
     open: SettingsPart?,
     onOpen: (SettingsPart?) -> Unit,
+    query: String,
+    onQuery: (String) -> Unit,
     onBack: (() -> Unit)?,
     coordinator: PlaybackCoordinator,
     content: @Composable (SettingsPart) -> Unit,
@@ -390,7 +511,35 @@ private fun PhoneSettings(
                             title = "Settings",
                             leading = onBack?.let { back -> { IconTap(icon = Icons.AutoMirrored.Rounded.ArrowBack, label = "Back", onClick = back, tint = ValenColors.Text) } },
                         )
-                        Spacer(Modifier.height(Space.step6))
+                        Spacer(Modifier.height(Space.step4))
+                        SearchField(
+                            value = query,
+                            onValueChange = onQuery,
+                            onClear = { onQuery("") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(Space.step4))
+                        val trimmedQuery = query.trim()
+                        if (trimmedQuery.isNotEmpty()) {
+                            val matches = remember(trimmedQuery, parts) {
+                                SettingsSearchIndex.filter { entry ->
+                                    entry.part in parts && (
+                                        entry.title.contains(trimmedQuery, ignoreCase = true) ||
+                                            entry.keywords.contains(trimmedQuery, ignoreCase = true) ||
+                                            entry.part.title.contains(trimmedQuery, ignoreCase = true)
+                                        )
+                                }
+                            }
+                            SettingsSearchResults(
+                                query = trimmedQuery,
+                                matches = matches,
+                                onPick = { picked ->
+                                    onQuery("")
+                                    onOpen(picked)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
                         Group(
                             parts.mapIndexed { i, p ->
                                 {
@@ -403,7 +552,15 @@ private fun PhoneSettings(
                                             .padding(start = Space.step4, end = Space.step2)
                                             .arrive(i),
                                     ) {
-                                        Icon(p.icon, contentDescription = null, tint = ValenColors.Text2, modifier = Modifier.size(22.dp))
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(ValenColors.Fill),
+                                        ) {
+                                            Icon(p.icon, contentDescription = null, tint = ValenColors.Text2, modifier = Modifier.size(19.dp))
+                                        }
                                         Spacer(Modifier.width(Space.step4))
                                         Column(Modifier.weight(1f)) {
                                             Text(p.title, style = MaterialTheme.typography.titleMedium, color = ValenColors.Text, maxLines = 1)
@@ -414,6 +571,7 @@ private fun PhoneSettings(
                                 }
                             },
                         )
+                        }
                     } else {
                         PageTitle(
                             title = part.title,
@@ -449,9 +607,20 @@ private fun PartSummary(part: SettingsPart, coordinator: PlaybackCoordinator, co
             ).joinToString(" · ")
         }
         SettingsPart.Playback ->
-            if (settings.privateMode) "Private mode · ${settings.quality.label} quality"
-            else "${settings.quality.label} quality · lyrics ${if (settings.lyrics) "on" else "off"}"
-        SettingsPart.Look -> if (settings.coverColour) "From the cover" else "Black and pink"
+            buildList {
+                add(if (settings.privateMode) "Private mode" else "${settings.quality.label} quality")
+                add("Lyrics ${if (settings.lyrics) "on" else "off"}")
+            }.joinToString(" · ")
+        SettingsPart.Customizability -> {
+            val cfLabel = when (settings.effectiveCrossfadeMode()) {
+                CrossfadeMode.OFF -> "Crossfade off"
+                CrossfadeMode.AUTO -> "Auto fade"
+                CrossfadeMode.MANUAL -> "Fade ${settings.effectiveCrossfadeMs() / 1000}s"
+                CrossfadeMode.CROSSMIX -> "Crossmix"
+            }
+            val colorLabel = if (settings.coverColour) "Cover colour" else settings.colorPreset.label
+            "$cfLabel · $colorLabel · ${if (settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE) "Immersive" else "Classic"}"
+        }
         SettingsPart.Downloads -> {
             val shelf = coordinator.offline
             val state = shelf?.state?.collectAsState()?.value
@@ -492,7 +661,7 @@ private fun PartContent(
     when (part) {
         SettingsPart.Services -> ServicesPart(coordinator)
         SettingsPart.Playback -> PlaybackPart(coordinator)
-        SettingsPart.Look -> LookPart(coordinator)
+        SettingsPart.Customizability -> CustomizabilityPart(coordinator)
         SettingsPart.Downloads -> DownloadsPart(coordinator)
         SettingsPart.Discord -> DiscordPart(coordinator)
         SettingsPart.About -> AboutPart(coordinator, playlists, onAbout, onCleared)
@@ -546,6 +715,179 @@ private fun ServicesPart(coordinator: PlaybackCoordinator) {
         },
         modifier = Modifier.arrive(5),
     )
+
+    coordinator.scrobble?.let { scrobbler ->
+        Spacer(Modifier.height(Space.step8))
+        ScrobbleSection(scrobbler)
+    }
+}
+
+@Composable
+private fun ScrobbleSection(scrobbler: app.valen.core.ScrobbleController) {
+    val scope = LocalAppScope.current
+    val cfg by scrobbler.config.collectAsState()
+    val status by scrobbler.status.collectAsState()
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    var editingService by androidx.compose.runtime.remember { mutableStateOf<app.valen.core.ScrobbleService?>(null) }
+    var apiKey by androidx.compose.runtime.remember { mutableStateOf("") }
+    var apiSecret by androidx.compose.runtime.remember { mutableStateOf("") }
+    var username by androidx.compose.runtime.remember { mutableStateOf("") }
+    var password by androidx.compose.runtime.remember { mutableStateOf("") }
+    var pendingToken by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
+    var errorMsg by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
+    var busy by androidx.compose.runtime.remember { mutableStateOf(false) }
+
+    SectionHeader(title = "Scrobbling", modifier = Modifier.arrive(6, ItemArrival.Swing))
+    Note(
+        "Scrobble plays to Last.fm or Libre.fm with your own API key. Suppressed automatically in Private mode.",
+        Modifier.arrive(7),
+    )
+    Group(
+        buildList {
+            add {
+                SwitchRow(
+                    title = "Enable scrobbling",
+                    body = buildString {
+                        append("Logs plays after 50% or 4 minutes.")
+                        if (status.queuedCount > 0) append(" ${status.queuedCount} queued offline.")
+                        status.lastScrobbled?.let { append(" Last: $it.") }
+                    },
+                    checked = cfg.enabled,
+                    onChange = scrobbler::setEnabled,
+                )
+            }
+            app.valen.core.ScrobbleService.entries.forEach { svc ->
+                val acc = cfg.accounts.firstOrNull { it.service == svc }
+                add {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.step4, vertical = Space.step3),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(svc.label, style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
+                            Text(
+                                text = acc?.let { "Signed in as ${it.username}" } ?: "Not connected",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (acc != null) ValenColors.Primary else ValenColors.Text2,
+                            )
+                        }
+                        if (acc != null) {
+                            QuietButton(label = "Sign out", small = true, onClick = { scrobbler.signOut(svc) })
+                        } else {
+                            QuietButton(
+                                label = if (editingService == svc) "Cancel" else "Connect",
+                                small = true,
+                                onClick = {
+                                    editingService = if (editingService == svc) null else svc
+                                    pendingToken = null
+                                    errorMsg = null
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        modifier = Modifier.arrive(8),
+    )
+
+    val activeSvc = editingService
+    if (activeSvc != null) {
+        Spacer(Modifier.height(Space.step3))
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Space.step2),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ValenColors.Surface2, app.valen.ui.theme.Radii.rowShape)
+                .padding(Space.step4),
+        ) {
+            Text("Connect ${activeSvc.label}", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
+            androidx.compose.material3.OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = { Text("API key") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            androidx.compose.material3.OutlinedTextField(
+                value = apiSecret,
+                onValueChange = { apiSecret = it },
+                label = { Text("API secret") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!activeSvc.signsInWithToken) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("Username") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PrimaryButton(
+                    label = if (busy) "Signing in…" else "Sign in",
+                    onClick = {
+                        if (busy) return@PrimaryButton
+                        busy = true
+                        errorMsg = null
+                        scope.launch {
+                            scrobbler.signInWithPassword(activeSvc, username, password, apiKey, apiSecret)
+                                .onSuccess { editingService = null; password = "" }
+                                .onFailure { errorMsg = it.message ?: "Sign-in failed" }
+                            busy = false
+                        }
+                    },
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
+                    QuietButton(
+                        label = if (busy) "Starting…" else "Open auth page",
+                        small = true,
+                        onClick = {
+                            if (busy) return@QuietButton
+                            busy = true
+                            errorMsg = null
+                            scope.launch {
+                                scrobbler.startTokenAuth(activeSvc, apiKey, apiSecret)
+                                    .onSuccess { (tok, url) ->
+                                        pendingToken = tok
+                                        openLink(uriHandler, url)
+                                    }
+                                    .onFailure { errorMsg = it.message ?: "Token request failed" }
+                                busy = false
+                            }
+                        },
+                    )
+                    if (pendingToken != null) {
+                        PrimaryButton(
+                            label = if (busy) "Finishing…" else "Complete sign-in",
+                            small = true,
+                            onClick = {
+                                val tok = pendingToken ?: return@PrimaryButton
+                                if (busy) return@PrimaryButton
+                                busy = true
+                                errorMsg = null
+                                scope.launch {
+                                    scrobbler.finishTokenAuth(activeSvc, tok, apiKey, apiSecret)
+                                        .onSuccess { editingService = null; pendingToken = null }
+                                        .onFailure { errorMsg = it.message ?: "Authorization incomplete" }
+                                    busy = false
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = ValenColors.Danger) }
+        }
+    }
 }
 
 @Composable
@@ -586,7 +928,7 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
     )
 
     Spacer(Modifier.height(Space.step8))
-    SectionHeader(title = "The queue", modifier = Modifier.arrive(6, ItemArrival.Swing))
+    SectionHeader(title = "Queue & Radio", modifier = Modifier.arrive(6, ItemArrival.Swing))
     Group(
         listOf(
             {
@@ -602,12 +944,71 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
     )
 
     Spacer(Modifier.height(Space.step8))
-    SectionHeader(title = "Lyrics", modifier = Modifier.arrive(8, ItemArrival.Swing))
-    Note(
-        "Words come from LiriQo, then from Lyprio when it is set up, then Spotify when you are signed in, " +
-            "then from LRCLIB.",
-        Modifier.arrive(9),
+    val sound by coordinator.sound.collectAsState()
+    SectionHeader(title = "Audio defaults", modifier = Modifier.arrive(8, ItemArrival.Swing))
+    Group(
+        listOf(
+            {
+                SwitchRow(
+                    title = "Normalize volume",
+                    body = "Levels loudness differences between tracks automatically.",
+                    checked = sound.normalizeVolume,
+                    onChange = { on -> scope.launch { coordinator.setEffects(sound.copy(on = true, normalizeVolume = on)) } },
+                )
+            },
+            {
+                SwitchRow(
+                    title = "Skip silence",
+                    body = "Trims long silent intros and outros.",
+                    checked = sound.skipSilence,
+                    onChange = { on -> scope.launch { coordinator.setEffects(sound.copy(on = true, skipSilence = on)) } },
+                )
+            },
+            {
+                SwitchRow(
+                    title = "Mono audio",
+                    body = "Combines left and right channels for single-ear listening.",
+                    checked = sound.mono,
+                    onChange = { on -> scope.launch { coordinator.setEffects(sound.copy(on = true, mono = on)) } },
+                )
+            },
+            {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.step4, vertical = Space.step3),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Headphone crossfeed", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+                            Text("Blends stereo slightly for a speaker-like stage.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+                        }
+                        Text(
+                            "${(sound.crossfeed * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (sound.crossfeed > 0.01f) ValenColors.Primary else ValenColors.Text2,
+                        )
+                    }
+                    Slider(
+                        value = sound.crossfeed.coerceIn(0f, 1f),
+                        onValueChange = { v -> scope.launch { coordinator.setEffects(sound.copy(on = true, crossfeed = v)) } },
+                        valueRange = 0f..1f,
+                    )
+                }
+            },
+        ),
+        modifier = Modifier.arrive(9),
     )
+
+    Spacer(Modifier.height(Space.step8))
+    SectionHeader(title = "Lyrics", modifier = Modifier.arrive(10, ItemArrival.Swing))
+    Note(
+        "Words come from lrc.red, Lyprio and LiriQo first, then Spotify when you are signed in, " +
+            "then LRCLIB.",
+        Modifier.arrive(11),
+    )
+    var translateExpanded by remember { mutableStateOf(false) }
+    var customLang by remember(settings.lyricsTranslateLang) { mutableStateOf(settings.lyricsTranslateLang.orEmpty()) }
     Group(
         listOf(
             {
@@ -635,15 +1036,89 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
                     onChange = coordinator::setLyricsMotion,
                 )
             },
+            {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
+                            .tap(onClick = { translateExpanded = !translateExpanded })
+                            .padding(horizontal = Space.step4, vertical = Space.step3),
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = Space.step3)) {
+                            Text("Translate lyrics", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+                            Text("Show inline translations under each lyric line.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+                        }
+                        Text(
+                            text = TranslationLanguages.labelFor(settings.lyricsTranslateLang),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (settings.lyricsTranslateLang != null) ValenColors.Primary else ValenColors.Text2,
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = translateExpanded,
+                        enter = expandVertically(Motion.enter()) + fadeIn(Motion.enter()),
+                        exit = shrinkVertically(Motion.exit()) + fadeOut(Motion.exit()),
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(Space.step3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Space.step3, vertical = Space.step2)
+                                .clip(Radii.rowShape)
+                                .background(ValenColors.Surface2)
+                                .padding(Space.step3),
+                        ) {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                                verticalArrangement = Arrangement.spacedBy(Space.step2),
+                            ) {
+                                FilterPill(
+                                    label = "Off",
+                                    selected = settings.lyricsTranslateLang == null,
+                                    onClick = { coordinator.setLyricsTranslateLang(null) },
+                                )
+                                TranslationLanguages.all.forEach { lang ->
+                                    FilterPill(
+                                        label = lang.label,
+                                        selected = settings.lyricsTranslateLang.equals(lang.code, ignoreCase = true),
+                                        onClick = { coordinator.setLyricsTranslateLang(lang.code) },
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = customLang,
+                                    onValueChange = { customLang = it },
+                                    placeholder = { Text("Custom code (e.g. vi, th, fa)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                QuietButton(
+                                    label = "Use",
+                                    small = true,
+                                    onClick = { coordinator.setLyricsTranslateLang(customLang.trim().takeIf { it.isNotEmpty() }) },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
         ),
-        modifier = Modifier.arrive(10),
+        modifier = Modifier.arrive(12),
     )
 
     Spacer(Modifier.height(Space.step8))
-    SectionHeader(title = "Pen frequency", modifier = Modifier.arrive(11, ItemArrival.Swing))
+    SectionHeader(title = "Pen frequency", modifier = Modifier.arrive(13, ItemArrival.Swing))
     Note(
         "How often the pen marks the words: about one in nine, one in five (the usual), or one in three.",
-        Modifier.arrive(12),
+        Modifier.arrive(14),
     )
     SegmentedFilter(
         options = PenFrequency.entries,
@@ -656,28 +1131,484 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
                 PenFrequency.FREQUENT -> "Frequent"
             }
         },
-        modifier = Modifier.arrive(13),
+        modifier = Modifier.arrive(15),
     )
 }
 
+private enum class CustomizabilitySub(val title: String) {
+    Crossfade("Crossfade"),
+    Color("Color"),
+    NowPlaying("Now Playing"),
+}
+
 @Composable
-private fun LookPart(coordinator: PlaybackCoordinator) {
+private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
+    val settings by coordinator.settings.collectAsState()
+    var subName by rememberPageValue<String?>("settings:customizability:sub", null)
+    val sub = CustomizabilitySub.entries.firstOrNull { it.name == subName }
+
+    if (sub == null) {
+        Note(
+            "Personalise how songs transition, Valen's accent colour, and the Now Playing stage.",
+            Modifier.arrive(1),
+        )
+        val crossfadeSummary = when (settings.effectiveCrossfadeMode()) {
+            CrossfadeMode.OFF -> "Off · plays songs back to back"
+            CrossfadeMode.AUTO -> "Auto · smooth 5 s equal-power blend"
+            CrossfadeMode.MANUAL -> "Manual · ${settings.effectiveCrossfadeMs() / 1000} s overlap"
+            CrossfadeMode.CROSSMIX -> "Crossmix · adaptive ${settings.effectiveCrossfadeMs() / 1000} s mix"
+        }
+        val colorSummary = if (settings.coverColour) {
+            "From the cover · adapts to playing artwork"
+        } else {
+            "${settings.colorPreset.label} preset on dark wall"
+        }
+        val npSummary = buildString {
+            append(if (settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE) "Immersive (Default)" else "Classic")
+            append(" · ")
+            append(if (settings.nowPlayingMusicVideo) "Music videos on" else "Cover art only")
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
+            CustomizabilitySubCard(
+                title = "Crossfade",
+                summary = crossfadeSummary,
+                icon = Icons.Rounded.GraphicEq,
+                badgeTint = ValenColors.Primary,
+                onClick = { subName = CustomizabilitySub.Crossfade.name },
+                modifier = Modifier.arrive(2),
+            )
+            CustomizabilitySubCard(
+                title = "Color",
+                summary = colorSummary,
+                icon = Icons.Rounded.Palette,
+                badgeTint = if (settings.coverColour) ValenColors.Primary else androidx.compose.ui.graphics.Color(settings.colorPreset.seedHex),
+                onClick = { subName = CustomizabilitySub.Color.name },
+                modifier = Modifier.arrive(3),
+            )
+            CustomizabilitySubCard(
+                title = "Now Playing",
+                summary = npSummary,
+                icon = Icons.Rounded.AutoAwesome,
+                badgeTint = ValenColors.Primary,
+                onClick = { subName = CustomizabilitySub.NowPlaying.name },
+                modifier = Modifier.arrive(4),
+            )
+        }
+    } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Radii.rowShape)
+                .clickable { subName = null }
+                .padding(vertical = Space.step2, horizontal = Space.step1),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back to Customizability",
+                tint = ValenColors.Text2,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(Space.step2))
+            Text(
+                text = "Customizability / ${sub.title}",
+                style = MaterialTheme.typography.titleMedium,
+                color = ValenColors.Text,
+            )
+        }
+        Spacer(Modifier.height(Space.step4))
+        when (sub) {
+            CustomizabilitySub.Crossfade -> CrossfadeSettingsSection(coordinator)
+            CustomizabilitySub.Color -> ColorSubcategory(coordinator)
+            CustomizabilitySub.NowPlaying -> NowPlayingSubcategory(coordinator)
+        }
+    }
+}
+
+@Composable
+private fun CustomizabilitySubCard(
+    title: String,
+    summary: String,
+    icon: ImageVector,
+    badgeTint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+        modifier = modifier
+            .fillMaxWidth()
+            .tap(onClick = onClick, shape = Radii.cardShape, rest = ValenColors.Surface)
+            .padding(horizontal = Space.step4, vertical = Space.step4),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(badgeTint.copy(alpha = 0.16f)),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = badgeTint,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = ValenColors.Text)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = ValenColors.Text3,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColorSubcategory(coordinator: PlaybackCoordinator) {
     val settings by coordinator.settings.collectAsState()
     Note(
         if (settings.coverColour) {
             "The app takes its one colour from the cover that is playing, in soft tones."
         } else {
-            "Pink on black, whatever is playing."
+            "${settings.colorPreset.label} on dark wall, whatever is playing."
         },
         Modifier.arrive(1),
     )
+    // Live colour preview card
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(Radii.cardShape)
+            .background(ValenColors.Surface2)
+            .padding(Space.step4)
+            .arrive(1),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(Radii.artworkShape)
+                .background(ValenColors.Primary),
+        )
+        Column(Modifier.weight(1f)) {
+            Text("Live accent preview", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
+            Text(
+                if (settings.coverColour) "Adapts softly to the current cover" else "${settings.colorPreset.label} on dark wall",
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text2,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(Radii.pillShape)
+                .background(ValenColors.Container)
+                .padding(horizontal = Space.step3, vertical = 6.dp),
+        ) {
+            Text("Active", style = MaterialTheme.typography.labelMedium, color = ValenColors.OnContainer)
+        }
+    }
+    Spacer(Modifier.height(Space.step4))
     SegmentedFilter(
         options = listOf(false, true),
         selected = settings.coverColour,
         onSelect = { coordinator.setCoverColour(it) },
-        label = { if (it) "From the cover" else "Black and pink" },
+        label = { if (it) "From the cover" else "Preset color" },
         modifier = Modifier.arrive(2),
     )
+
+    AnimatedVisibility(
+        visible = !settings.coverColour,
+        enter = expandVertically(Motion.enter()) + fadeIn(Motion.enter()),
+        exit = shrinkVertically(Motion.exit()) + fadeOut(Motion.exit()),
+    ) {
+        Column {
+            Spacer(Modifier.height(Space.step5))
+            SectionHeader(title = "Color presets")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                verticalArrangement = Arrangement.spacedBy(Space.step2),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ColorPreset.entries.forEach { preset ->
+                    val chosen = settings.colorPreset == preset
+                    val swatch = Color(preset.seedHex)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                        modifier = Modifier
+                            .clip(Radii.pillShape)
+                            .background(if (chosen) ValenColors.Container else ValenColors.Surface)
+                            .border(
+                                width = 1.dp,
+                                color = if (chosen) ValenColors.Primary.copy(alpha = 0.6f) else ValenColors.Hairline,
+                                shape = Radii.pillShape,
+                            )
+                            .clickable { coordinator.setColorPreset(preset) }
+                            .padding(horizontal = Space.step3, vertical = 8.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(swatch),
+                        ) {
+                            if (chosen) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.Black.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (chosen) ValenColors.OnContainer else ValenColors.Text,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(Space.step8))
+    SectionHeader(title = "Motion & blur", modifier = Modifier.arrive(3, ItemArrival.Swing))
+    val speedOptions = listOf(0f, 0.5f, 1.0f, 1.5f, 2.0f)
+    SegmentedFilter(
+        options = speedOptions,
+        selected = speedOptions.minBy { abs(it - settings.motionSpeed) },
+        onSelect = coordinator::setMotionSpeed,
+        label = { if (it == 0f) "Off" else "${it}×" },
+        modifier = Modifier.arrive(4),
+    )
+    Spacer(Modifier.height(Space.step3))
+    Group(
+        listOf {
+            SwitchRow(
+                title = "Element blur",
+                body = "Soft depth-of-field blur on inactive lyric lines and glass overlays.",
+                checked = settings.elementBlur,
+                onChange = coordinator::setElementBlur,
+            )
+        },
+        modifier = Modifier.arrive(5),
+    )
+}
+
+@Composable
+private fun NowPlayingSubcategory(coordinator: PlaybackCoordinator) {
+    val settings by coordinator.settings.collectAsState()
+    Note(
+        "Choose how the Now Playing stage looks and whether lightweight music videos appear behind the cover.",
+        Modifier.arrive(1),
+    )
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+        modifier = Modifier.fillMaxWidth().arrive(2),
+    ) {
+        NowPlayingLayoutCard(
+            title = "Immersive",
+            subtitle = "Maximized fading cover & open lyrics",
+            selected = settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE,
+            immersive = true,
+            onClick = { coordinator.setNowPlayingStyle(NowPlayingStyle.IMMERSIVE) },
+            modifier = Modifier.weight(1f),
+        )
+        NowPlayingLayoutCard(
+            title = "Classic",
+            subtitle = "Original taped poster & side stage",
+            selected = settings.nowPlayingStyle == NowPlayingStyle.CLASSIC,
+            immersive = false,
+            onClick = { coordinator.setNowPlayingStyle(NowPlayingStyle.CLASSIC) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+
+    Spacer(Modifier.height(Space.step6))
+    Group(
+        listOf(
+            {
+                SwitchRow(
+                    title = "Music videos on stage",
+                    body = "Fetches lightweight muted music videos for the Immersive stage when available.",
+                    checked = settings.nowPlayingMusicVideo,
+                    onChange = coordinator::setNowPlayingMusicVideo,
+                )
+            },
+            {
+                SwitchRow(
+                    title = "Lyrics on stage",
+                    body = "Show synchronised lyrics beside the cover in Now Playing.",
+                    checked = settings.lyrics,
+                    onChange = coordinator::setLyricsShown,
+                )
+            },
+            {
+                SwitchRow(
+                    title = "Element blur",
+                    body = "Soft depth-of-field blur on inactive lyric lines.",
+                    checked = settings.elementBlur,
+                    onChange = coordinator::setElementBlur,
+                )
+            },
+        ),
+        modifier = Modifier.arrive(3),
+    )
+}
+
+@Composable
+private fun NowPlayingLayoutCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    immersive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(Radii.cardShape)
+            .background(ValenColors.Surface)
+            .border(
+                width = 1.dp,
+                color = if (selected) ValenColors.Primary.copy(alpha = 0.65f) else ValenColors.Hairline,
+                shape = Radii.cardShape,
+            )
+            .clickable(onClick = onClick)
+            .padding(Space.step3),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp)
+                .clip(Radii.rowShape)
+                .background(ValenColors.Surface2)
+                .padding(Space.step2),
+        ) {
+            if (immersive) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(0.48f)
+                            .fillMaxHeight()
+                            .clip(Radii.artworkShape)
+                            .background(ValenColors.Primary.copy(alpha = 0.28f)),
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.weight(0.52f).fillMaxHeight().padding(vertical = 4.dp),
+                    ) {
+                        Box(Modifier.fillMaxWidth(0.75f).height(8.dp).clip(Radii.pillShape).background(ValenColors.Text.copy(alpha = 0.7f)))
+                        Box(Modifier.fillMaxWidth(0.9f).height(7.dp).clip(Radii.pillShape).background(ValenColors.Text3.copy(alpha = 0.45f)))
+                        Box(Modifier.fillMaxWidth(0.65f).height(7.dp).clip(Radii.pillShape).background(ValenColors.Text3.copy(alpha = 0.3f)))
+                        Box(Modifier.fillMaxWidth().height(4.dp).clip(Radii.pillShape).background(ValenColors.Primary.copy(alpha = 0.7f)))
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                    modifier = Modifier.fillMaxSize().padding(horizontal = Space.step2),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(Radii.artworkShape)
+                            .background(ValenColors.Text3.copy(alpha = 0.35f)),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                        Box(Modifier.fillMaxWidth(0.8f).height(8.dp).clip(Radii.pillShape).background(ValenColors.Text.copy(alpha = 0.6f)))
+                        Box(Modifier.fillMaxWidth(0.55f).height(6.dp).clip(Radii.pillShape).background(ValenColors.Text3.copy(alpha = 0.4f)))
+                        Box(Modifier.fillMaxWidth().height(4.dp).clip(Radii.pillShape).background(ValenColors.Primary.copy(alpha = 0.6f)))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(Space.step3))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = ValenColors.Text, modifier = Modifier.weight(1f))
+            if (selected) {
+                Icon(Icons.Rounded.Check, contentDescription = null, tint = ValenColors.Primary, modifier = Modifier.size(16.dp))
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2, maxLines = 2)
+    }
+}
+
+@Composable
+private fun SettingsSearchResults(
+    query: String,
+    matches: List<SettingsSearchEntry>,
+    onPick: (SettingsPart) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(Space.step2),
+        modifier = modifier,
+    ) {
+        if (matches.isEmpty()) {
+            Text(
+                text = "Nothing matches \"$query\".",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ValenColors.Text2,
+                modifier = Modifier.padding(Space.step2),
+            )
+        } else {
+            Group(
+                matches.map { entry ->
+                    {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 60.dp)
+                                .tap(onClick = { onPick(entry.part) })
+                                .padding(horizontal = Space.step4, vertical = Space.step3),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(ValenColors.Fill),
+                            ) {
+                                Icon(entry.part.icon, contentDescription = null, tint = ValenColors.Text2, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(Modifier.width(Space.step3))
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.title, style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+                                Text(entry.part.title, style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = ValenColors.Text3, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                },
+            )
+        }
+    }
 }
 
 /** Switches for trying things out before their time. */
@@ -757,6 +1688,66 @@ private fun DownloadsPart(coordinator: PlaybackCoordinator) {
         ),
         modifier = Modifier.arrive(2),
     )
+
+    coordinator.backup?.let { backup ->
+        val scope = LocalAppScope.current
+        var backupBusy by androidx.compose.runtime.remember { mutableStateOf(false) }
+        Spacer(Modifier.height(Space.step8))
+        SectionHeader(title = "Backup & restore", modifier = Modifier.arrive(3, ItemArrival.Swing))
+        Note(
+            "Exports playlists, stats, and preferences to a token-free .zip archive. Sign-ins and secrets are never included.",
+            Modifier.arrive(4),
+        )
+        Group(
+            listOf {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.step4, vertical = Space.step3),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Archive", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+                        Text(
+                            app.valen.ui.shortFolder((backup.defaultArchive.parentFile ?: backup.defaultArchive).absolutePath),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ValenColors.Text2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    QuietButton(
+                        label = if (backupBusy) "Working…" else "Export",
+                        small = true,
+                        onClick = {
+                            if (backupBusy) return@QuietButton
+                            backupBusy = true
+                            scope.launch {
+                                backup.exportBackup()
+                                    .onSuccess { coordinator.confirm("Backup saved: ${it.name}") }
+                                    .onFailure { coordinator.confirm(it.message ?: "Backup failed") }
+                                backupBusy = false
+                            }
+                        },
+                    )
+                    QuietButton(
+                        label = "Restore",
+                        small = true,
+                        onClick = {
+                            if (backupBusy) return@QuietButton
+                            backupBusy = true
+                            scope.launch {
+                                backup.restoreBackup()
+                                    .onSuccess { count -> coordinator.confirm("Restored $count files; restart to reload") }
+                                    .onFailure { coordinator.confirm(it.message ?: "No backup found") }
+                                backupBusy = false
+                            }
+                        },
+                    )
+                }
+            },
+            modifier = Modifier.arrive(5),
+        )
+    }
 }
 
 @Composable
@@ -780,7 +1771,11 @@ private fun AboutPart(
         modifier = Modifier.arrive(1),
     )
     Spacer(Modifier.height(Space.step3))
-    QuietButton(label = "Who made Valen", icon = Icons.Rounded.Info, onClick = onAbout, modifier = Modifier.arrive(2))
+    val whatsNew = app.valen.ui.update.LocalWhatsNew.current
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.step2), modifier = Modifier.arrive(2)) {
+        QuietButton(label = "Who made Valen", icon = Icons.Rounded.Info, onClick = onAbout)
+        QuietButton(label = "What's new", icon = Icons.Rounded.AutoAwesome, onClick = whatsNew::show)
+    }
 
     coordinator.updates?.let { updates ->
         Spacer(Modifier.height(Space.step8))

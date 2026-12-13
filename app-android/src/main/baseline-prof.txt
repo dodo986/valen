@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Ahead-of-time startup & hot-path profile for Valen UI, core, and audio DSP.
+HSPLapp/valen/**;->**(**)**
+Lapp/valen/android/ValenApplication;
+Lapp/valen/android/MainActivity;
+Lapp/valen/android/ValenRuntime;
+Lapp/valen/host/android/ExoAudioPlayer;
+Lapp/valen/host/android/PlaybackService;
+Lapp/valen/ui/**;
+Lapp/valen/core/**;
+Lapp/valen/audio/**;

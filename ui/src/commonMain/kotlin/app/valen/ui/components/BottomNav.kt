@@ -9,7 +9,9 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -139,6 +141,26 @@ internal fun BottomNavRow(
             .fillMaxWidth()
             .height(Layout.bottomNavHeight)
             .padding(Space.step2)
+            .pointerInput(items, current) {
+                var activeIndex = selected
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val hit = bounds.entries.firstOrNull { offset.x in it.value.left..it.value.right }?.key
+                        if (hit != null && hit != activeIndex) {
+                            activeIndex = hit
+                            onNavigate(items[hit])
+                        }
+                    },
+                ) { change, _ ->
+                    val px = change.position.x
+                    val hit = bounds.entries.firstOrNull { px in it.value.left..it.value.right }?.key
+                        ?: bounds.entries.minByOrNull { kotlin.math.abs((it.value.left + it.value.right) * 0.5f - px) }?.key
+                    if (hit != null && hit != activeIndex) {
+                        activeIndex = hit
+                        onNavigate(items[hit])
+                    }
+                }
+            }
             .drawBehind {
                 if (dropletAlpha > 0.005f && right.value > left.value) {
                     drawDroplet(

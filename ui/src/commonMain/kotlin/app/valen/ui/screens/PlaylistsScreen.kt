@@ -1302,7 +1302,7 @@ private fun PlaylistDetail(
                         )
                     }
                 }
-                items(playlist.unmatched) { entry ->
+                items(playlist.unmatched, key = { it.title + "|" + it.artist }) { entry ->
                     PageRow {
                         Column(
                             modifier = Modifier

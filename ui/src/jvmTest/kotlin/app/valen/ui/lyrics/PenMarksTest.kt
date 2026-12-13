@@ -27,6 +27,13 @@ class PenMarksTest {
         Scribble.EchoLoop,
         Scribble.Caret,
         Scribble.Scallop,
+        Scribble.Crown,
+        Scribble.ArrowTag,
+        Scribble.SprayHalo,
+        Scribble.StarTag,
+        Scribble.DripSlash,
+        Scribble.DoubleArrow,
+        Scribble.SparkCross,
     )
 
     @Test
@@ -52,6 +59,13 @@ class PenMarksTest {
             Scribble.EchoLoop to 2,
             Scribble.Caret to 1,
             Scribble.Scallop to 1,
+            Scribble.Crown to 2,
+            Scribble.ArrowTag to 3,
+            Scribble.SprayHalo to 1,
+            Scribble.StarTag to 1,
+            Scribble.DripSlash to 1,
+            Scribble.DoubleArrow to 4,
+            Scribble.SparkCross to 4,
         )
         for ((kind, atLeast) in leastStrokes) {
             for (seed in 0 until 24) {

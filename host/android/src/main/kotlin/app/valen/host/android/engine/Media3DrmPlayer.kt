@@ -21,7 +21,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.DrmSession
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
@@ -161,12 +165,17 @@ internal class Media3DrmPlayer(
             .setTargetBufferBytes(4 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
-        exo = ExoPlayer.Builder(app)
+        val audioOnlyRenderers = RenderersFactory { h, _, audio, _, _ ->
+            val sink = DefaultAudioSink.Builder(app).setEnableAudioTrackPlaybackParams(true).build()
+            arrayOf(MediaCodecAudioRenderer(app, MediaCodecSelector.DEFAULT, true, h, audio, sink))
+        }
+        exo = ExoPlayer.Builder(app, audioOnlyRenderers)
             .setLooper(handler.looper)
             .setAudioAttributes(MUSIC, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setLoadControl(loadControl)
+            .experimentalSetDynamicSchedulingEnabled(true)
             .build()
         exo.addListener(Events())
     }

@@ -82,6 +82,20 @@ class PlaybackCoordinator(
     val updates: Updates? = null,
     /** External-browser sign-in prompt shown on the desktop while connecting; none on Android/tests. */
     val signInPrompt: StateFlow<SignInPrompt?> = MutableStateFlow(null),
+    /** Optional keyless song/album/artist enrichment catalog (Genius, Wikidata/Wikipedia, Apple editorial). */
+    val trackInfo: TrackInfoCatalog? = null,
+    /** Optional keyless lyrics translator. */
+    val lyricsTranslator: LyricsTranslator? = null,
+    /** Optional AutoEQ headphone database + fitter. */
+    val autoEq: AutoEqCatalog? = null,
+    /** Optional Last.fm / Libre.fm scrobbler. */
+    val scrobble: ScrobbleController? = null,
+    /** Optional safe `.zip` backup/restore controller. */
+    val backup: BackupController? = null,
+    /** Optional FOSS Chromecast / DLNA cast controller. */
+    val cast: CastController? = null,
+    /** Optional lightweight music video resolver for the Immersive Now Playing stage. */
+    val videoResolver: MusicVideoResolver? = null,
 ) {
     /** The playlist the current queue was started from, for the stats; null for anything else. */
     private var playingFrom: String? = null
@@ -107,6 +121,12 @@ class PlaybackCoordinator(
      */
     private var resumeAtMs: Long? = null
     private var sessionSavedAt = 0L
+    private var lastSavedSessionKey: String? = null
+    @Volatile private var foreground = true
+
+    fun setForeground(foreground: Boolean) {
+        this.foreground = foreground
+    }
 
     /** The effects on their way to the player: one apply at a time, the latest wins. */
     private var effectsJob: Job? = null
@@ -181,6 +201,8 @@ class PlaybackCoordinator(
 
     private var lastRaw: PlayerSnapshot? = null
     private var lastRawAt = 0L
+    @Volatile private var crossfadedKey: String? = null
+    private var crossfadeJob: Job? = null
 
     /**
      * The song the service that is starting a new one still showed when it was asked to: its own
@@ -202,6 +224,7 @@ class PlaybackCoordinator(
     @Volatile private var asked: Track? = null
 
     init {
+        syncProviderCrossfade()
         initial.session?.let { saved ->
             val at = saved.index.coerceIn(0, (saved.queue.size - 1).coerceAtLeast(0))
             val song = saved.queue.getOrNull(at)
@@ -254,6 +277,9 @@ class PlaybackCoordinator(
                             // (Spotify reports an end once its page is already on another song).
                             val ended = event.key ?: provider.player.value?.track?.key
                             val current = _queue.value.getOrNull(_index.value)
+                            if (ended != null && crossfadedKey == ended && crossfadeJob?.isActive == true) {
+                                return@collect
+                            }
                             val endedTrack = provider.player.value?.track
                             val sameRecording = current != null && endedTrack != null &&
                                 endedTrack.provider == current.provider &&
@@ -296,7 +322,7 @@ class PlaybackCoordinator(
                     while (tickerWake.tryReceive().isSuccess) { /* drain coalesced wakes */ }
                     withTimeoutOrNull(5_000L) { tickerWake.receive() }
                 } else {
-                    delay(250)
+                    delay(if (foreground) 250L else 1_500L)
                 }
                 (_sleep.value as? SleepTimer.At)?.let { timer ->
                     if (clock() >= timer.endsAt) {
@@ -334,9 +360,55 @@ class PlaybackCoordinator(
                 ) {
                     stats.count(heard, (now - lastTickAt).coerceIn(0, 2_000), playingFrom, queueGenerated || heard.key in offered)
                 }
+                scrobble?.onPlaybackState(
+                    track = asShown(heard),
+                    isPlaying = raw.isPlaying && !raw.isBuffering,
+                    positionMs = position,
+                    privateMode = _settings.value.privateMode,
+                )
                 lastTickAt = now
+                // Opt-in crossfade / DJ Crossmix: start the next track before the current one ends.
+                val curShown = asShown(heard)
+                val mode = _settings.value.effectiveCrossfadeMode()
+                val cfMs = _settings.value.effectiveCrossfadeMs()
+                if (curShown != null && raw.isPlaying && !raw.isBuffering && cfMs > 0 &&
+                    _settings.value.repeat != RepeatMode.ONE && _sleep.value != SleepTimer.EndOfSong &&
+                    lent == null
+                ) {
+                    val (nextIdx, nextTrack) = synchronized(queueLock) {
+                        val list = _queue.value
+                        val curIdx = _index.value
+                        val ni = when {
+                            curIdx + 1 in list.indices -> curIdx + 1
+                            _settings.value.repeat == RepeatMode.ALL && list.size > 1 -> 0
+                            else -> -1
+                        }
+                        ni to (if (ni >= 0) list[ni] else null)
+                    }
+                    if (nextTrack != null) {
+                        val dur = raw.durationMs.takeIf { it > 0 } ?: curShown.durationMs
+                        val plan = CrossmixPlanner.plan(
+                            current = curShown.copy(durationMs = dur),
+                            next = nextTrack,
+                            crossfadeMs = cfMs,
+                            crossmix = mode == CrossfadeMode.CROSSMIX,
+                            preserveGaplessAlbums = _settings.value.crossfadeGaplessAlbums,
+                        )
+                        if (crossfadedKey == curShown.key && position < plan.startFadeOutAtMs - 2_000L) {
+                            crossfadedKey = null
+                        }
+                        val leadMs = if (nextTrack.provider == ProviderId.LOCAL || isKept(nextTrack)) 250L else 1_500L
+                        if (crossfadedKey != curShown.key && plan.overlapMs > 0 &&
+                            position >= (plan.startFadeOutAtMs - leadMs).coerceAtLeast(0L)
+                        ) {
+                            crossfadedKey = curShown.key
+                            crossfadeJob?.cancel()
+                            crossfadeJob = scope.launch { crossfadeToIndex(nextIdx, plan.overlapMs) }
+                        }
+                    }
+                }
                 // The place in the song reaches disk now and then, so a crash loses seconds, not the song.
-                if (raw.isPlaying && now - sessionSavedAt >= SESSION_SAVE_MS) saveSession()
+                if (raw.isPlaying && now - sessionSavedAt >= SESSION_SAVE_MS) saveSession(positionOnly = true)
             }
         }
     }
@@ -501,7 +573,14 @@ class PlaybackCoordinator(
         stats.clear()
     }
 
-    fun setOnboarded(done: Boolean = true) = updateSettings { it.copy(onboarded = done) }
+    fun setOnboarded(done: Boolean = true) = updateSettings {
+        it.copy(
+            onboarded = done,
+            lastSeenVersion = if (done) (it.lastSeenVersion ?: version) else null,
+        )
+    }
+
+    fun markVersionSeen(seen: String = version) = updateSettings { it.copy(lastSeenVersion = seen) }
 
     fun setFavourites(artists: List<String>, songs: List<Track>) =
         updateSettings { it.copy(favouriteArtists = artists.distinctBy(Taste::artistKey).take(50), favouriteSongs = songs.distinctBy { s -> s.key }.take(50)) }
@@ -1135,7 +1214,7 @@ class PlaybackCoordinator(
      * paused, where it was left. Called on every change of queue or song, on pause, now and then
      * while playing, and by the platform as the app closes.
      */
-    fun saveSession() {
+    fun saveSession(positionOnly: Boolean = false) {
         // While the player is lent, the session on disk stays the person's own.
         if (lent != null) return
         sessionSavedAt = clock()
@@ -1151,10 +1230,19 @@ class PlaybackCoordinator(
             offered = list.mapNotNull { t -> t.key.takeIf { it in offered } }.distinct(),
             routed = pendingRoute.toMap(),
         )
+        val key = session?.let { s ->
+            "${s.index}:${s.from}:${s.generated}:${s.queue.size}:${s.queue.hashCode()}:${s.unshuffled?.size}:${s.routed.size}"
+        }
+        if (positionOnly && session != null && key == lastSavedSessionKey) {
+            settingsStore.savePosition(session.index, session.positionMs)
+            return
+        }
+        lastSavedSessionKey = key
         synchronized(settingsLock) {
             latestSession = session
             settingsStore.save(_settings.value.copy(session = session))
         }
+        if (session != null) settingsStore.savePosition(session.index, session.positionMs)
     }
 
     /** Flushes any pending async settings/session writes to disk. */
@@ -1204,6 +1292,41 @@ class PlaybackCoordinator(
         job?.join()
     }
 
+    /**
+     * Switches the currently playing track to [target] at the current playback position,
+     * matching it before interrupting playback.
+     */
+    suspend fun switchPlaybackSource(target: ProviderId) {
+        val current = synchronized(queueLock) {
+            _queue.value.getOrNull(_index.value) ?: _snapshot.value?.track
+        } ?: return
+        if (current.provider == target && _active.value == target) return
+        val targetUsable = if (target == ProviderId.LOCAL) byId[ProviderId.LOCAL] != null else canUseProvider(target)
+        if (!targetUsable) {
+            say(if (target !in byId) "${target.label} is not available" else "Sign in to ${target.label} to play through it")
+            return
+        }
+        val matched = matchOn(current, target)
+        if (matched == null) {
+            say("Not found on ${target.label}: ${current.title}")
+            return
+        }
+        val resumeMs = _snapshot.value?.positionMs?.coerceAtLeast(0L) ?: 0L
+        val job = commands.withLock {
+            synchronized(queueLock) {
+                val list = _queue.value
+                val curIdx = _index.value.takeIf { it in list.indices && list[it].key == current.key }
+                    ?: list.indexOfFirst { it.key == current.key }
+                if (curIdx !in list.indices) return@synchronized null
+                _queue.value = list.toMutableList().also { it[curIdx] = matched }
+                unshuffled = unshuffled?.map { if (it.key == current.key) matched else it }
+                pendingRoute.remove(current.key)
+                begin(curIdx, startMs = resumeMs)
+            }
+        }
+        job?.join()
+    }
+
     /** Whether [id] can play right now (either signed-out capable or connected). */
     fun canUseProvider(id: ProviderId): Boolean =
         byId[id]?.let { it.playsSignedOut || it.session.value is SessionState.Connected } == true
@@ -1233,7 +1356,9 @@ class PlaybackCoordinator(
             artworkUrl = best.artworkUrl ?: track.artworkUrl,
             album = best.album ?: track.album,
         )
-        synchronized(crossMatches) { crossMatches[key] = enriched }
+        if (enriched != null) {
+            synchronized(crossMatches) { crossMatches[key] = enriched }
+        }
         return enriched
     }
 
@@ -1328,7 +1453,7 @@ class PlaybackCoordinator(
                     byId.values.filter { it.id != playTarget.id }.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
                     try {
                         playTarget.setVolume(_settings.value.volume)
-                        if (playTarget.effectSupport == EffectSupport.Full) runCatching { playTarget.setEffects(_settings.value.sound.effective()) }
+                        if (playTarget.effectSupport == EffectSupport.Full) runCatching { playTarget.setEffects(effectiveSoundFor(matched)) }
                         if (gen != startGen) return@withLock
                         playTarget.play(matched, startMs)
                     } catch (e: CancellationException) {
@@ -1378,6 +1503,8 @@ class PlaybackCoordinator(
             )
         saveSession()
         lastRaw = null
+        crossfadedKey = null
+        crossfadeJob?.cancel()
         startJob?.cancel()
         prepareJob?.cancel()
         val job = scope.launch {
@@ -1386,7 +1513,7 @@ class PlaybackCoordinator(
                 byId.values.filter { it.id != target.id }.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
                 try {
                     target.setVolume(_settings.value.volume)
-                    if (target.effectSupport == EffectSupport.Full) runCatching { target.setEffects(_settings.value.sound.effective()) }
+                    if (target.effectSupport == EffectSupport.Full) runCatching { target.setEffects(effectiveSoundFor(track)) }
                     if (gen != startGen) return@withLock
                     target.play(track, startMs)
                 } catch (e: CancellationException) {
@@ -1579,6 +1706,67 @@ class PlaybackCoordinator(
         }
     }
 
+    private suspend fun crossfadeToIndex(at: Int, overlapMs: Int) {
+        val nextTrack = synchronized(queueLock) {
+            _queue.value.getOrNull(at) ?: return
+        }
+        val target = targetFor(nextTrack) ?: return
+        if (!canPlayNow(nextTrack)) return
+        val oldTarget = _active.value?.let { byId[it] }
+        val prevTrack = _snapshot.value?.track
+        val gen = ++startGen
+        synchronized(queueLock) {
+            _index.value = at
+            staleKey = target.player.value?.track?.key?.takeIf { it != nextTrack.key }
+            asked = nextTrack
+            staleSince = clock()
+            _active.value = target.id
+            _settings.update { it.copy(lastProvider = nextTrack.provider) }
+            _snapshot.value = PlayerSnapshot(
+                track = nextTrack,
+                isPlaying = true,
+                isBuffering = true,
+                positionMs = 0L,
+                durationMs = nextTrack.durationMs,
+                volume = _settings.value.volume,
+            )
+            saveSession()
+        }
+        lastRaw = null
+        startJob?.cancel()
+        prepareJob?.cancel()
+        starting.withLock {
+            if (gen != startGen) return@withLock
+            val others = byId.values.filter { it.id != target.id }
+            if (oldTarget != null && oldTarget.id != target.id) {
+                scope.launch {
+                    delay(overlapMs.toLong())
+                    if (gen == startGen) withTimeoutOrNull(1_500L) { runCatching { oldTarget.stop() } }
+                }
+            } else {
+                others.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
+            }
+            try {
+                target.setVolume(_settings.value.volume)
+                val nextEffects = effectiveSoundFor(nextTrack)
+                val currentEffects = effectiveSoundFor(oldTarget?.player?.value?.track ?: prevTrack)
+                if (target.effectSupport == EffectSupport.Full && nextEffects != currentEffects) {
+                    runCatching { target.setEffects(nextEffects) }
+                }
+                if (gen != startGen) return@withLock
+                target.crossfadeTo(nextTrack, overlapMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (gen == startGen) {
+                    say(e.message ?: "${nextTrack.provider.label} could not play this")
+                    moveOnAfterFailure(gen)
+                }
+            }
+        }
+        if (gen == startGen) prepareNext(gen)
+    }
+
     /** Songs warmed lately, by key, with when: each is looked up at most once in [WARM_KEEP_MS]. */
     private val warmed = LinkedHashMap<String, Long>()
     private var warmJob: Job? = null
@@ -1666,10 +1854,30 @@ class PlaybackCoordinator(
         job?.join()
     }
 
+    private fun shouldBlendSkip(): Int {
+        val cfMs = _settings.value.effectiveCrossfadeMs()
+        if (cfMs <= 0 || lent != null) return 0
+        val snap = _snapshot.value ?: return 0
+        return if (snap.isPlaying && !snap.isBuffering) minOf(cfMs, 3_000) else 0
+    }
+
+    private fun canBlendTo(track: Track?): Boolean =
+        track != null && pendingRoute[track.key] == null && canPlayNow(track)
+
     suspend fun skipTo(position: Int) {
         val job = commands.withLock {
             synchronized(queueLock) {
-                if (position in _queue.value.indices) begin(position) else null
+                val list = _queue.value
+                if (position !in list.indices) return@synchronized null
+                val blendMs = if (position != _index.value) shouldBlendSkip() else 0
+                if (blendMs > 0 && canBlendTo(list[position])) {
+                    crossfadedKey = _snapshot.value?.track?.key
+                    crossfadeJob?.cancel()
+                    crossfadeJob = scope.launch { crossfadeToIndex(position, blendMs) }
+                    crossfadeJob
+                } else {
+                    begin(position)
+                }
             }
         }
         job?.join()
@@ -1741,9 +1949,22 @@ class PlaybackCoordinator(
             return begin(_index.value)
         }
         val next = _index.value + 1
+        val blendMs = if (!auto && !failed) shouldBlendSkip() else 0
         if (next in _queue.value.indices && _queue.value.drop(next).any(::canPlayInQueue)) {
+            if (blendMs > 0 && canBlendTo(_queue.value[next])) {
+                crossfadedKey = leaving?.key
+                crossfadeJob?.cancel()
+                crossfadeJob = scope.launch { crossfadeToIndex(next, blendMs) }
+                return crossfadeJob
+            }
             return begin(next, skipUnplayable = true)
         } else if (_settings.value.repeat != RepeatMode.OFF && _queue.value.any(::canPlayInQueue)) {
+            if (blendMs > 0 && canBlendTo(_queue.value.firstOrNull())) {
+                crossfadedKey = leaving?.key
+                crossfadeJob?.cancel()
+                crossfadeJob = scope.launch { crossfadeToIndex(0, blendMs) }
+                return crossfadeJob
+            }
             return begin(0, skipUnplayable = true)
         } else {
             // The end of the queue, unless songs like it are there to go on with.
@@ -1788,10 +2009,31 @@ class PlaybackCoordinator(
         val job = commands.withLock {
             synchronized(queueLock) {
                 val snap = _snapshot.value
+                val blendMs = shouldBlendSkip()
                 when {
                     snap != null && snap.positionMs > 3_000 -> null
-                    _index.value > 0 -> begin(_index.value - 1)
-                    _settings.value.repeat == RepeatMode.ALL && _queue.value.size > 1 -> begin(_queue.value.lastIndex)
+                    _index.value > 0 -> {
+                        val prevIdx = _index.value - 1
+                        if (blendMs > 0 && canBlendTo(_queue.value.getOrNull(prevIdx))) {
+                            crossfadedKey = snap?.track?.key
+                            crossfadeJob?.cancel()
+                            crossfadeJob = scope.launch { crossfadeToIndex(prevIdx, blendMs) }
+                            crossfadeJob
+                        } else {
+                            begin(prevIdx)
+                        }
+                    }
+                    _settings.value.repeat == RepeatMode.ALL && _queue.value.size > 1 -> {
+                        val lastIdx = _queue.value.lastIndex
+                        if (blendMs > 0 && canBlendTo(_queue.value.getOrNull(lastIdx))) {
+                            crossfadedKey = snap?.track?.key
+                            crossfadeJob?.cancel()
+                            crossfadeJob = scope.launch { crossfadeToIndex(lastIdx, blendMs) }
+                            crossfadeJob
+                        } else {
+                            begin(lastIdx)
+                        }
+                    }
                     else -> null
                 }.also { if (it == null) shouldRestart = true }
             }
@@ -1966,6 +2208,18 @@ class PlaybackCoordinator(
         _sleep.value = null
     }
 
+    /** Nudges an active timed sleep timer by [deltaMs] (e.g. ±60 000 ms), cancelling if <= 0. */
+    fun nudgeSleep(deltaMs: Long) {
+        val current = _sleep.value as? SleepTimer.At ?: return
+        val nextEnds = current.endsAt + deltaMs
+        if (nextEnds <= clock()) {
+            _sleep.value = null
+        } else {
+            val mins = ((nextEnds - clock()) / 60_000L).toInt().coerceAtLeast(1)
+            _sleep.value = SleepTimer.At(endsAt = nextEnds, minutes = mins)
+        }
+    }
+
     /** What is left on a timed sleep timer, in ms; null for none or the end of the song. */
     fun sleepRemainingMs(): Long? = (_sleep.value as? SleepTimer.At)?.let { (it.endsAt - clock()).coerceAtLeast(0) }
 
@@ -1984,6 +2238,61 @@ class PlaybackCoordinator(
     /** Settings → Test: the "Your week" card at any time, not only at the end of the week. */
     fun setRecapAlways(on: Boolean) = updateSettings { it.copy(recapAlways = on) }
 
+    fun setCrossfadeMode(mode: CrossfadeMode) {
+        updateSettings {
+            val ms = when (mode) {
+                CrossfadeMode.OFF -> 0
+                CrossfadeMode.AUTO -> 5_000
+                CrossfadeMode.MANUAL -> it.crossfadeMs.takeIf { m -> m > 0 }?.coerceIn(1_000, 12_000) ?: 5_000
+                CrossfadeMode.CROSSMIX -> it.crossfadeMs.takeIf { m -> m > 0 }?.coerceIn(2_000, 12_000) ?: 6_000
+            }
+            it.copy(
+                crossfadeMode = mode,
+                crossmix = (mode == CrossfadeMode.CROSSMIX),
+                crossfadeMs = ms,
+            )
+        }
+        syncProviderCrossfade()
+    }
+
+    fun setCrossfadeMs(ms: Int) {
+        val clamped = ms.coerceIn(0, 12_000)
+        updateSettings {
+            val nextMode = when {
+                clamped == 0 -> CrossfadeMode.OFF
+                it.effectiveCrossfadeMode() == CrossfadeMode.CROSSMIX -> CrossfadeMode.CROSSMIX
+                else -> CrossfadeMode.MANUAL
+            }
+            it.copy(
+                crossfadeMs = clamped,
+                crossfadeMode = nextMode,
+                crossmix = (nextMode == CrossfadeMode.CROSSMIX),
+            )
+        }
+        syncProviderCrossfade()
+    }
+
+    fun setCrossfadeGaplessAlbums(on: Boolean) = updateSettings { it.copy(crossfadeGaplessAlbums = on) }
+
+    fun setColorPreset(preset: ColorPreset) = updateSettings { it.copy(colorPreset = preset) }
+
+    fun setNowPlayingStyle(style: NowPlayingStyle) = updateSettings { it.copy(nowPlayingStyle = style) }
+
+    fun setNowPlayingMusicVideo(on: Boolean) = updateSettings { it.copy(nowPlayingMusicVideo = on) }
+
+    fun setCrossmix(on: Boolean) {
+        updateSettings {
+            val nextMode = if (on) CrossfadeMode.CROSSMIX else if (it.crossfadeMs > 0) CrossfadeMode.MANUAL else CrossfadeMode.OFF
+            it.copy(crossmix = on, crossfadeMode = nextMode)
+        }
+        syncProviderCrossfade()
+    }
+
+    private fun syncProviderCrossfade() {
+        val ms = _settings.value.effectiveCrossfadeMs()
+        byId.values.forEach { runCatching { it.setCrossfadeMs(ms) } }
+    }
+
     /** Whether the library keeps the automatic "Offline" list. */
     fun setOfflineList(on: Boolean) = updateSettings { it.copy(offlineList = on) }
 
@@ -1999,6 +2308,66 @@ class PlaybackCoordinator(
 
     /** Whether sung words and lines move (rise, ripple, pour), or simply light up. */
     fun setLyricsMotion(on: Boolean) = updateSettings { it.copy(lyricsMotion = on) }
+
+    /** In-app animation speed multiplier (0 = off, 0.5..2.0 = scale). */
+    fun setMotionSpeed(speed: Float) = updateSettings { it.copy(motionSpeed = speed.coerceIn(0f, 2f)) }
+
+    /** Whether heavy per-element blur (lyrics depth-of-field) is active independently of glass chrome. */
+    fun setElementBlur(on: Boolean) = updateSettings { it.copy(elementBlur = on) }
+
+    /** Per-recording lyrics offset in ms, bounded to ±10 s and capped to recent 500 entries. */
+    fun setLyricsOffset(track: Track, offsetMs: Long) {
+        val k = recordingKey(track.title, track.artist)
+        val clamped = offsetMs.coerceIn(-10_000L, 10_000L)
+        updateSettings { s ->
+            val next = LinkedHashMap(s.lyricsOffsetsMs)
+            if (clamped == 0L) next.remove(k) else next[k] = clamped
+            while (next.size > 500) next.remove(next.keys.first())
+            s.copy(lyricsOffsetsMs = next)
+        }
+    }
+
+    fun lyricsOffsetFor(track: Track): Long =
+        _settings.value.lyricsOffsetsMs[recordingKey(track.title, track.artist)] ?: 0L
+
+    fun setLyricsTranslateLang(lang: String?) = updateSettings { it.copy(lyricsTranslateLang = lang?.takeIf { l -> l.isNotBlank() }) }
+
+    fun setSongTuning(track: Track, tuning: SongTuning?) {
+        val k = recordingKey(track.title, track.artist)
+        updateSettings { s ->
+            val next = LinkedHashMap(s.songTunings)
+            if (tuning == null) next.remove(k) else next[k] = tuning
+            while (next.size > 500) next.remove(next.keys.first())
+            s.copy(songTunings = next)
+        }
+        val current = nowPlaying.value?.track
+        if (current != null && recordingKey(current.title, current.artist) == k) {
+            val id = _active.value ?: return
+            val provider = byId[id] ?: return
+            if (provider.effectSupport == EffectSupport.Full) {
+                scope.launch { runCatching { provider.setEffects(effectiveSoundFor(current)) } }
+            }
+        }
+    }
+
+    fun songTuningFor(track: Track): SongTuning? =
+        _settings.value.songTunings[recordingKey(track.title, track.artist)]
+
+    fun effectiveSoundFor(track: Track?): SoundEffects {
+        val base = _settings.value.sound
+        val tuning = track?.let { songTuningFor(it) } ?: return base.effective()
+        val preset = tuning.parametricPreset?.let { name ->
+            _settings.value.parametricEqLibrary.presets[name]
+                ?: ParametricPresets.all.firstOrNull { it.name == name }
+        }
+        val tuned = base.copy(
+            on = true,
+            speed = tuning.speed,
+            pitch = tuning.pitch,
+            vinyl = tuning.vinyl,
+        ).let { if (preset != null) preset.applyTo(it) else it }
+        return tuned.effective()
+    }
 
     /** Whether Valen looks for updates, and takes test builds. */
     fun setUpdates(change: (UpdatePrefs) -> UpdatePrefs) = updateSettings { it.copy(updates = change(it.updates)) }

@@ -74,6 +74,37 @@ class YoutubeAudio(
         )
     }
 
+    /** Resolves [videoId], or falls back to an alternate audio upload when unavailable/age-gated. */
+    suspend fun resolveOrFallback(
+        videoId: String,
+        title: String?,
+        artist: String?,
+        quality: AudioQuality,
+    ): ResolvedStream {
+        return try {
+            resolve(videoId, quality)
+        } catch (primary: IllegalStateException) {
+            if (title.isNullOrBlank()) throw primary
+            val altId = findAlternateUpload(videoId, title, artist.orEmpty()) ?: throw primary
+            resolve(altId, quality)
+        }
+    }
+
+    private suspend fun findAlternateUpload(skipId: String, title: String, artist: String): String? = withContext(Dispatchers.IO) {
+        init()
+        runCatching {
+            val service = ServiceList.YouTube
+            val query = listOf(artist, title, "audio").filter { it.isNotBlank() }.joinToString(" ")
+            val search = service.getSearchExtractor(query)
+            search.fetchPage()
+            search.initialPage.items.firstNotNullOfOrNull { item ->
+                val url = item.url ?: return@firstNotNullOfOrNull null
+                val id = service.streamLHFactory.getId(url)
+                id.takeIf { it.isNotBlank() && it != skipId }
+            }
+        }.getOrNull()
+    }
+
     /**
      * AUTO keeps to MP4/AAC (the most predictable to seek), HIGH takes the largest bitrate of any
      * format, STANDARD the smallest.

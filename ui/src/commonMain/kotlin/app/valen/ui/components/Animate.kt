@@ -149,7 +149,16 @@ fun Modifier.cardTransform(seed: Int, source: MutableInteractionSource): Modifie
  */
 @Composable
 fun Modifier.tilt(): Modifier {
-    if (LocalReducedMotion.current || LocalChrome.current.compact) return this
+    val reduced = LocalReducedMotion.current
+    if (reduced) return this
+    if (LocalChrome.current.compact) {
+        val (gx, gy) = rememberGyroTilt(enabled = true)
+        return this.graphicsLayer {
+            rotationY = gx * Motion.TiltDegrees
+            rotationX = -gy * Motion.TiltDegrees
+            cameraDistance = 14f * density
+        }
+    }
     val scope = rememberCoroutineScope()
     val x = remember { Animatable(0f) }
     val y = remember { Animatable(0f) }

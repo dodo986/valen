@@ -310,7 +310,6 @@ fun SearchScreen(
                                 seed = (release.key + release.artist).hashCode(),
                                 artwork = release.artworkUrl,
                                 title = release.title,
-                                // The artist first: a search finds the same title by several.
                                 detail = listOfNotNull(
                                     release.artist.takeIf { it.isNotBlank() },
                                     release.kind.takeIf { it != ReleaseKind.ALBUM }?.label,

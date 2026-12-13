@@ -208,6 +208,8 @@ class SoundcloudNativeProvider(
 
     override suspend fun play(track: Track, startMs: Long) = playback.play(track, startMs)
 
+    override suspend fun crossfadeTo(track: Track, durationMs: Int) = playback.crossfadeTo(track, durationMs)
+
     override suspend fun pause() = playback.pause()
 
     override suspend fun resume() = playback.resume()

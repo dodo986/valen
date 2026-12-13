@@ -56,13 +56,24 @@ class ExoStreamCache(
 
     /** Reads what is kept, keeps what it reads; [headers] go with every request to the network. */
     fun dataSources(headers: Map<String, String>): CacheDataSource.Factory =
+        dataSources(DefaultDataSource.Factory(app, OkHttpDataSource.Factory(http).setDefaultRequestProperties(headers)))
+
+    /** Reads what is kept, keeps what it reads, using a shared [upstream] factory. */
+    fun dataSources(upstream: androidx.media3.datasource.DataSource.Factory): CacheDataSource.Factory =
         CacheDataSource.Factory()
             .setCache(cache)
-            .setUpstreamDataSourceFactory(
-                DefaultDataSource.Factory(app, OkHttpDataSource.Factory(http).setDefaultRequestProperties(headers)),
-            )
+            .setUpstreamDataSourceFactory(upstream)
             // A damaged span is read from the network instead of failing the song.
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    /** Drops partial cached bytes when the expected stream length changed (e.g. quality switch). */
+    fun dropIfStale(key: String, expectedBytes: Long) {
+        if (expectedBytes <= 0L) return
+        val known = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        if (known > 0L && known != expectedBytes) {
+            runCatching { cache.removeResource(key) }
+        }
+    }
 
     override fun offline(key: String): ResolvedStream? {
         val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))

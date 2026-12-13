@@ -14,6 +14,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -76,6 +78,9 @@ class ExoAudioPlayer(
     private val processor = DspProcessor(dsp)
 
     private val _state = MutableStateFlow(AudioState())
+    private var rampJob: Job? = null
+    private var fadingOut: ExoPlayer? = null
+    private var crossfadeJob: Job? = null
     override val state: StateFlow<AudioState> = _state.asStateFlow()
     override val canSeek: Boolean = true
     override val takesEffects: Boolean = true
@@ -83,6 +88,7 @@ class ExoAudioPlayer(
     // Main thread only.
     private var exo: ExoPlayer? = null
     private var stream: ResolvedStream? = null
+    private var nextStream: ResolvedStream? = null
     private var error: String? = null
     private var started = false
     private var bufferingSince = 0L
@@ -90,6 +96,21 @@ class ExoAudioPlayer(
     private var ticker: Job? = null
     private var volume = 1f
     private var params = PlaybackParameters.DEFAULT
+    private var lastEffects = SoundEffects.FLAT
+    @Volatile private var foreground = true
+
+    private val dynamicHeaders = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val sharedMediaFactory by lazy {
+        val httpFactory = OkHttpDataSource.Factory(http)
+        val upstream = DataSource.Factory {
+            val base = httpFactory.createDataSource()
+            dynamicHeaders.forEach { (k, v) -> base.setRequestProperty(k, v) }
+            base
+        }
+        val data: DataSource.Factory = songs?.dataSources(upstream)
+            ?: DefaultDataSource.Factory(app, upstream)
+        DefaultMediaSourceFactory(data)
+    }
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -99,6 +120,29 @@ class ExoAudioPlayer(
             if (player.playbackState == Player.STATE_READY) { opened?.complete(null); opened = null }
             if (player.isPlaying) started = true
             emit()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                val queued = nextStream ?: return
+                nextStream = null
+                stream = queued
+                error = null
+                started = true
+                bufferingSince = 0L
+                dsp.setTrackLoudness(queued.loudnessDb)
+                emit()
+            }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            val p = exo ?: return
+            if (p.playbackState == Player.STATE_READY && !tracks.isEmpty && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO, true)) {
+                error = "Unsupported audio format"
+                opened?.complete(error)
+                opened = null
+                emit()
+            }
         }
 
         override fun onPlayerError(e: PlaybackException) {
@@ -116,8 +160,20 @@ class ExoAudioPlayer(
     private fun build(): ExoPlayer {
         // Audio only: one renderer, whose sink runs Valen's effects first.
         val renderers = RenderersFactory { handler, _, audio, _, _ ->
-            val sink = DefaultAudioSink.Builder(app).setAudioProcessors(arrayOf<AudioProcessor>(processor)).build()
-            arrayOf(MediaCodecAudioRenderer(app, MediaCodecSelector.DEFAULT, handler, audio, sink))
+            val sink = DefaultAudioSink.Builder(app)
+                .setEnableAudioTrackPlaybackParams(true)
+                .setAudioProcessors(arrayOf<AudioProcessor>(processor))
+                .build()
+            arrayOf(
+                MediaCodecAudioRenderer(
+                    app,
+                    MediaCodecSelector.DEFAULT,
+                    /* enableDecoderFallback = */ true,
+                    handler,
+                    audio,
+                    sink,
+                ),
+            )
         }
         val attributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -135,12 +191,29 @@ class ExoAudioPlayer(
             .setAudioAttributes(attributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .experimentalSetDynamicSchedulingEnabled(true)
             .build()
             .also {
                 it.addListener(listener)
                 it.volume = volume
                 it.playbackParameters = params
+                applyOffloadPreference(it, lastEffects.isFlat)
+                it.skipSilenceEnabled = lastEffects.skipSilence
             }
+    }
+
+    private fun applyOffloadPreference(p: ExoPlayer, allowOffload: Boolean) {
+        val mode = if (allowOffload) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        }
+        val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(mode)
+            .build()
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setAudioOffloadPreferences(prefs)
+            .build()
     }
 
     private fun emit() {
@@ -176,21 +249,36 @@ class ExoAudioPlayer(
         ticker = scope.launch(Dispatchers.Main.immediate) {
             while (isActive && stream != null) {
                 emit()
-                delay(if (exo?.playWhenReady == true) TICK_MS else IDLE_TICK_MS)
+                val step = when {
+                    exo?.playWhenReady != true -> IDLE_TICK_MS
+                    !foreground -> BACKGROUND_TICK_MS
+                    else -> TICK_MS
+                }
+                delay(step)
             }
         }
     }
 
+    override fun setForeground(foreground: Boolean) {
+        this.foreground = foreground
+    }
+
     override suspend fun play(stream: ResolvedStream, startMs: Long) {
         val wait = onMain {
+            rampJob?.cancel()
+            rampJob = null
+            releaseFadingOut()
             val p = player()
+            p.volume = volume
             opened?.complete(null)
             val ready = CompletableDeferred<String?>()
             opened = ready
             this.stream = stream
+            this.nextStream = null
             error = null
             started = false
             bufferingSince = 0L
+            dsp.setTrackLoudness(stream.loudnessDb)
             android.util.Log.d(TAG, "opening ${Uri.parse(stream.url).host} at $startMs ms" + if (isHls(stream.url)) " (HLS)" else "")
             p.setMediaSource(source(stream), startMs.coerceAtLeast(0L))
             p.playWhenReady = true
@@ -203,37 +291,166 @@ class ExoAudioPlayer(
         if (failure != null) throw IllegalStateException(failure)
     }
 
+    override suspend fun crossfadeTo(stream: ResolvedStream, durationMs: Int) {
+        if (durationMs <= 0) {
+            play(stream, 0L)
+            return
+        }
+        val wait = onMain {
+            val old = exo
+            if (old == null || !old.playWhenReady) {
+                return@onMain null
+            }
+            rampJob?.cancel()
+            rampJob = null
+            releaseFadingOut()
+
+            old.removeListener(listener)
+            if (old.mediaItemCount > 1) {
+                old.removeMediaItems(1, old.mediaItemCount)
+            }
+            fadingOut = old
+            exo = null
+
+            val nextPlayer = build()
+            exo = nextPlayer
+            opened?.complete(null)
+            val ready = CompletableDeferred<String?>()
+            opened = ready
+            this.stream = stream
+            this.nextStream = null
+            error = null
+            started = false
+            bufferingSince = 0L
+            dsp.setTrackLoudness(stream.loudnessDb)
+            nextPlayer.volume = 0f
+            nextPlayer.setMediaSource(source(stream), 0L)
+            nextPlayer.playWhenReady = true
+            nextPlayer.prepare()
+            emit()
+            tick()
+
+            val totalMs = durationMs.coerceIn(200, 12_000).toLong()
+            crossfadeJob = scope.launch(Dispatchers.Main) {
+                try {
+                    val waitCap = minOf(totalMs / 2L, 2_500L)
+                    val waitStart = System.currentTimeMillis()
+                    while (exo === nextPlayer && nextPlayer.playbackState != Player.STATE_READY &&
+                        System.currentTimeMillis() - waitStart < waitCap
+                    ) {
+                        delay(25L)
+                    }
+                    val remaining = if (old.duration > 0L) (old.duration - old.currentPosition).coerceAtLeast(250L) else totalMs
+                    val effectiveMs = minOf(totalMs, remaining).coerceAtLeast(200L)
+                    val startAt = System.currentTimeMillis()
+                    while (true) {
+                        val elapsed = (System.currentTimeMillis() - startAt).coerceAtLeast(0L)
+                        val t = (elapsed.toFloat() / effectiveMs.toFloat()).coerceIn(0f, 1f)
+                        val angle = t * (Math.PI / 2.0)
+                        val targetVol = volume
+                        old.volume = (targetVol * kotlin.math.cos(angle)).toFloat()
+                        if (exo === nextPlayer) {
+                            nextPlayer.volume = (targetVol * kotlin.math.sin(angle)).toFloat()
+                        }
+                        if (t >= 1f) break
+                        delay(40L)
+                    }
+                } finally {
+                    runCatching { old.stop() }
+                    runCatching { old.release() }
+                    if (fadingOut === old) fadingOut = null
+                    if (exo === nextPlayer) nextPlayer.volume = volume
+                }
+            }
+            ready
+        }
+        if (wait == null) {
+            play(stream, 0L)
+            return
+        }
+        val failure = withTimeoutOrNull(OPEN_WAIT_MS) { wait.await() }
+        if (failure != null) throw IllegalStateException(failure)
+    }
+
+    private fun releaseFadingOut() {
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        fadingOut?.let { old ->
+            runCatching { old.stop() }
+            runCatching { old.release() }
+        }
+        fadingOut = null
+    }
+
+    override suspend fun prepareNext(stream: ResolvedStream) {
+        onMain {
+            val p = exo ?: return@onMain
+            if (this.stream == null || isHls(stream.url)) return@onMain
+            nextStream = stream
+            if (p.mediaItemCount > 1) {
+                p.removeMediaItems(1, p.mediaItemCount)
+            }
+            p.addMediaSource(source(stream))
+        }
+    }
+
     private fun source(stream: ResolvedStream) = run {
+        dynamicHeaders.clear()
+        dynamicHeaders.putAll(stream.headers)
         val hls = isHls(stream.url)
         val key = stream.cacheKey?.takeIf { songs != null && !hls }
-        // Through the song cache when the song may be kept (and to read a kept one); a plain
-        // network (or file) source otherwise.
-        val data: DataSource.Factory = if (key != null) songs!!.dataSources(stream.headers)
-        else DefaultDataSource.Factory(app, OkHttpDataSource.Factory(http).setDefaultRequestProperties(stream.headers))
         val uri = if (stream.url.startsWith("/")) Uri.fromFile(java.io.File(stream.url)) else Uri.parse(stream.url)
         val item = MediaItem.Builder().setUri(uri)
         // SoundCloud's segmented streams are HLS playlists; the factory tells the rest by itself.
         if (hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
         if (key != null) item.setCustomCacheKey(key)
-        DefaultMediaSourceFactory(data).createMediaSource(item.build())
+        sharedMediaFactory.createMediaSource(item.build())
     }
 
     override suspend fun pause() = onMain {
-        exo?.playWhenReady = false
-        emit()
+        releaseFadingOut()
+        val p = exo ?: return@onMain
+        rampJob?.cancel()
+        if (p.playWhenReady && p.volume > 0.02f) {
+            val startVol = p.volume
+            rampJob = scope.launch(Dispatchers.Main) {
+                for (step in 1..6) {
+                    delay(20L)
+                    p.volume = startVol * (1f - step / 6f)
+                }
+                p.playWhenReady = false
+                p.volume = volume
+                emit()
+            }
+        } else {
+            p.playWhenReady = false
+            p.volume = volume
+            emit()
+        }
     }
 
     override suspend fun resume() = onMain {
         val p = exo ?: return@onMain
         if (stream == null) return@onMain
+        rampJob?.cancel()
         // After a failure the player sits idle: it is prepared again where it was.
         if (p.playbackState == Player.STATE_IDLE) { error = null; p.prepare() }
+        val target = volume
+        p.volume = 0f
         p.playWhenReady = true
         emit()
         tick()
+        rampJob = scope.launch(Dispatchers.Main) {
+            for (step in 1..6) {
+                delay(20L)
+                p.volume = target * (step / 6f)
+            }
+            p.volume = volume
+        }
     }
 
     override suspend fun seek(positionMs: Long) = onMain {
+        releaseFadingOut()
         val p = exo ?: return@onMain
         if (stream == null) return@onMain
         p.seekTo(positionMs.coerceAtLeast(0L))
@@ -248,18 +465,27 @@ class ExoAudioPlayer(
 
     override suspend fun setEffects(effects: SoundEffects) {
         val e = effects.effective()
+        lastEffects = e
         dsp.set(e)
         val next = PlaybackParameters(e.speed.coerceIn(0.25f, 4f), e.pitchRatio.coerceIn(0.25f, 4f))
         onMain {
             params = next
-            exo?.playbackParameters = next
+            exo?.let { p ->
+                p.playbackParameters = next
+                p.skipSilenceEnabled = e.skipSilence
+                applyOffloadPreference(p, e.isFlat)
+            }
         }
     }
 
     override suspend fun stop() = onMain {
+        rampJob?.cancel()
+        rampJob = null
+        releaseFadingOut()
         opened?.complete(null)
         opened = null
         stream = null
+        nextStream = null
         error = null
         started = false
         ticker?.cancel()
@@ -267,9 +493,7 @@ class ExoAudioPlayer(
         exo?.let {
             it.stop()
             it.clearMediaItems()
-            it.release()
         }
-        exo = null
         _state.value = AudioState(volume = volume)
     }
 
@@ -294,6 +518,7 @@ class ExoAudioPlayer(
      */
     private class DspProcessor(private val dsp: SoundDsp) : BaseAudioProcessor() {
         private var work = FloatArray(0)
+        private var shortWork = ShortArray(0)
 
         override fun onConfigure(input: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
             if (input.encoding != C.ENCODING_PCM_16BIT && input.encoding != C.ENCODING_PCM_FLOAT) {
@@ -319,20 +544,26 @@ class ExoAudioPlayer(
                 return
             }
             val src = inputBuffer.order(ByteOrder.nativeOrder())
+            val outNative = out.order(ByteOrder.nativeOrder())
             val format = inputAudioFormat
             val channels = format.channelCount
             if (format.encoding == C.ENCODING_PCM_16BIT) {
                 val n = bytes / 2
                 if (work.size < n) work = FloatArray(n)
-                for (i in 0 until n) work[i] = src.getShort() / 32768f
+                if (shortWork.size < n) shortWork = ShortArray(n)
+                src.asShortBuffer().get(shortWork, 0, n)
+                for (i in 0 until n) work[i] = shortWork[i] / 32768f
                 dsp.process(work, n / channels)
-                for (i in 0 until n) out.putShort((work[i] * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                for (i in 0 until n) shortWork[i] = (work[i] * 32768f).roundToInt().coerceIn(-32768, 32767).toShort()
+                outNative.asShortBuffer().put(shortWork, 0, n)
+                out.position(out.position() + bytes)
             } else {
                 val n = bytes / 4
                 if (work.size < n) work = FloatArray(n)
-                for (i in 0 until n) work[i] = src.getFloat()
+                src.asFloatBuffer().get(work, 0, n)
                 dsp.process(work, n / channels)
-                for (i in 0 until n) out.putFloat(work[i])
+                outNative.asFloatBuffer().put(work, 0, n)
+                out.position(out.position() + bytes)
             }
             // A buffer that ended mid-sample (it never does) is not carried over.
             inputBuffer.position(inputBuffer.limit())
@@ -355,6 +586,7 @@ class ExoAudioPlayer(
         private val STATES = listOf("?", "idle", "buffering", "ready", "ended")
         private const val TICK_MS = 250L
         private const val IDLE_TICK_MS = 1_000L
+        private const val BACKGROUND_TICK_MS = 2_000L
 
         fun isHls(url: String): Boolean {
             val path = url.substringBefore('?')

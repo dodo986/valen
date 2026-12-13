@@ -199,6 +199,10 @@ fun ValenApp(
     recap: RecapState = remember { RecapState() },
     /** The window's keyboard, where there is one to speak of: the desktop hands its window's keys in. */
     keys: KeyShortcuts? = null,
+    /** Post-update "What's new" showcase state; can be opened manually from Settings or captures. */
+    whatsNew: app.valen.ui.update.WhatsNewState = remember { app.valen.ui.update.WhatsNewState() },
+    /** Suppresses automatic post-update "What's new" modal (used by normal screenshot captures). */
+    suppressWhatsNew: Boolean = false,
 ) {
     ValenTheme(reducedMotion = systemReducedMotion()) {
         val scope = rememberCoroutineScope()
@@ -206,20 +210,30 @@ fun ValenApp(
         val search = remember(startQuery) { SearchState(startQuery.orEmpty()) }
         val playing by coordinator.nowPlaying.collectAsState()
         val rootSettingsFlow = remember(coordinator) {
-            coordinator.settings.map { it.coverColour to it.onboarded }.distinctUntilChanged()
+            coordinator.settings.map {
+                Triple(it.coverColour to it.colorPreset, it.onboarded, it.motionSpeed to it.elementBlur)
+            }.distinctUntilChanged()
         }
         val rootSettings by rootSettingsFlow.collectAsState(
-            coordinator.settings.value.let { it.coverColour to it.onboarded },
+            coordinator.settings.value.let {
+                Triple(it.coverColour to it.colorPreset, it.onboarded, it.motionSpeed to it.elementBlur)
+            },
         )
-        val followCover = rootSettings.first
+        val followCover = rootSettings.first.first
+        val colorPreset = rootSettings.first.second
         val onboarded = rootSettings.second
+        val motionSpeed = rootSettings.third.first
+        val elementBlur = rootSettings.third.second
         // Set before anything reads a tone this frame, so the first frame is already right.
         ArtworkPalette.followCover = followCover
+        ArtworkPalette.seedColor = androidx.compose.ui.graphics.Color(colorPreset.seedHex)
         val tones = app.valen.ui.artwork.rememberSettledTones(playing?.track?.artworkUrl)
-        // The whole app is one colour: pink on black by default, or the playing cover's.
+        // The whole app is one colour: preset on black by default, or the playing cover's.
         // AmbientWash pours the colour transition in the draw phase; updating the scheme once per
         // settled cover avoids recomposing the entire app tree 60 times a second.
-        val scheme = remember(tones.accent, followCover) { Tonal.scheme(tones.accent, black = !followCover) }
+        val scheme = remember(tones.accent, followCover, colorPreset) {
+            Tonal.scheme(if (followCover) tones.accent else androidx.compose.ui.graphics.Color(colorPreset.seedHex), black = !followCover)
+        }
         ValenColors.scheme = scheme
         val homeFeed = remember { HomeFeed() }
         // The catalogue's pages (artists, releases, playlists of a service), opened from anywhere.
@@ -237,12 +251,24 @@ fun ValenApp(
         LaunchedEffect(nav.over) { if (Route.Artist !in nav.over) browser.forget() }
         // The keys page (`?`), and what every key does.
         val keysShown = remember { mutableStateOf(false) }
+        val lastSeenVersionFlow = remember(coordinator) {
+            coordinator.settings.map { it.lastSeenVersion }.distinctUntilChanged()
+        }
+        val lastSeenVersion by lastSeenVersionFlow.collectAsState(coordinator.settings.value.lastSeenVersion)
+        LaunchedEffect(suppressWhatsNew, onboarded, lastSeenVersion, coordinator.version) {
+            if (!suppressWhatsNew && onboarded && app.valen.ui.update.WhatsNewRelease.shouldAutoShow(coordinator.version, lastSeenVersion)) {
+                whatsNew.show()
+            }
+        }
+
         // Before the app scope is provided below: it is handed in rather than read.
         if (keys != null) KeyCommands(keys, coordinator, playlists, nav, search, browser, keysShown, scope)
         val focusManager = LocalFocusManager.current
         // Where every page was left (above the width switch, so a resize keeps it too): [pageMemory].
         CompositionLocalProvider(
             LocalAppScope provides scope,
+            app.valen.ui.theme.LocalMotionSpeed provides motionSpeed,
+            app.valen.ui.theme.LocalElementBlur provides elementBlur,
             LocalPlayingTones provides tones,
             LocalHomeFeed provides homeFeed,
             LocalPageMemory provides pageMemory,
@@ -252,6 +278,7 @@ fun ValenApp(
             LocalBrowser provides browser,
             LocalRecap provides recap,
             app.valen.ui.update.LocalUpdateSheet provides remember { app.valen.ui.update.UpdateSheetState() },
+            app.valen.ui.update.LocalWhatsNew provides whatsNew,
             app.valen.ui.components.LocalWarm provides remember(coordinator) { { t: app.valen.core.Track -> coordinator.warm(t) } },
             app.valen.ui.components.LocalFlights provides remember { app.valen.ui.components.Flights() },
         ) {
@@ -377,6 +404,15 @@ private fun KeyCommands(
                     else -> return@perform false
                 }
                 Shortcut.Queue -> if (nav.top == Route.Queue) nav.close(Route.Queue) else nav.open(Route.Queue)
+                Shortcut.Lyrics -> coordinator.setLyricsShown(!coordinator.settings.value.lyrics)
+                Shortcut.Sound -> if (nav.top == Route.Sound) nav.close(Route.Sound) else nav.open(Route.Sound)
+                Shortcut.Playlists -> nav.open(Route.Playlists)
+                Shortcut.TabHome -> nav.open(Route.Home)
+                Shortcut.TabSearch -> {
+                    nav.open(Route.Search)
+                    search.focusAsk++
+                }
+                Shortcut.TabPlaylists -> nav.open(Route.Playlists)
             }
             true
         }
@@ -554,6 +590,11 @@ private fun WideApp(
             compact = false,
             start = chrome.start,
             bottom = chrome.bottom,
+            modifier = Modifier.fillMaxSize(),
+        )
+        app.valen.ui.update.WhatsNewHost(
+            coordinator = coordinator,
+            compact = false,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -736,6 +777,7 @@ private fun PhoneApp(
         AppPlaylistMenuHost(coordinator = coordinator, playlists = playlists, nav = nav, compact = true, modifier = Modifier.fillMaxSize())
         ProviderPickerHost(compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.update.UpdateSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
+        app.valen.ui.update.WhatsNewHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.signin.SignInSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
     }
 }
@@ -773,6 +815,7 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
         // leaves (the same tool, the same curve, the same 620 ms), so two half-arrived pages never
         // sit painted over one another; one that had settled stays painted under the new paint.
         val arrived = remember { mutableStateOf(false) }
+        app.valen.ui.theme.HighRefreshWhile { !arrived.value && !reduced && !first }
         val pourState = transition.animateFloat(
             transitionSpec = { if (reduced) Motion.fade() else Motion.pour() },
             label = "pour",

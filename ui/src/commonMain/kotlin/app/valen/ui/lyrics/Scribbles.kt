@@ -42,6 +42,7 @@ internal class ScribbleInk(
     private val lengths = measures.map { it.length }
     private val total = lengths.sum().coerceAtLeast(1f)
     private val piece = Path()
+    private val pen = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
     /** How many times the pen touches down for this mark (one path each). */
     val strokeCount: Int get() = strokes.size
@@ -49,12 +50,12 @@ internal class ScribbleInk(
     /** The mark drawn up to [progress] (0–1) in [color]. */
     fun draw(scope: DrawScope, progress: Float, color: Color) = with(scope) {
         if (progress <= 0f) return@with
-        val pen = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round)
         for (speck in mist) {
             drawCircle(color.copy(alpha = color.alpha * speck.alpha * min(1f, progress * 3f)), speck.radius, speck.at)
         }
+        val strokeColor = if (kind == Scribble.SprayHalo) color.copy(alpha = color.alpha * 0.28f) else color
         if (progress >= 1f) {
-            strokes.forEach { drawPath(it, color, style = pen) }
+            strokes.forEach { drawPath(it, strokeColor, style = pen) }
         } else {
             // The pen's time shared out by stroke length, with a small lift between strokes.
             val lift = if (strokes.size > 1) LIFT_SHARE / (strokes.size - 1) else 0f
@@ -66,11 +67,11 @@ internal class ScribbleInk(
                 from += share + lift
                 if (local <= 0f) break
                 if (local >= 1f) {
-                    drawPath(strokes[i], color, style = pen)
+                    drawPath(strokes[i], strokeColor, style = pen)
                 } else {
                     piece.reset()
                     measures[i].getSegment(0f, lengths[i] * Motion.Enter.transform(local), piece, true)
-                    drawPath(piece, color, style = pen)
+                    drawPath(piece, strokeColor, style = pen)
                 }
             }
         }
@@ -383,23 +384,179 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
                 }
             }
         }
+        Scribble.Crown -> {
+            // Three-point Basquiat-inspired street crown floating over the word + quick base bar.
+            width = pen * 0.9f
+            val left = x0 + w * 0.18f
+            val right = x1 - w * 0.18f
+            val span = (right - left).coerceAtLeast(0.75f * em)
+            val cx = (x0 + x1) / 2f
+            val cl = cx - span / 2f
+            val cr = cx + span / 2f
+            val baseY = cap - 0.14f * em
+            val peakY = cap - 0.56f * em
+            strokes += Path().apply {
+                moveTo(cl + j(0.03f), baseY + j(0.02f))
+                lineTo(cl + span * 0.14f + j(0.03f), peakY + 0.06f * em + j(0.03f))
+                lineTo(cl + span * 0.34f + j(0.02f), baseY - 0.10f * em + j(0.02f))
+                lineTo(cx + j(0.02f), peakY + j(0.03f))
+                lineTo(cl + span * 0.66f + j(0.02f), baseY - 0.10f * em + j(0.02f))
+                lineTo(cr - span * 0.14f + j(0.03f), peakY + 0.06f * em + j(0.03f))
+                lineTo(cr + j(0.03f), baseY + j(0.02f))
+            }
+            strokes += Path().apply {
+                moveTo(cl - 0.05f * em, baseY + 0.08f * em + j(0.02f))
+                quadraticTo(cx, baseY + 0.05f * em + j(0.02f), cr + 0.06f * em, baseY + 0.08f * em + j(0.02f))
+            }
+        }
+        Scribble.ArrowTag -> {
+            // Wildstyle marker sweep under the word ending in a sharp 2-stroke arrowhead and paint drip.
+            width = pen * 1.1f
+            val y = b + 0.18f * em
+            val tipX = x1 + 0.34f * em
+            val tipY = y - 0.08f * em + j(0.03f)
+            strokes += Path().apply {
+                moveTo(x0 - 0.06f * em, y + 0.04f * em + j(0.02f))
+                quadraticTo((x0 + x1) / 2f, y + 0.10f * em + j(0.03f), tipX, tipY)
+            }
+            strokes += Path().apply {
+                moveTo(tipX - 0.22f * em + j(0.02f), tipY - 0.14f * em + j(0.02f))
+                lineTo(tipX, tipY)
+            }
+            strokes += Path().apply {
+                moveTo(tipX - 0.19f * em + j(0.02f), tipY + 0.15f * em + j(0.02f))
+                lineTo(tipX, tipY)
+            }
+            if (drip > 0f) {
+                dripAt = Offset(x0 + w * (0.45f + r.nextFloat() * 0.35f), y + 0.04f * em)
+                dripLength = (0.36f + drip * 0.85f) * em
+            }
+        }
+        Scribble.SprayHalo -> {
+            // Soft fat-cap spray mist cloud behind the word + dense splatter specks.
+            width = em * 0.72f
+            strokes += Path().apply {
+                moveTo(x0 - 0.12f * em, mid + 0.04f * em + j(0.04f))
+                quadraticTo((x0 + x1) / 2f, mid - 0.03f * em + j(0.04f), x1 + 0.14f * em, mid - 0.04f * em + j(0.04f))
+            }
+        }
+        Scribble.StarTag -> {
+            // One-stroke five-point hand-drawn street star thrown off the top-right corner.
+            width = pen * 0.85f
+            val cx = x1 + 0.26f * em
+            val cy = cap - 0.08f * em
+            val rad = 0.24f * em
+            val order = intArrayOf(0, 2, 4, 1, 3, 0)
+            val pts = Array(5) { idx ->
+                val a = (-90f + idx * 72f) * PI.toFloat() / 180f
+                Offset(cx + cos(a) * rad + j(0.025f), cy + sin(a) * rad + j(0.025f))
+            }
+            strokes += Path().apply {
+                moveTo(pts[order[0]].x, pts[order[0]].y)
+                for (k in 1 until order.size) {
+                    val p = pts[order[k]]
+                    lineTo(p.x, p.y)
+                }
+            }
+        }
+        Scribble.DripSlash -> {
+            // Bold slanted chisel-marker diagonal slash through the word with a wet paint drip.
+            width = pen * 1.35f
+            val downRight = r.nextBoolean()
+            val startX = if (downRight) x0 - 0.08f * em else x1 + 0.08f * em
+            val endX = if (downRight) x1 + 0.10f * em else x0 - 0.10f * em
+            val startY = cap - 0.10f * em + j(0.03f)
+            val endY = low + 0.06f * em + j(0.03f)
+            strokes += Path().apply {
+                moveTo(startX, startY)
+                quadraticTo((startX + endX) / 2f + j(0.04f), (startY + endY) / 2f + j(0.03f), endX, endY)
+            }
+            if (drip > 0f) {
+                dripAt = Offset(endX, endY)
+                dripLength = (0.45f + drip * 0.75f) * em
+            }
+        }
+        Scribble.DoubleArrow -> {
+            // Opposing wildstyle tag arrows sweeping left-to-right above and right-to-left below.
+            width = pen * 0.88f
+            val topY = cap - 0.16f * em
+            val botY = b + 0.20f * em
+            val topTipX = x1 + 0.24f * em
+            val botTipX = x0 - 0.24f * em
+            strokes += Path().apply {
+                moveTo(x0 - 0.06f * em, topY + 0.04f * em + j(0.02f))
+                quadraticTo((x0 + x1) / 2f, topY - 0.06f * em + j(0.02f), topTipX, topY + j(0.02f))
+            }
+            strokes += Path().apply {
+                moveTo(topTipX - 0.15f * em, topY - 0.11f * em)
+                lineTo(topTipX, topY)
+                lineTo(topTipX - 0.14f * em, topY + 0.11f * em)
+            }
+            strokes += Path().apply {
+                moveTo(x1 + 0.06f * em, botY - 0.03f * em + j(0.02f))
+                quadraticTo((x0 + x1) / 2f, botY + 0.07f * em + j(0.02f), botTipX, botY + j(0.02f))
+            }
+            strokes += Path().apply {
+                moveTo(botTipX + 0.15f * em, botY - 0.11f * em)
+                lineTo(botTipX, botY)
+                lineTo(botTipX + 0.14f * em, botY + 0.11f * em)
+            }
+        }
+        Scribble.SparkCross -> {
+            // Twin 4-point diagonal graffiti glint bursts at top-right and bottom-left corners.
+            width = pen * 0.82f
+            val trX = x1 + 0.18f * em
+            val trY = cap - 0.10f * em
+            val r1 = 0.17f * em
+            strokes += Path().apply {
+                moveTo(trX - r1, trY - r1)
+                lineTo(trX + r1, trY + r1)
+            }
+            strokes += Path().apply {
+                moveTo(trX - r1, trY + r1)
+                lineTo(trX + r1, trY - r1)
+            }
+            val blX = x0 - 0.16f * em
+            val blY = b + 0.08f * em
+            val r2 = 0.12f * em
+            strokes += Path().apply {
+                moveTo(blX - r2, blY - r2)
+                lineTo(blX + r2, blY + r2)
+            }
+            strokes += Path().apply {
+                moveTo(blX - r2, blY + r2)
+                lineTo(blX + r2, blY - r2)
+            }
+        }
     }
     // A fine overspray where the pen first touched, like the marker under a title.
     val first = when (kind) {
-        Scribble.Burst -> Offset(x1 + 0.1f * em, cap - 0.1f * em)
-        Scribble.Caret -> Offset((x0 + x1) / 2f, cap - 0.28f * em)
-        Scribble.Brackets -> Offset(x0 - 0.2f * em, cap)
-        Scribble.Double, Scribble.Strike, Scribble.Swipe -> Offset(x0 - 0.06f * em, mid)
-        Scribble.Underline, Scribble.Zigzag, Scribble.DoubleUnderline, Scribble.DotTrail, Scribble.Scallop ->
+        Scribble.Burst, Scribble.StarTag, Scribble.SparkCross -> Offset(x1 + 0.14f * em, cap - 0.1f * em)
+        Scribble.Caret, Scribble.Crown -> Offset((x0 + x1) / 2f, cap - 0.28f * em)
+        Scribble.Brackets, Scribble.DoubleArrow -> Offset(x0 - 0.2f * em, cap)
+        Scribble.Double, Scribble.Strike, Scribble.Swipe, Scribble.DripSlash -> Offset(x0 - 0.06f * em, mid)
+        Scribble.Underline, Scribble.Zigzag, Scribble.DoubleUnderline, Scribble.DotTrail, Scribble.Scallop, Scribble.ArrowTag ->
             Offset(x0 - 0.04f * em, b + 0.17f * em)
         else -> Offset(x0 - 0.04f * em, cap + 0.06f * em)
     }
-    val mist = if (kind == Scribble.Swipe) emptyList() else List(5 + r.nextInt(4)) {
-        Speck(
-            at = Offset(first.x + (r.nextFloat() - 0.3f) * 0.42f * em, first.y + (r.nextFloat() - 0.5f) * 0.36f * em),
-            radius = (0.5f + r.nextFloat() * 0.9f) * density,
-            alpha = 0.2f + r.nextFloat() * 0.4f,
-        )
+    val mist = when (kind) {
+        Scribble.Swipe -> emptyList()
+        Scribble.SprayHalo -> List(14 + r.nextInt(6)) {
+            val sx = (x0 - 0.25f * em) + r.nextFloat() * (w + 0.50f * em)
+            val sy = (cap - 0.25f * em) + r.nextFloat() * ((low - cap) + 0.50f * em)
+            Speck(
+                at = Offset(sx, sy),
+                radius = (0.7f + r.nextFloat() * 1.4f) * density,
+                alpha = 0.25f + r.nextFloat() * 0.45f,
+            )
+        }
+        else -> List(5 + r.nextInt(4)) {
+            Speck(
+                at = Offset(first.x + (r.nextFloat() - 0.3f) * 0.42f * em, first.y + (r.nextFloat() - 0.5f) * 0.36f * em),
+                radius = (0.5f + r.nextFloat() * 0.9f) * density,
+                alpha = 0.2f + r.nextFloat() * 0.4f,
+            )
+        }
     }
     return ScribbleInk(kind, strokes, width, dripAt, dripLength, mist)
 }

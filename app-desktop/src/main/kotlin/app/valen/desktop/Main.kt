@@ -20,8 +20,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.runtime.collectAsState
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLibrary
@@ -98,11 +100,29 @@ private fun windowRun(cli: Cli) {
     application {
         var boot: Boot? by remember { mutableStateOf(null) }
         var status: String by remember { mutableStateOf("Starting Valen…") }
-        val windowState = rememberWindowState(size = DpSize(cli.width.dp, cli.height.dp))
+        val boundsFile = remember { PlatformDirs.config.resolve("window.json").toFile() }
+        val savedBounds = remember { loadWindowBounds(boundsFile) }
+        val windowState = rememberWindowState(
+            size = DpSize(
+                (savedBounds?.width ?: cli.width.toFloat()).dp,
+                (savedBounds?.height ?: cli.height.toFloat()).dp,
+            ),
+            position = if (savedBounds?.x != null && savedBounds.y != null) {
+                WindowPosition.Absolute(savedBounds.x.dp, savedBounds.y.dp)
+            } else {
+                WindowPosition.PlatformDefault
+            },
+        )
         val closed = remember { AtomicBoolean(false) }
+        var trayIcon: java.awt.TrayIcon? by remember { mutableStateOf(null) }
 
         fun shutdown() {
             if (!closed.compareAndSet(false, true)) return
+            saveWindowBounds(boundsFile, windowState)
+            trayIcon?.let { icon ->
+                runCatching { java.awt.SystemTray.getSystemTray().remove(icon) }
+            }
+            trayIcon = null
             // Stop the 250 ms playback ticker and OfflineList before flushing so nothing writes
             // concurrently as the process exits.
             scope.cancel()
@@ -137,6 +157,22 @@ private fun windowRun(cli: Cli) {
                 version = ValenBuild.VERSION,
                 updates = updater.updates,
                 signInPrompt = hosts.signInPrompt,
+                trackInfo = app.valen.providers.lyrics.AggregatedTrackInfoCatalog(http),
+                lyricsTranslator = app.valen.providers.lyrics.GoogleLyricsTranslator(http),
+                autoEq = app.valen.audio.AutoEqRepository(PlatformDirs.cache.resolve("autoeq").toFile(), http),
+                scrobble = app.valen.audio.scrobble.ScrobbleTimer(
+                    client = app.valen.audio.scrobble.Audioscrobbler(http),
+                    configFile = PlatformDirs.config.resolve("scrobble.json").toFile(),
+                    queue = app.valen.audio.scrobble.ScrobbleQueue(PlatformDirs.data.resolve("scrobble-queue.json").toFile()),
+                    scope = scope,
+                ),
+                backup = app.valen.core.FileBackupController(
+                    configDir = PlatformDirs.config.toFile(),
+                    dataDir = PlatformDirs.data.toFile(),
+                    defaultArchive = PlatformDirs.downloads.resolve("valen-backup.zip").toFile(),
+                ),
+                cast = app.valen.audio.cast.LanCastController(http, scope),
+                videoResolver = app.valen.audio.YoutubeVideoResolver(http),
             )
             // Hibernate headless Spotify Chrome when idle for 3 min or 60 s after another provider starts.
             val spotifyRetrying = built.providers.firstOrNull { it.id == ProviderId.SPOTIFY } as? RetryingProvider
@@ -151,7 +187,7 @@ private fun windowRun(cli: Cli) {
                 }
             }
             updater.follow(coordinator)
-            val playlists = buildPlaylists(built, coordinator, scope, async = true)
+            val playlists = buildPlaylists(built, coordinator, scope, async = true, http = http)
             presence.start(coordinator)
             // MPRIS is a Linux bus name: Windows has no session bus, so there the media controls
             // are Windows' own (SMTC), opened on the window once it exists (below).
@@ -171,19 +207,82 @@ private fun windowRun(cli: Cli) {
 
         // Every key nothing in the window took: Valen's shortcuts.
         val keys = remember { KeyShortcuts() }
+        val snap by (boot?.coordinator?.snapshot?.collectAsState() ?: remember { mutableStateOf(null) })
+        val dynamicTitle = snap?.track?.let { t -> "${t.title} — ${t.artist} · Valen" } ?: "Valen"
         Window(
             onCloseRequest = { shutdown(); exitApplication() },
             state = windowState,
-            title = "Valen",
+            title = dynamicTitle,
             onKeyEvent = keys::handle,
         ) {
             DisposableEffect(window) {
                 val detach = X11WindowSizing.attachSyncWatcher(window)
-                onDispose { detach() }
+                val target = java.awt.dnd.DropTarget(
+                    window,
+                    object : java.awt.dnd.DropTargetAdapter() {
+                        override fun drop(dtde: java.awt.dnd.DropTargetDropEvent) {
+                            dtde.acceptDrop(java.awt.dnd.DnDConstants.ACTION_COPY)
+                            val b = boot ?: run { dtde.dropComplete(false); return }
+                            val t = dtde.transferable
+                            scope.launch {
+                                when {
+                                    t.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor) -> {
+                                        @Suppress("UNCHECKED_CAST")
+                                        val files = t.getTransferData(java.awt.datatransfer.DataFlavor.javaFileListFlavor) as? List<java.io.File>
+                                        files?.forEach { f ->
+                                            val res = b.playlists.importLink(f.absolutePath)
+                                            if (res is app.valen.core.ImportResult.Imported) {
+                                                b.coordinator.confirm("Imported ${res.playlist.name}")
+                                            }
+                                        }
+                                    }
+                                    t.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.stringFlavor) -> {
+                                        val text = t.getTransferData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String
+                                        if (!text.isNullOrBlank()) {
+                                            val res = b.playlists.importLink(text.trim())
+                                            if (res is app.valen.core.ImportResult.Imported) {
+                                                b.coordinator.confirm("Imported ${res.playlist.name}")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            dtde.dropComplete(true)
+                        }
+                    },
+                )
+                onDispose {
+                    target.isActive = false
+                    detach()
+                }
             }
             val ready = boot
             LaunchedEffect(ready) {
                 val b = ready ?: return@LaunchedEffect
+                if (trayIcon == null && java.awt.SystemTray.isSupported() && !java.awt.GraphicsEnvironment.isHeadless()) {
+                    runCatching {
+                        val img = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                        val g = img.createGraphics()
+                        g.color = java.awt.Color(0xE8, 0x4A, 0x7A)
+                        g.fillOval(1, 1, 14, 14)
+                        g.dispose()
+                        val menu = java.awt.PopupMenu().apply {
+                            add(java.awt.MenuItem("Play / Pause").apply {
+                                addActionListener { scope.launch { b.coordinator.toggle() } }
+                            })
+                            add(java.awt.MenuItem("Next").apply {
+                                addActionListener { scope.launch { b.coordinator.next() } }
+                            })
+                            addSeparator()
+                            add(java.awt.MenuItem("Quit").apply {
+                                addActionListener { javax.swing.SwingUtilities.invokeLater { quit.get()() } }
+                            })
+                        }
+                        val icon = java.awt.TrayIcon(img, "Valen", menu).apply { isImageAutoSize = true }
+                        java.awt.SystemTray.getSystemTray().add(icon)
+                        trayIcon = icon
+                    }
+                }
                 // Windows' media controls belong to a window, so they open once this one is up.
                 b.media?.let { media ->
                     if (!media.start(window)) System.err.println("valen: Windows media controls unavailable: ${media.lastError}")
@@ -233,7 +332,7 @@ private fun screenshotRun(cli: Cli) {
             signInPrompt = Capture.signInPrompt() ?: hosts.signInPrompt,
         )
         cli.play?.let { play(coordinator, it) }
-        coordinator to buildPlaylists(built, coordinator, scope)
+        coordinator to buildPlaylists(built, coordinator, scope, http = http)
     }
     if (cli.query != null && cli.route != Route.Search) {
         System.err.println("valen: --query fills the search field; add --route search to open it")
@@ -295,8 +394,34 @@ private suspend fun play(coordinator: PlaybackCoordinator, request: Cli.PlayRequ
 
 @Composable
 private fun Starting(status: String) {
-    Box(Modifier.fillMaxSize().background(Color(0xFF0A0A0B)), contentAlignment = Alignment.Center) {
-        BasicText(status, style = TextStyle(color = Color(0xFFA0A0A8)))
+    Box(Modifier.fillMaxSize().background(app.valen.ui.theme.ValenColors.Background), contentAlignment = Alignment.Center) {
+        BasicText(status, style = TextStyle(color = app.valen.ui.theme.ValenColors.Text2))
+    }
+}
+
+private data class WindowBounds(val width: Float, val height: Float, val x: Float? = null, val y: Float? = null)
+
+private fun loadWindowBounds(file: java.io.File): WindowBounds? {
+    if (!file.exists()) return null
+    return runCatching {
+        val text = file.readText()
+        fun num(key: String): Float? =
+            Regex(""""$key"\s*:\s*(-?\d+(?:\.\d+)?)""").find(text)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        val w = num("width") ?: return null
+        val h = num("height") ?: return null
+        WindowBounds(w, h, num("x"), num("y"))
+    }.getOrNull()
+}
+
+private fun saveWindowBounds(file: java.io.File, state: androidx.compose.ui.window.WindowState) {
+    runCatching {
+        val pos = state.position
+        val w = state.size.width.value
+        val h = state.size.height.value
+        val x = if (pos is WindowPosition.Absolute) pos.x.value.toString() else "null"
+        val y = if (pos is WindowPosition.Absolute) pos.y.value.toString() else "null"
+        file.parentFile?.mkdirs()
+        file.writeText("""{"width":$w,"height":$h,"x":$x,"y":$y}""")
     }
 }
 
@@ -313,6 +438,7 @@ private fun buildPlaylists(
     coordinator: PlaybackCoordinator,
     scope: CoroutineScope,
     async: Boolean = false,
+    http: OkHttpClient = OkHttpClient(),
 ): PlaylistManager {
     val library = PlaylistLibrary(playlistStore(async = async), clock = { System.currentTimeMillis() })
     providers.attach(library)
@@ -333,6 +459,7 @@ private fun buildPlaylists(
                     coordinator.sessions.value[track.provider] is SessionState.Connected))
         },
         priority = { coordinator.priorityOrder() },
+        externalReader = app.valen.audio.ExternalPlaylistFetcher(http),
     )
 }
 

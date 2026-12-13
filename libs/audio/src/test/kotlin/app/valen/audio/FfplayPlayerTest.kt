@@ -403,6 +403,19 @@ class FfplayPlayerTest {
         assertEquals(1.25, FfmpegEffects.clockScale("aresample=48000,asetrate=60000,aresample=48000,volume=1"), 1e-9)
         assertEquals(1.0, FfmpegEffects.clockScale("aresample=48000,atempo=1.25"), 1e-9)
         assertEquals(1.0, FfmpegEffects.clockScale(null), 1e-9)
+
+        assertEquals("afade=t=in:st=0:d=4.00", FfplayPlayer.appendAudioFilter(null, "afade=t=in:st=0:d=4.00"))
+        assertEquals(
+            "equalizer=f=1000:t=q:w=1:g=2,afade=t=in:st=0:d=4.00",
+            FfplayPlayer.appendAudioFilter("equalizer=f=1000:t=q:w=1:g=2", "afade=t=in:st=0:d=4.00"),
+        )
+        assertEquals(
+            "[in]aresample=48000,volume=0.8[dry];[dry]amix=inputs=2,afade=t=out:st=0:d=5.00[out]",
+            FfplayPlayer.appendAudioFilter(
+                "[in]aresample=48000,volume=0.8[dry];[dry]amix=inputs=2[out]",
+                "afade=t=out:st=0:d=5.00",
+            ),
+        )
     }
 
     private fun wavHeader(rate: Int, seconds: Int): ByteArray {

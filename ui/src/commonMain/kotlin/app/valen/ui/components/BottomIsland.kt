@@ -23,12 +23,15 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -38,6 +41,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import app.valen.core.Track
@@ -140,14 +144,19 @@ fun BottomIsland(
             },
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            val e = expand.value.coerceAtLeast(0f)
             val playerZoneHeight = Layout.islandPlayerHeight + Layout.islandSeamHeight
-            if (shown != null && e > 0.005f) {
+            val zoneVisible by remember(shown != null) { derivedStateOf { shown != null && expand.value > 0.005f } }
+            if (shown != null && zoneVisible) {
                 Box(
                     contentAlignment = Alignment.TopCenter,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(playerZoneHeight * e)
+                        .layout { measurable, constraints ->
+                            val e = expand.value.coerceAtLeast(0f)
+                            val h = (playerZoneHeight.toPx() * e).roundToInt().coerceAtLeast(0)
+                            val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                            layout(placeable.width, h) { placeable.place(0, 0) }
+                        }
                         .clipToBounds(),
                 ) {
                     Column(
@@ -169,6 +178,7 @@ fun BottomIsland(
                             onNext = onNext,
                             onToggleLike = onToggleLike,
                             modifier = Modifier.graphicsLayer {
+                                val e = expand.value.coerceAtLeast(0f)
                                 val clamped = e.coerceIn(0f, 1f)
                                 alpha = ((e - 0.28f) / 0.57f).coerceIn(0f, 1f)
                                 translationY = (1f - clamped) * 10.dp.toPx()
@@ -179,7 +189,7 @@ fun BottomIsland(
                             durationMs = durationMs,
                             isPlaying = isPlaying,
                             tones = tones,
-                            expand = e.coerceIn(0f, 1f),
+                            expand = { expand.value.coerceIn(0f, 1f) },
                         )
                     }
                 }
@@ -215,12 +225,19 @@ private fun IslandPlayerRow(
             .onSizeChanged { swipe.width = it.width.toFloat() }
             .then(swipe.gesture),
     ) {
-        val offset = swipe.offset.value
-        val forwardPeek = offset < -2f && canSkipNext
-        val backwardPeek = offset > 2f && canSkipPrevious
-        if (forwardPeek || backwardPeek) {
-            val progress = swipe.commitProgress(swipe.width)
-            val committed = progress >= 1f
+        val peekDir by remember(canSkipNext, canSkipPrevious) {
+            derivedStateOf {
+                val off = swipe.offset.value
+                when {
+                    off < -2f && canSkipNext -> 1
+                    off > 2f && canSkipPrevious -> -1
+                    else -> 0
+                }
+            }
+        }
+        if (peekDir != 0) {
+            val forwardPeek = peekDir > 0
+            val committed by remember { derivedStateOf { swipe.commitProgress(swipe.width) >= 1f } }
             val peekTint by animateColorAsState(
                 targetValue = if (committed) ValenColors.Primary else ValenColors.Text2,
                 animationSpec = Motion.press(),
@@ -231,8 +248,6 @@ private fun IslandPlayerRow(
                 animationSpec = Motion.squish(),
                 label = "peekPop",
             )
-            val peekAlpha = ((progress - 0.16f) / 0.54f).coerceIn(0f, 1f)
-            val peekScale = (0.68f + 0.32f * progress.coerceIn(0f, 1f)) * commitPop
             Icon(
                 imageVector = if (forwardPeek) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
                 contentDescription = null,
@@ -242,6 +257,9 @@ private fun IslandPlayerRow(
                     .padding(horizontal = Space.step5)
                     .size(24.dp)
                     .graphicsLayer {
+                        val progress = swipe.commitProgress(swipe.width)
+                        val peekAlpha = ((progress - 0.16f) / 0.54f).coerceIn(0f, 1f)
+                        val peekScale = (0.68f + 0.32f * progress.coerceIn(0f, 1f)) * commitPop
                         alpha = peekAlpha
                         scaleX = peekScale
                         scaleY = peekScale
@@ -316,29 +334,31 @@ private fun IslandSeam(
     durationMs: Long,
     isPlaying: Boolean,
     tones: ArtworkTones?,
-    expand: Float,
+    expand: () -> Float,
 ) {
     val reduced = LocalReducedMotion.current
-    val nowMs = positionMs()
-    val progress = if (durationMs > 0L) (nowMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-
-    val paint = remember { Animatable(progress) }
+    val initialProgress = if (durationMs > 0L) (positionMs().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    val paint = remember { Animatable(initialProgress) }
     val runs = rememberCoroutineScope()
     val run = remember { arrayOfNulls<Job>(1) }
-    val latest by rememberUpdatedState(progress)
-    LaunchedEffect(progress, reduced) {
-        val running = run[0]?.isActive == true
-        when {
-            reduced -> {
-                run[0]?.cancel()
-                paint.snapTo(progress)
+    LaunchedEffect(durationMs, reduced) {
+        snapshotFlow {
+            if (durationMs > 0L) (positionMs().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        }.collect { progress ->
+            val running = run[0]?.isActive == true
+            when {
+                reduced -> {
+                    run[0]?.cancel()
+                    paint.snapTo(progress)
+                }
+                running && abs(progress - paint.targetValue) <= Motion.RunFrom -> Unit
+                abs(progress - paint.value) > Motion.RunFrom || running -> run[0] = runs.launch {
+                    paint.animateTo(progress, Motion.run())
+                    val latest = if (durationMs > 0L) (positionMs().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                    paint.snapTo(latest)
+                }
+                else -> paint.snapTo(progress)
             }
-            running && abs(progress - paint.targetValue) <= Motion.RunFrom -> Unit
-            abs(progress - paint.value) > Motion.RunFrom || running -> run[0] = runs.launch {
-                paint.animateTo(progress, Motion.run())
-                paint.snapTo(latest)
-            }
-            else -> paint.snapTo(progress)
         }
     }
 
@@ -355,7 +375,8 @@ private fun IslandSeam(
             .padding(horizontal = Space.step4)
             .height(Layout.islandSeamHeight),
     ) {
-        val hairlineW = size.width * expand
+        val e = expand()
+        val hairlineW = size.width * e
         if (hairlineW > 0f) {
             val hairH = 1.dp.toPx()
             val left = (size.width - hairlineW) / 2f
@@ -368,10 +389,10 @@ private fun IslandSeam(
         }
         val shown = paint.value.coerceIn(0f, 1f)
         val filled = size.width * shown
-        if (filled > 0f && expand > 0.25f) {
+        if (filled > 0f && e > 0.25f) {
             val track = size.height
             val reach = filled.coerceAtLeast(track)
-            val ink = bar.copy(alpha = bar.alpha * playAlpha * ((expand - 0.25f) / 0.75f).coerceIn(0f, 1f))
+            val ink = bar.copy(alpha = bar.alpha * playAlpha * ((e - 0.25f) / 0.75f).coerceIn(0f, 1f))
             val corner = CornerRadius(track / 2f, track / 2f)
             drawRoundRect(
                 color = ink,

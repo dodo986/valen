@@ -396,6 +396,37 @@ class SpotifyProvider(
     /** Spotify picks the stream's quality itself; the Web Player keeps its own setting. */
     override suspend fun setQuality(quality: AudioQuality) {}
 
+    override fun setCrossfadeMs(ms: Int) {
+        api.player.crossfadeSeconds = (ms / 1000).coerceIn(0, 12)
+    }
+
+    override suspend fun crossfadeTo(track: Track, durationMs: Int) {
+        if (durationMs <= 0) {
+            play(track, 0L)
+            return
+        }
+        val targetVol = volume
+        val halfMs = minOf(durationMs / 2L, 1_600L).coerceAtLeast(200L)
+        val steps = 10
+        val stepMs = (halfMs / steps).coerceAtLeast(20L)
+        try {
+            for (i in 1..steps) {
+                val frac = 1f - (i.toFloat() / steps)
+                api.player.setVolumeQuickly((targetVol * frac).toDouble())
+                delay(stepMs)
+            }
+            play(track, 0L)
+            for (i in 1..steps) {
+                val frac = i.toFloat() / steps
+                api.player.setVolumeQuickly((targetVol * frac).toDouble())
+                delay(stepMs)
+            }
+        } finally {
+            api.player.setVolumeQuickly(targetVol.toDouble())
+            volumeSetAt = System.currentTimeMillis()
+        }
+    }
+
     override suspend fun close() {
         retryLostJob?.cancel()
         runCatching { api.player.audio?.stop() }

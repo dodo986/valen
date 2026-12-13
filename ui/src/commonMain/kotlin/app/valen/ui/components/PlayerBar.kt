@@ -43,6 +43,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,14 +117,21 @@ fun PlayerBar(
             .height(Layout.dockHeight),
     ) {
     val full = maxWidth
-    val spread = bloom.value
+    val density = LocalDensity.current
     GlassSurface(
         shape = Radii.pillShape,
         tint = tint,
         sweepKey = track.key,
         orbit = isPlaying,
         modifier = Modifier
-            .width(lerp(Layout.dockHeight, full, spread))
+            .layout { measurable, constraints ->
+                val spread = bloom.value.coerceIn(0f, 1f)
+                val minW = with(density) { Layout.dockHeight.roundToPx() }
+                val maxW = with(density) { full.roundToPx() }
+                val w = (minW + (maxW - minW) * spread).roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                layout(w, placeable.height) { placeable.place(0, 0) }
+            }
             .fillMaxHeight(),
     ) {
     BoxWithConstraints(
@@ -244,7 +254,7 @@ private fun InlineSeekHost(
     modifier: Modifier = Modifier,
 ) {
     InlineSeek(
-        positionMs = positionMs(),
+        positionMs = positionMs,
         durationMs = durationMs,
         onSeek = onSeek,
         showTimes = showTimes,

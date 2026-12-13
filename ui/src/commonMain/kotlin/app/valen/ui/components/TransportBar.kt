@@ -9,6 +9,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -65,6 +70,8 @@ fun TransportBar(
     gap: Dp = 4.dp,
     /** Shuffle and repeat, either side of the three; left out when [modes] is null. */
     modes: PlayModes? = null,
+    /** Optional hold-to-scrub speed callback (`2f` on Next hold, `0.5f` on Prev hold, `null` on release). */
+    onSpeedHold: ((Float?) -> Unit)? = null,
 ) {
     // With the modes, they stand at the two ends and the three keep their gap in the middle.
     Row(
@@ -93,6 +100,7 @@ fun TransportBar(
             enabled = canSkipPrevious,
             iconSize = skipSize,
             size = max(Layout.hitTarget, skipSize + 16.dp),
+            onSpeedHold = onSpeedHold,
         )
         val target = max(Layout.hitTarget, playSize + 16.dp)
         if (isBuffering) {
@@ -110,6 +118,7 @@ fun TransportBar(
             enabled = canSkipNext,
             iconSize = skipSize,
             size = max(Layout.hitTarget, skipSize + 16.dp),
+            onSpeedHold = onSpeedHold,
         )
         }
         if (modes != null) {
@@ -220,12 +229,14 @@ internal fun SkipTap(
     tint: Color = ValenColors.Text,
     iconSize: Dp = 26.dp,
     size: Dp = Layout.hitTarget,
+    onSpeedHold: ((Float?) -> Unit)? = null,
 ) {
     val reduced = LocalReducedMotion.current
     val source = rememberInteraction()
     val kick = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val way = if (forward) 1f else -1f
+    var heldSpeed by remember { mutableStateOf<Float?>(null) }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -241,11 +252,45 @@ internal fun SkipTap(
                         }
                     }
                 },
+                onLongClick = if (onSpeedHold != null) {
+                    {
+                        val speed = if (forward) 2f else 0.5f
+                        heldSpeed = speed
+                        onSpeedHold(speed)
+                    }
+                } else null,
                 shape = CircleShape,
                 enabled = enabled,
                 source = source,
+            )
+            .then(
+                if (heldSpeed != null) {
+                    Modifier.pointerInput(heldSpeed) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                if (ev.changes.none { it.pressed }) {
+                                    heldSpeed = null
+                                    onSpeedHold?.invoke(null)
+                                    break
+                                }
+                            }
+                        }
+                    }
+                } else Modifier,
             ),
     ) {
+        if (heldSpeed != null) {
+            androidx.compose.material3.Text(
+                text = if (forward) "2×" else "0.5×",
+                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                color = ValenColors.OnPrimary,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .background(ValenColors.Primary, app.valen.ui.theme.Radii.pillShape)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
         Icon(
             imageVector = icon,
             contentDescription = label,

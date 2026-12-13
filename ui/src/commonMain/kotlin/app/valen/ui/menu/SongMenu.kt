@@ -37,10 +37,13 @@ sealed interface MenuOrigin {
 
     /** A song inside the playlist [playlistId]. */
     data class InPlaylist(val playlistId: String) : MenuOrigin
+
+    /** Opened from the lyrics view, prioritizing timing and translation controls. */
+    data object Lyrics : MenuOrigin
 }
 
-/** The menu's pages: its actions, the lists to add to, the sleep timer. */
-enum class MenuPage { Main, AddToPlaylist, Sleep }
+/** The menu's pages: its actions, the lists to add to, the sleep timer, lyrics timing, share poster, and credits. */
+enum class MenuPage { Main, AddToPlaylist, Sleep, LyricsOffset, TranslateLang, ShareLyric, Credits }
 
 /**
  * One opening of the menu. [anchor] is what it grows out of, in root coordinates — a button, or

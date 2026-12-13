@@ -42,9 +42,11 @@ import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -321,19 +323,33 @@ private fun BoxScope.GlassBackdrop(
             last = TimeSource.Monotonic.markNow()
         }
     }
+    val downscale = GlassBlur.downscale.coerceAtLeast(1f)
     Spacer(
         Modifier
             .matchParentSize()
             .layout { measurable, constraints ->
-                val placeable = measurable.measure(
-                    Constraints.fixed(constraints.maxWidth + bleed * 2, constraints.maxHeight + bleed * 2),
-                )
+                val fullW = constraints.maxWidth + bleed * 2
+                val fullH = constraints.maxHeight + bleed * 2
+                val scaledW = (fullW / downscale).roundToInt().coerceAtLeast(1)
+                val scaledH = (fullH / downscale).roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(scaledW, scaledH))
                 layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-bleed, -bleed) }
             }
             .graphicsLayer {
-                val inner = Size(size.width - bleed * 2f, size.height - bleed * 2f)
-                val radius = (cornerPx ?: (inner.height / 2f)).coerceAtMost(inner.minDimension / 2f)
-                renderEffect = cache.get(size, bleed.toFloat(), radius, blur, depth, bend)
+                scaleX = downscale
+                scaleY = downscale
+                transformOrigin = TransformOrigin(0f, 0f)
+                val innerW = (size.width * downscale) - bleed * 2f
+                val innerH = (size.height * downscale) - bleed * 2f
+                val radius = (cornerPx ?: (innerH / 2f)).coerceAtMost(minOf(innerW, innerH) / 2f)
+                renderEffect = cache.get(
+                    size = size,
+                    inset = bleed / downscale,
+                    radius = radius / downscale,
+                    blur = blur / downscale,
+                    depth = depth / downscale,
+                    bend = bend / downscale,
+                )
             }
             .drawBehind {
                 val layer = backdrop.layer ?: return@drawBehind
@@ -341,7 +357,9 @@ private fun BoxScope.GlassBackdrop(
                 val frame = seen
                 val shift = backdrop.origin - (position() - Offset(bleed.toFloat(), bleed.toFloat()))
                 clipRect(0f, 0f, size.width, size.height) {
-                    translate(shift.x, shift.y) { drawLayer(layer) }
+                    scale(1f / downscale, 1f / downscale, Offset.Zero) {
+                        translate(shift.x, shift.y) { drawLayer(layer) }
+                    }
                 }
             },
     )
@@ -353,13 +371,26 @@ private fun BoxScope.GlassBackdrop(
 /** The last glass effect, kept while the shape's size and rounding stay the same. */
 private class EffectCache {
     private val lens = GlassBlur.effect()
-    private var key: List<Float>? = null
+    private var lastW = Float.NaN
+    private var lastH = Float.NaN
+    private var lastInset = Float.NaN
+    private var lastRadius = Float.NaN
+    private var lastBlur = Float.NaN
+    private var lastDepth = Float.NaN
+    private var lastBend = Float.NaN
     private var effect: RenderEffect? = null
 
     fun get(size: Size, inset: Float, radius: Float, blur: Float, depth: Float, bend: Float): RenderEffect? {
-        val next = listOf(size.width, size.height, inset, radius, blur, depth, bend)
-        if (next != key) {
-            key = next
+        if (size.width != lastW || size.height != lastH || inset != lastInset ||
+            radius != lastRadius || blur != lastBlur || depth != lastDepth || bend != lastBend
+        ) {
+            lastW = size.width
+            lastH = size.height
+            lastInset = inset
+            lastRadius = radius
+            lastBlur = blur
+            lastDepth = depth
+            lastBend = bend
             effect = lens?.apply(
                 width = size.width,
                 height = size.height,
@@ -465,17 +496,31 @@ private fun DrawScope.drawOrbit(outline: Outline, measure: PathMeasure, phase: F
     val length = measure.length
     if (length <= 0f) return
     val reach = minOf(size.height * 1.6f, 140.dp.toPx())
-    for ((offset, power) in listOf(0f to 1f, 0.5f to 0.45f)) {
-        val at = measure.getPosition(((phase + offset) % 1f) * length)
-        val light = Brush.radialGradient(
-            0f to ValenColors.GlassSpecular.copy(alpha = strength * power),
-            0.5f to ValenColors.GlassSpecular.copy(alpha = 0.25f * strength * power),
-            1f to Color.Transparent,
-            center = at,
-            radius = reach,
-        )
-        drawOutline(outline, light, style = Stroke(1.dp.toPx() * 3f))
-    }
+    val strokeWidth = 1.dp.toPx() * 3f
+    drawOrbitPoint(outline, measure, length, reach, strokeWidth, phase, strength, 0f, 1f)
+    drawOrbitPoint(outline, measure, length, reach, strokeWidth, phase, strength, 0.5f, 0.45f)
+}
+
+private fun DrawScope.drawOrbitPoint(
+    outline: Outline,
+    measure: PathMeasure,
+    length: Float,
+    reach: Float,
+    strokeWidth: Float,
+    phase: Float,
+    strength: Float,
+    offset: Float,
+    power: Float,
+) {
+    val at = measure.getPosition(((phase + offset) % 1f) * length)
+    val light = Brush.radialGradient(
+        0f to ValenColors.GlassSpecular.copy(alpha = strength * power),
+        0.5f to ValenColors.GlassSpecular.copy(alpha = 0.25f * strength * power),
+        1f to Color.Transparent,
+        center = at,
+        radius = reach,
+    )
+    drawOutline(outline, light, style = Stroke(strokeWidth))
 }
 
 /**
@@ -660,6 +705,7 @@ private fun DrawScope.liquidCapsulePath(r: Rect, vertical: Boolean, pinch: Float
  */
 internal expect object GlassBlur {
     val supported: Boolean
+    val downscale: Float
 
     fun effect(): GlassEffect?
 }

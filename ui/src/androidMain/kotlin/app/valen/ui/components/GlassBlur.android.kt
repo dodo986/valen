@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
  */
 internal actual object GlassBlur {
     actual val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    actual val downscale: Float = 2f
 
     actual fun effect(): GlassEffect? = if (supported) AndroidGlassEffect() else null
 }
@@ -28,7 +29,9 @@ internal actual object GlassBlur {
 private class AndroidGlassEffect : GlassEffect {
     private var blurRadius = -1f
     private var saturation = -1f
-    private var lensKey: List<Float>? = null
+    private var lastDepth = Float.NaN
+    private var lastBend = Float.NaN
+    private var lastDispersion = Float.NaN
     private var blurred: android.graphics.RenderEffect? = null
     private var vivid: android.graphics.RenderEffect? = null
     private var shader: RuntimeShader? = null
@@ -48,9 +51,10 @@ private class AndroidGlassEffect : GlassEffect {
         vibrancy: Float,
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        if (blurred == null || blurRadius != blur) {
-            blurred = android.graphics.RenderEffect.createBlurEffect(blur / 2f, blur / 2f, Shader.TileMode.CLAMP)
-            blurRadius = blur
+        val sigma = (blur / 2f).let { s -> if (Build.VERSION.SDK_INT <= 34) s.coerceAtMost(54f) else s }.coerceAtLeast(0.5f)
+        if (blurred == null || blurRadius != sigma) {
+            blurred = android.graphics.RenderEffect.createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP)
+            blurRadius = sigma
             chain = null
         }
         if (vivid == null || saturation != vibrancy) {
@@ -81,9 +85,10 @@ private class AndroidGlassEffect : GlassEffect {
         bend: Float,
         dispersion: Float,
     ): RenderEffect {
-        val key = listOf(depth, bend, dispersion)
-        if (shader == null || lensKey != key) {
-            lensKey = key
+        if (shader == null || lastDepth != depth || lastBend != bend || lastDispersion != dispersion) {
+            lastDepth = depth
+            lastBend = bend
+            lastDispersion = dispersion
             shader = RuntimeShader(LensShader).apply {
                 setFloatUniform("depth", depth)
                 setFloatUniform("bend", bend)

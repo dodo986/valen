@@ -202,8 +202,12 @@ internal fun Color.atLuma(target: Float): Color {
 object ArtworkPalette {
     val Fallback = Tonal.DefaultSeed
 
-    /** No artwork: the default seed's family. */
-    val Neutral = ArtworkTones(Fallback, Fallback, Fallback, black = true)
+    /** Selected preset seed colour when [followCover] is false. */
+    var seedColor by androidx.compose.runtime.mutableStateOf(Fallback)
+
+    /** No artwork (or cover colour off): the selected preset seed's family. */
+    val Neutral: ArtworkTones
+        get() = ArtworkTones(seedColor, seedColor, seedColor, black = true)
 
     private val cache = mutableStateMapOf<String, ArtworkTones>()
     private val order = ArrayDeque<String>()
