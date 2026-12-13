@@ -19,7 +19,7 @@
       version = "1.0.0-beta.3";
       src = pkgs.fetchurl {
         url = "https://github.com/dodo986/valen/releases/download/v${version}/Valen-${version}-x86_64.AppImage";
-        hash = "sha256-tKoGoaEcz0P/Cws9RIwBPDkGhuAhxu21/Ae6e9vNd7g=";
+        hash = "sha256-XFecGGkCLloLlsJipBs9Spn8hhm4rNNrEBAktkCoNwU=";
       };
       contents = pkgs.appimageTools.extract { inherit pname version src; };
       valen = pkgs.appimageTools.wrapType2 {
