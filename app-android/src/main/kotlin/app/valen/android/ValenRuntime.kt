@@ -516,9 +516,19 @@ object ValenRuntime {
             spotifyHttp = spotify.api.http,
             identity = page.identity,
             okHttp = http,
-            onStartForeground = { AndroidPlayback.start(app) },
+            onStartForeground = {
+                AndroidPlayback.setNativeSpotifyActive(true)
+                if (!AndroidPlayback.isServiceRunning) {
+                    AndroidPlayback.start(app)
+                    kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                        while (!AndroidPlayback.isServiceRunning) delay(40)
+                    }
+                    delay(150)
+                }
+            },
             scope = scope,
         )
+        AndroidPlayback.nativeSpotifyOwnsPlayback = { nativeAudio.on || nativeAudio.holdsPlayback }
         nativeAudio.onFailure = { msg, trackUri ->
             spotify.reportNativeFailure(msg, trackUri)
         }

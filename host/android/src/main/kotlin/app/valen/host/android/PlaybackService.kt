@@ -30,9 +30,6 @@ import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
-import androidx.media.AudioAttributesCompat
-import androidx.media.AudioFocusRequestCompat
-import androidx.media.AudioManagerCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import app.valen.core.PlayerSnapshot
 import app.valen.core.Track
@@ -124,7 +121,6 @@ class PlaybackService : Service() {
         AndroidPlayback.service = null
         foreground = false
         holdCpu(false)
-        abandonAudioFocus()
         setNoisyReceiver(false)
         runCatching { session.release() }
         scope.cancel()
@@ -149,7 +145,6 @@ class PlaybackService : Service() {
         AndroidPlayback.ended()
         covered(null)
         holdCpu(false)
-        abandonAudioFocus()
         setNoisyReceiver(false)
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         foreground = false
@@ -188,43 +183,14 @@ class PlaybackService : Service() {
 
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-    private var audioFocusRequest: AudioFocusRequestCompat? = null
     private var noisyRegistered = false
-
-    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> AndroidPlayback.controls?.pause()
-        }
-    }
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !AndroidPlayback.nativeSpotifyActive) {
                 AndroidPlayback.controls?.pause()
             }
         }
-    }
-
-    private fun requestAudioFocus() {
-        val am = getSystemService(AudioManager::class.java) ?: return
-        val req = audioFocusRequest ?: AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(
-                AudioAttributesCompat.Builder()
-                    .setUsage(AudioAttributesCompat.USAGE_MEDIA)
-                    .setContentType(AudioAttributesCompat.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
-            .setOnAudioFocusChangeListener(focusListener, main)
-            .build()
-            .also { audioFocusRequest = it }
-        runCatching { AudioManagerCompat.requestAudioFocus(am, req) }
-    }
-
-    private fun abandonAudioFocus() {
-        val req = audioFocusRequest ?: return
-        val am = getSystemService(AudioManager::class.java) ?: return
-        runCatching { AudioManagerCompat.abandonAudioFocusRequest(am, req) }
     }
 
     private fun setNoisyReceiver(on: Boolean) {
@@ -266,11 +232,6 @@ class PlaybackService : Service() {
             info.track?.provider == app.valen.core.ProviderId.SPOTIFY &&
             !AndroidPlayback.nativeSpotifyActive
         setNoisyReceiver(webViewSpotifyPlaying)
-        if (webViewSpotifyPlaying) {
-            requestAudioFocus()
-        } else {
-            abandonAudioFocus()
-        }
         applyMetadata(info)
         applyState(info)
         if (AndroidPlayback.queue !== lastQueue) {

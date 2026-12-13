@@ -175,7 +175,6 @@ internal class Media3DrmPlayer(
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setLoadControl(loadControl)
-            .experimentalSetDynamicSchedulingEnabled(true)
             .build()
         exo.addListener(Events())
     }

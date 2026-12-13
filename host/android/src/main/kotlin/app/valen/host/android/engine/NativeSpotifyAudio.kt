@@ -36,7 +36,7 @@ class NativeSpotifyAudio(
     private val spotifyHttp: SpotifyHttp,
     private val identity: BrowserIdentity,
     private val okHttp: OkHttpClient,
-    private val onStartForeground: () -> Unit,
+    private val onStartForeground: suspend () -> Unit,
     private val scope: CoroutineScope,
 ) : AccountAudio {
     private val app = context.applicationContext
@@ -87,7 +87,6 @@ class NativeSpotifyAudio(
         order: List<String>?,
         shuffle: Boolean?,
     ) {
-        onStartForeground()
         lastPlay = PlayRequest(contextUri, trackUri, index, positionMs, order, shuffle)
         try {
             playOnce(contextUri, trackUri, index, positionMs, order, shuffle)
@@ -120,6 +119,7 @@ class NativeSpotifyAudio(
         shuffle: Boolean?,
     ) {
         val e = ensureStarted()
+        onStartForeground()
         val since = e.clockMs()
         if (trackUri != null && trackUri != contextUri) {
             e.play(contextUri, trackUri, index, order = order?.takeIf { it.isNotEmpty() }, shuffle = shuffle)
@@ -179,8 +179,10 @@ class NativeSpotifyAudio(
             autoAdvance = false,
         )
         p.onPlayerPause = { why ->
-            log("player paused itself: $why")
-            scope.launch { runCatching { e.pause() } }
+            if (engine === e) {
+                log("player paused itself: $why")
+                scope.launch { runCatching { e.pause() } }
+            }
         }
         scope.launch {
             e.events.collect { ev ->

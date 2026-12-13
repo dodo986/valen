@@ -135,4 +135,24 @@ class NativeEngineAndroidTest {
         assertFalse(ExoAudioPlayer.isLocalUri("https://rr1---sn.googlevideo.com/videoplayback"))
         assertFalse(ExoAudioPlayer.isLocalUri("valen-cache://YOUTUBE_MUSIC_123"))
     }
+
+    @Test
+    fun `AndroidPlayback nativeSpotifyActive reflects synchronous ownership check`() {
+        val prev = AndroidPlayback.nativeSpotifyOwnsPlayback
+        try {
+            AndroidPlayback.setNativeSpotifyActive(false)
+            AndroidPlayback.nativeSpotifyOwnsPlayback = null
+            assertFalse(AndroidPlayback.nativeSpotifyActive)
+
+            var owns = true
+            AndroidPlayback.nativeSpotifyOwnsPlayback = { owns }
+            assertTrue(AndroidPlayback.nativeSpotifyActive)
+
+            owns = false
+            assertFalse(AndroidPlayback.nativeSpotifyActive)
+        } finally {
+            AndroidPlayback.nativeSpotifyOwnsPlayback = prev
+            AndroidPlayback.setNativeSpotifyActive(false)
+        }
+    }
 }

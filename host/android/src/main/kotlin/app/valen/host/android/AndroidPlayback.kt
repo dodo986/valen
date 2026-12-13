@@ -43,14 +43,23 @@ object AndroidPlayback {
     @Volatile
     internal var current: PlayerSnapshot? = null
 
+    /** True when [PlaybackService] is attached and running in the foreground. */
+    val isServiceRunning: Boolean get() = service != null
+
+    /** Synchronous ownership check for [app.valen.host.android.engine.NativeSpotifyAudio]. */
+    @Volatile
+    var nativeSpotifyOwnsPlayback: (() -> Boolean)? = null
+
     /** True while [app.valen.host.android.engine.NativeSpotifyAudio] plays Spotify via ExoPlayer (which owns AudioFocus). */
     @Volatile
-    var nativeSpotifyActive: Boolean = false
-        private set
+    private var _nativeSpotifyActive: Boolean = false
+
+    val nativeSpotifyActive: Boolean
+        get() = nativeSpotifyOwnsPlayback?.invoke() == true || _nativeSpotifyActive
 
     fun setNativeSpotifyActive(active: Boolean) {
-        if (nativeSpotifyActive == active) return
-        nativeSpotifyActive = active
+        if (_nativeSpotifyActive == active) return
+        _nativeSpotifyActive = active
         service?.publish()
     }
 
