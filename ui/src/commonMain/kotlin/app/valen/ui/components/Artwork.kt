@@ -67,12 +67,12 @@ fun Artwork(
             raw <= 320 -> 320
             else -> 640
         }
-    }
+    } ?: 640
     val request = remember(url, animate, reduced, decodePx) {
         ImageRequest.Builder(context)
             .data(url?.let { artworkSource(it) })
             .apply {
-                if (decodePx != null) size(decodePx, decodePx)
+                size(decodePx, decodePx)
                 if (animate && !reduced) crossfade(Motion.ArtworkCrossfadeMs)
             }
             .build()
@@ -112,8 +112,9 @@ fun Artwork(
                 model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                // A 640px cover drawn at 48dp is a 13x reduction; plain bilinear turns that to noise.
-                filterQuality = FilterQuality.Medium,
+                // Small covers already decode to their exact 64/128px bucket, so hardware bilinear
+                // avoids extra GPU mipmap texture memory on mid-range phones; larger covers keep mipmaps.
+                filterQuality = if (decodePx <= 128) FilterQuality.Low else FilterQuality.Medium,
                 modifier = Modifier.matchParentSize(),
                 onSuccess = { success ->
                     if (measure) decoded = success.result.image

@@ -1,28 +1,28 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.theme
 
-import android.content.Context
 import android.os.Build
 import android.view.View
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.WeakHashMap
 
+/**
+ * Votes for the display's fastest refresh rate directly on the host ComposeView (API 35+) using
+ * a lightweight refcount, avoiding AndroidView inflation/attachment inside page transitions.
+ */
 @Composable
 actual fun HighRefreshWhile(active: () -> Boolean) {
     if (Build.VERSION.SDK_INT < 35) return
-    val currentActive by rememberUpdatedState(active)
+    val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var started by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     DisposableEffect(lifecycle) {
@@ -32,34 +32,40 @@ actual fun HighRefreshWhile(active: () -> Boolean) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    val want = started && currentActive()
-    AndroidView(
-        factory = { ctx -> VoterPixel(ctx) },
-        modifier = Modifier.size(1.dp),
-        update = { view -> view.setVoting(want) },
-    )
+    val want = started && active()
+    DisposableEffect(view, want) {
+        if (want) {
+            HostRefreshVoter.acquire(view)
+            onDispose { HostRefreshVoter.release(view) }
+        } else {
+            onDispose {}
+        }
+    }
 }
 
-private class VoterPixel(context: Context) : View(context) {
-    private var voting = false
-    private var maxHz = 120f
+private object HostRefreshVoter {
+    private val counts = WeakHashMap<View, Int>()
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        val modes = display?.supportedModes ?: return
-        maxHz = modes.maxOfOrNull { it.refreshRate } ?: 120f
-        applyVote()
+    fun acquire(view: View) {
+        val next = (counts[view] ?: 0) + 1
+        counts[view] = next
+        if (next == 1) apply(view, true)
     }
 
-    fun setVoting(active: Boolean) {
-        if (voting == active) return
-        voting = active
-        applyVote()
+    fun release(view: View) {
+        val next = ((counts[view] ?: 0) - 1).coerceAtLeast(0)
+        if (next == 0) {
+            counts.remove(view)
+            apply(view, false)
+        } else {
+            counts[view] = next
+        }
     }
 
-    private fun applyVote() {
+    private fun apply(view: View, voting: Boolean) {
         if (Build.VERSION.SDK_INT >= 35) {
-            requestedFrameRate = if (voting) maxHz else 0f
+            val maxHz = view.display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 120f
+            view.requestedFrameRate = if (voting) maxHz else 0f
         }
     }
 }

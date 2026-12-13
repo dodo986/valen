@@ -2,6 +2,9 @@
 package app.valen.ui.components
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+
+private val ZeroTilt = GyroTiltState()
 
 @Composable
-actual fun rememberGyroTilt(enabled: Boolean): Pair<Float, Float> = 0f to 0f
+actual fun rememberGyroTilt(enabled: Boolean): GyroTiltState = ZeroTilt

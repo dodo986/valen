@@ -145,9 +145,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     init {
         if (debuggable) runCatching { WebView.setWebContentsDebuggingEnabled(true) }
-        if (Widevine.tooOld(Widevine.version)) {
-            Log.w(LOG, "Widevine ${Widevine.version}: Spotify may refuse audio licences on this device")
-        }
+        Thread({
+            val v = runCatching { Widevine.version }.getOrNull()
+            if (Widevine.tooOld(v)) {
+                Log.w(LOG, "Widevine $v: Spotify may refuse audio licences on this device")
+            }
+        }, "valen-widevine").apply { isDaemon = true }.start()
         watchNetwork()
     }
 
@@ -894,26 +897,29 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     /** Frees the page and destroys its Chromium renderer when Spotify is idle or another provider plays. */
-    fun hibernate() = main.post {
-        if (_loginRequired.value || _loginLoad.value != LoginLoad.NONE) return@post
-        val current = _view ?: return@post
-        main.removeCallbacks(drmWatch)
-        main.removeCallbacks(loadTimeout)
-        main.removeCallbacks(retryPlayerPage)
-        onPageStarting?.invoke()
-        _view = null
-        loadAsked = false
-        _pageLoaded.value = false
-        _url.value = ""
-        pageStarts = 0
-        drmAsked = false
-        (current.parent as? ViewGroup)?.removeView(current)
-        (current as? AwakeWebView)?.setAwake(false)
-        (current as? AwakeWebView)?.releaseFromWindow()
-        runCatching { current.stopLoading() }
-        runCatching { current.loadUrl("about:blank") }
-        runCatching { current.onPause() }
-        runCatching { current.destroy() }
+    fun hibernate() {
+        if (_view == null) return
+        main.post {
+            if (_loginRequired.value || _loginLoad.value != LoginLoad.NONE) return@post
+            val current = _view ?: return@post
+            main.removeCallbacks(drmWatch)
+            main.removeCallbacks(loadTimeout)
+            main.removeCallbacks(retryPlayerPage)
+            onPageStarting?.invoke()
+            _view = null
+            loadAsked = false
+            _pageLoaded.value = false
+            _url.value = ""
+            pageStarts = 0
+            drmAsked = false
+            (current.parent as? ViewGroup)?.removeView(current)
+            (current as? AwakeWebView)?.setAwake(false)
+            (current as? AwakeWebView)?.releaseFromWindow()
+            runCatching { current.stopLoading() }
+            runCatching { current.loadUrl("about:blank") }
+            runCatching { current.onPause() }
+            runCatching { current.destroy() }
+        }
     }
 
     /** Frees the page (data saver, low memory). [load] brings it back. */

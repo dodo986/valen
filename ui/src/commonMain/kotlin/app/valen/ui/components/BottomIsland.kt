@@ -373,7 +373,8 @@ private fun IslandSeam(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = Space.step4)
-            .height(Layout.islandSeamHeight),
+            .height(Layout.islandSeamHeight)
+            .graphicsLayer(),
     ) {
         val e = expand()
         val hairlineW = size.width * e

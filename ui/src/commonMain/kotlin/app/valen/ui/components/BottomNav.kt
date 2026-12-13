@@ -25,7 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,7 +37,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInParent
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.valen.ui.Route
@@ -87,7 +87,8 @@ internal fun BottomNavRow(
 ) {
     val items = NavItems
     val selected = items.indexOfFirst { it == current || (it == Route.NowPlaying && current == Route.Queue) }
-    val bounds = remember { mutableStateMapOf<Int, Rect>() }
+    val bounds = remember { HashMap<Int, Rect>(items.size) }
+    var boundsVersion by remember { mutableIntStateOf(0) }
     val reduced = LocalReducedMotion.current
     val left = remember { Animatable(0f) }
     val right = remember { Animatable(0f) }
@@ -109,7 +110,11 @@ internal fun BottomNavRow(
         var rightJob: Job? = null
         var targetLeft = Float.NaN
         var targetRight = Float.NaN
-        snapshotFlow { bounds[selected] }.collect { target ->
+        snapshotFlow {
+            @Suppress("UNUSED_EXPRESSION")
+            boundsVersion
+            bounds[selected]
+        }.collect { target ->
             if (target == null) return@collect
             val first = left.value == 0f && right.value == 0f
             if (first || reduced) {
@@ -122,12 +127,12 @@ internal fun BottomNavRow(
                 return@collect
             }
             val forward = dirForward ?: (target.left > left.value)
-            if (targetLeft.isNaN() || abs(target.left - targetLeft) >= 0.5f) {
+            if (targetLeft.isNaN() || abs(target.left - targetLeft) >= 2f) {
                 targetLeft = target.left
                 leftJob?.cancel()
                 leftJob = launch { left.animateTo(target.left, if (forward) Motion.liquidTrail() else Motion.liquidLead()) }
             }
-            if (targetRight.isNaN() || abs(target.right - targetRight) >= 0.5f) {
+            if (targetRight.isNaN() || abs(target.right - targetRight) >= 2f) {
                 targetRight = target.right
                 rightJob?.cancel()
                 rightJob = launch { right.animateTo(target.right, if (forward) Motion.liquidLead() else Motion.liquidTrail()) }
@@ -177,9 +182,13 @@ internal fun BottomNavRow(
                 selected = index == selected,
                 onClick = { onNavigate(route) },
                 // In the row's own coordinates, which are the ones its droplet is drawn in.
-                modifier = Modifier.onGloballyPositioned {
+                modifier = Modifier.onPlaced {
                     val rect = it.boundsInParent()
-                    if (bounds[index] != rect) bounds[index] = rect
+                    val prev = bounds[index]
+                    if (prev == null || abs(prev.left - rect.left) >= 1f || abs(prev.right - rect.right) >= 1f) {
+                        bounds[index] = rect
+                        if (index == selected) boundsVersion++
+                    }
                 },
             )
         }

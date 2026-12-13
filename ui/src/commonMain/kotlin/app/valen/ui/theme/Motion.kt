@@ -44,6 +44,8 @@ object Motion {
      * leading edge running ahead in drips, while the old one sinks back and darkens.
      */
     const val PourMs = 620
+    /** Faster pour on compact phone screens so two full pages overlap for less time. */
+    const val CompactPourMs = 340
     val Pour: Easing = CubicBezierEasing(0.55f, 0f, 0.18f, 1f)
 
     /** How far the wet paint runs ahead of the page it reveals, as a share of the pour. */

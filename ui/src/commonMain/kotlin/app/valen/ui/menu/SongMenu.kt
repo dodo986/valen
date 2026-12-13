@@ -15,13 +15,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.core.Track
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.onSecondaryClick
+import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.ValenColors
 
 /** Where a song's menu was opened from; what it offers follows from it. */
@@ -103,14 +105,18 @@ fun MoreButton(
 ) {
     if (track == null) return
     val menu = LocalSongMenu.current
-    val bounds = remember { arrayOf(Rect.Zero) }
+    val compact = LocalChrome.current.compact
+    val placed = if (compact) null else remember { arrayOfNulls<LayoutCoordinates>(1) }
     IconTap(
         icon = Icons.Rounded.MoreHoriz,
         label = label,
-        onClick = { menu.open(track, origin, anchor = bounds[0], alignEnd = true, page = page) },
+        onClick = {
+            val anchor = placed?.get(0)?.takeIf { it.isAttached }?.boundsInRoot()
+            menu.open(track, origin, anchor = anchor, alignEnd = true, page = page)
+        },
         tint = tint,
         iconSize = iconSize,
-        modifier = modifier.onGloballyPositioned { bounds[0] = it.boundsInRoot() },
+        modifier = if (placed != null) modifier.onPlaced { placed[0] = it } else modifier,
     )
 }
 

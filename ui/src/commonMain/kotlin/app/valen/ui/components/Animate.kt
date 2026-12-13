@@ -37,7 +37,7 @@ import kotlin.random.Random
  */
 @Stable
 class PageEntrance {
-    var settled by mutableStateOf(false)
+    var settled: Boolean = false
         internal set
 }
 
@@ -110,20 +110,15 @@ fun Modifier.cardTransform(seed: Int, source: MutableInteractionSource): Modifie
     if (reduced) return this
     val compact = LocalChrome.current.compact
     val rest = remember(seed) { (Random(seed).nextFloat() * 2f - 1f) * Motion.PasteDegrees }
+    if (compact) {
+        return pressScale(source).graphicsLayer { rotationZ = rest }
+    }
     val pressed by source.collectIsPressedAsState()
     val press = animateFloatAsState(
         targetValue = if (pressed) Motion.PressedScale else 1f,
         animationSpec = Motion.squish(),
         label = "cardPress",
     )
-    if (compact) {
-        return graphicsLayer {
-            val s = press.value
-            scaleX = s
-            scaleY = s
-            rotationZ = rest
-        }
-    }
     val hovered by source.collectIsHoveredAsState()
     val lift = animateFloatAsState(
         targetValue = if (hovered) Motion.HoverScale else 1f,
@@ -152,10 +147,10 @@ fun Modifier.tilt(): Modifier {
     val reduced = LocalReducedMotion.current
     if (reduced) return this
     if (LocalChrome.current.compact) {
-        val (gx, gy) = rememberGyroTilt(enabled = true)
+        val gyro = rememberGyroTilt(enabled = true)
         return this.graphicsLayer {
-            rotationY = gx * Motion.TiltDegrees
-            rotationX = -gy * Motion.TiltDegrees
+            rotationY = gyro.x * Motion.TiltDegrees
+            rotationX = -gyro.y * Motion.TiltDegrees
             cameraDistance = 14f * density
         }
     }

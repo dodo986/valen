@@ -80,13 +80,17 @@ fun QueueRow(
     val compact = LocalChrome.current.compact
     val origin = menuIndex?.let { MenuOrigin.Queue(it) }
     val reduced = LocalReducedMotion.current
-    val lift = remember { Animatable(0f) }
-    LaunchedEffect(held) {
-        when {
-            reduced -> lift.snapTo(if (held) 1f else 0f)
-            held -> lift.animateTo(1f, Motion.lean())
-            // Let go: slapped flat, a touch past and back, like the paper it is.
-            lift.value > 0f -> lift.animateTo(0f, tween(Motion.KineticMs, easing = Motion.Kinetic))
+    val everHeld = remember { booleanArrayOf(held) }
+    if (held) everHeld[0] = true
+    val lift = if (everHeld[0]) remember { Animatable(if (held) 1f else 0f) } else null
+    if (lift != null) {
+        LaunchedEffect(held) {
+            when {
+                reduced -> lift.snapTo(if (held) 1f else 0f)
+                held -> lift.animateTo(1f, Motion.lean())
+                // Let go: slapped flat, a touch past and back, like the paper it is.
+                lift.value > 0f -> lift.animateTo(0f, tween(Motion.KineticMs, easing = Motion.Kinetic))
+            }
         }
     }
     Row(
@@ -94,23 +98,30 @@ fun QueueRow(
         modifier = modifier
             .fillMaxWidth()
             .height(QueueRowHeight)
-            .graphicsLayer {
-                val l = lift.value
-                val s = 1f + (Motion.HeldScale - 1f) * l
-                scaleX = s
-                scaleY = s
-                rotationZ = -Motion.HeldDegrees * l
-            }
-            .drawBehind {
-                // Lifted, the strip catches the light: the raised fill, in the row's own shape.
-                val l = lift.value.coerceIn(0f, 1f)
-                if (l > 0f) {
-                    drawOutline(
-                        Radii.rowShape.createOutline(size, layoutDirection, this),
-                        ValenColors.Fill.copy(alpha = ValenColors.Fill.alpha * l),
-                    )
-                }
-            }
+            .then(
+                if (lift != null) {
+                    Modifier
+                        .graphicsLayer {
+                            val l = lift.value
+                            val s = 1f + (Motion.HeldScale - 1f) * l
+                            scaleX = s
+                            scaleY = s
+                            rotationZ = -Motion.HeldDegrees * l
+                        }
+                        .drawBehind {
+                            // Lifted, the strip catches the light: the raised fill, in the row's own shape.
+                            val l = lift.value.coerceIn(0f, 1f)
+                            if (l > 0f) {
+                                drawOutline(
+                                    Radii.rowShape.createOutline(size, layoutDirection, this),
+                                    ValenColors.Fill.copy(alpha = ValenColors.Fill.alpha * l),
+                                )
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            )
             .then(if (origin != null) Modifier.songMenuOnRightClick(track, origin) else Modifier)
             .tap(
                 onClick = onPlay,

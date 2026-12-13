@@ -205,9 +205,20 @@ object ArtworkPalette {
     /** Selected preset seed colour when [followCover] is false. */
     var seedColor by androidx.compose.runtime.mutableStateOf(Fallback)
 
-    /** No artwork (or cover colour off): the selected preset seed's family. */
+    private var cachedNeutralSeed: Color = Fallback
+    private var cachedNeutral: ArtworkTones = ArtworkTones(Fallback, Fallback, Fallback, black = true)
+
+    /** No artwork (or cover colour off): the selected preset seed's family (cached per seed). */
     val Neutral: ArtworkTones
-        get() = ArtworkTones(seedColor, seedColor, seedColor, black = true)
+        get() {
+            val seed = seedColor
+            val current = cachedNeutral
+            if (seed == cachedNeutralSeed) return current
+            return ArtworkTones(seed, seed, seed, black = true).also {
+                cachedNeutralSeed = seed
+                cachedNeutral = it
+            }
+        }
 
     private val cache = mutableStateMapOf<String, ArtworkTones>()
     private val order = ArrayDeque<String>()

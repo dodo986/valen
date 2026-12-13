@@ -136,6 +136,8 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.TrackType
 import app.valen.ui.theme.ValenColors
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -298,7 +300,7 @@ private fun PlaylistList(
                 .fillMaxSize()
                 .touchDragScroll(listState, Orientation.Vertical),
         ) {
-            item(key = "header") {
+            item(key = "header", contentType = "header") {
                 ContentColumn {
                     PageTop()
                     PageTitle(title = "Playlists", trailing = if (compact) null else actions)
@@ -340,7 +342,7 @@ private fun PlaylistList(
                 }
             } else {
                 if (libraryRows.isNotEmpty()) {
-                    itemsIndexed(libraryRows, key = { r, _ -> "lib:$r" }) { r, row ->
+                    itemsIndexed(libraryRows, key = { r, _ -> "lib:$r" }, contentType = { _, _ -> "grid-row" }) { r, row ->
                         ContentColumn {
                             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                                 row.forEachIndexed { c, playlist ->
@@ -421,7 +423,7 @@ private fun PlaylistList(
                         }
                         else -> {
                             val rows = accountRows[section.provider].orEmpty()
-                            itemsIndexed(rows, key = { r, _ -> "acc:$pid:$r" }) { r, row ->
+                            itemsIndexed(rows, key = { r, _ -> "acc:$pid:$r" }, contentType = { _, _ -> "acc-row" }) { r, row ->
                                 ContentColumn {
                                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                                         row.forEachIndexed { c, ref ->
@@ -616,6 +618,7 @@ private fun AccountPlaylistDetail(
                         contentDescription = null,
                         iconSize = 40.dp,
                         measure = true,
+                        decodeSize = if (chrome.compact) 112.dp else 200.dp,
                         modifier = Modifier.size(if (chrome.compact) 112.dp else 200.dp),
                     )
                     Column(
@@ -673,9 +676,14 @@ private fun PlaylistDetail(
 ) {
     val chrome = LocalChrome.current
     val scope = LocalAppScope.current
-    val snapshot by coordinator.nowPlaying.collectAsState()
-    val playingKey = snapshot?.track?.key
-    val accent = ArtworkPalette.tones(snapshot?.track?.artworkUrl).bright
+    val nowPlayingSlice by remember(coordinator) {
+        coordinator.nowPlaying.map { Triple(it?.track?.key, it?.track?.artworkUrl, it?.isPlaying == true) }.distinctUntilChanged()
+    }.collectAsState(
+        coordinator.nowPlaying.value.let { Triple(it?.track?.key, it?.track?.artworkUrl, it?.isPlaying == true) },
+    )
+    val playingKey = nowPlayingSlice.first
+    val isCurrentlyPlaying = nowPlayingSlice.third
+    val accent = ArtworkPalette.tones(nowPlayingSlice.second).bright
     // The playlist's backdrop belongs to its cover, even when the app uses black and pink.
     val coverTones = ArtworkPalette.measured(coverOf(playlist)) ?: ArtworkPalette.Neutral
 
@@ -698,18 +706,27 @@ private fun PlaylistDetail(
 
     val singleProvider = remember(playlist.tracks) { playlist.tracks.map { it.provider }.distinct().singleOrNull() }
     val effectiveTarget = playThrough?.takeIf { it != singleProvider && coordinator.canUseProvider(it) }
-    val playable = if (effectiveTarget != null) {
-        sorted.map { it.value }
-    } else {
-        sorted.map { it.value }.filter { manager.canPlay(it) }
+    val playable = remember(sorted, effectiveTarget, manager) {
+        if (effectiveTarget != null) {
+            sorted.map { it.value }
+        } else {
+            sorted.map { it.value }.filter { manager.canPlay(it) }
+        }
     }
     val source = playlist.source?.link()
 
-    // Kept on this device: the shelf's state for this list, when the platform keeps songs at all.
+    // Kept on this device: narrow to this playlist's download slice so unrelated downloads never recompose all rows.
     val shelf = coordinator.offline
-    val offline by (shelf?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(app.valen.core.OfflineState()) }).collectAsState()
-    val download = offline.playlists[playlist.id]
-    val downloadable = shelf != null && playlist.tracks.any { it.provider != app.valen.core.ProviderId.LOCAL }
+    val offlineSlice by remember(shelf, playlist.id) {
+        (shelf?.state ?: kotlinx.coroutines.flow.MutableStateFlow(app.valen.core.OfflineState()))
+            .map { it.playlists[playlist.id] to it.resting }
+            .distinctUntilChanged()
+    }.collectAsState(shelf?.state?.value?.let { it.playlists[playlist.id] to it.resting } ?: (null to null))
+    val download = offlineSlice.first
+    val offlineResting = offlineSlice.second
+    val downloadable = remember(shelf, playlist.tracks) {
+        shelf != null && playlist.tracks.any { it.provider != app.valen.core.ProviderId.LOCAL }
+    }
     var unkeeping by remember(playlist.id) { mutableStateOf(false) }
 
     // The song Shuffle will start with is picked when the page opens, so it can be looked up ahead
@@ -845,7 +862,7 @@ private fun PlaylistDetail(
                 .fillMaxSize()
                 .touchDragScroll(listState, Orientation.Vertical),
         ) {
-            item(key = "header") {
+            item(key = "header", contentType = "header") {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     AmbientWash(tones = coverTones, strength = 0.62f, modifier = Modifier.matchParentSize())
                     ContentColumn {
@@ -1070,7 +1087,7 @@ private fun PlaylistDetail(
                             }
                         }
                         if (download != null && shelf != null) {
-                            DownloadProgress(download, offline.resting, shelf.folder, onRetry = { shelf.keep(playlist) })
+                            DownloadProgress(download, offlineResting, shelf.folder, onRetry = { shelf.keep(playlist) })
                         }
                         progress?.let { running ->
                             Spacer(Modifier.height(Space.step4))
@@ -1181,16 +1198,18 @@ private fun PlaylistDetail(
             }
 
             // Keyed by each song's place in the list, so a new sort slides the rows to theirs.
-            itemsIndexed(shown, key = { _, entry -> "${entry.index}:${entry.value.key}" }) { i, entry ->
+            val sortingActive = order != ListOrder.Own || reversed || find.isNotBlank()
+            itemsIndexed(shown, key = { _, entry -> "${entry.index}:${entry.value.key}" }, contentType = { _, _ -> "song" }) { i, entry ->
                 val track = entry.value
-                PageRow(Modifier.animateItem(placementSpec = Motion.QueueReorder)) {
+                val rowMod = if (sortingActive) Modifier.animateItem(placementSpec = Motion.QueueReorder) else Modifier
+                PageRow(rowMod) {
                     if (effectiveTarget != null || manager.canPlay(track)) {
                         ResultRow(
                             modifier = Modifier.rise(i + 2),
                             menu = MenuOrigin.InPlaylist(playlist.id),
                             track = track,
                             current = track.key == playingKey,
-                            playing = track.key == playingKey && snapshot?.isPlaying == true,
+                            playing = track.key == playingKey && isCurrentlyPlaying,
                             accent = accent,
                             onPlay = {
                                 val start = playable.firstOrNull { it.key == track.key } ?: track
@@ -1263,7 +1282,7 @@ private fun PlaylistDetail(
                 adding.failure?.let { reason ->
                     item(key = "add-failure") { PageRow { InlineError(reason) } }
                 }
-                items(adding.results, key = { "add:${it.key}" }) { found ->
+                items(adding.results, key = { "add:${it.key}" }, contentType = { "add-song" }) { found ->
                     val inside = manager.trackIn(playlist, found) != null
                     PageRow(Modifier.animateItem()) {
                         AddSongRow(
@@ -1308,7 +1327,7 @@ private fun PlaylistDetail(
                         )
                     }
                 }
-                items(playlist.unmatched, key = { it.title + "|" + it.artist }) { entry ->
+                items(playlist.unmatched, key = { it.title + "|" + it.artist }, contentType = { "unmatched" }) { entry ->
                     PageRow {
                         Column(
                             modifier = Modifier
@@ -1497,7 +1516,7 @@ private fun AddSongRow(track: Track, inside: Boolean, listName: String, busy: Bo
             .tap(onClick = onPlay, shape = Radii.rowShape)
             .padding(start = Space.step2),
     ) {
-        Artwork(url = track.artworkUrl, shape = Radii.coverShape, contentDescription = null, iconSize = 20.dp, modifier = Modifier.size(48.dp))
+        ArtworkSquare(url = track.artworkUrl, size = 48.dp)
         Column(Modifier.weight(1f).padding(horizontal = Space.step3)) {
             Text(track.title, style = MaterialTheme.typography.titleMedium, color = ValenColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
@@ -1508,26 +1527,41 @@ private fun AddSongRow(track: Track, inside: Boolean, listName: String, busy: Bo
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        AnimatedContent(
-            targetState = inside,
-            transitionSpec = {
-                if (reduced) {
-                    fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
-                } else {
-                    (scaleIn(Motion.morph(), initialScale = 0.4f) + fadeIn(Motion.morph())) togetherWith
-                        (scaleOut(Motion.exit(), targetScale = 0.4f) + fadeOut(Motion.exit()))
-                }
-            },
-            label = "addMorph",
-        ) { added ->
-            IconTap(
-                icon = if (added) Icons.Rounded.Check else Icons.Rounded.Add,
-                label = if (busy) "Adding to $listName" else if (added) "In $listName" else "Add to $listName",
-                onClick = onAdd,
-                enabled = !added && !busy,
-                tint = if (added) ValenColors.Primary else ValenColors.Text,
-                modifier = Modifier.padding(end = Space.step1),
-            )
+        // Avoid AnimatedContent inside LazyColumn rows (causes RectList crash on teardown; see AGENTS.md §5).
+        val seenInside = remember { booleanArrayOf(inside) }
+        val popState = remember { mutableStateOf<Animatable<Float, *>?>(null) }
+        if (seenInside[0] != inside) {
+            seenInside[0] = inside
+            if (!reduced && popState.value == null) popState.value = Animatable(0.4f)
         }
+        val activePop = popState.value
+        if (activePop != null) {
+            LaunchedEffect(inside) {
+                if (!reduced) {
+                    activePop.snapTo(0.4f)
+                    activePop.animateTo(1f, Motion.squish())
+                }
+            }
+        }
+        IconTap(
+            icon = if (inside) Icons.Rounded.Check else Icons.Rounded.Add,
+            label = if (busy) "Adding to $listName" else if (inside) "In $listName" else "Add to $listName",
+            onClick = onAdd,
+            enabled = !inside && !busy,
+            tint = if (inside) ValenColors.Primary else ValenColors.Text,
+            modifier = Modifier
+                .padding(end = Space.step1)
+                .then(
+                    if (activePop != null) {
+                        Modifier.graphicsLayer {
+                            val s = activePop.value
+                            scaleX = s
+                            scaleY = s
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        )
     }
 }

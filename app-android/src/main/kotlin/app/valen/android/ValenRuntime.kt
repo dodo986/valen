@@ -206,7 +206,8 @@ object ValenRuntime {
         )
         // Songs kept on disk for both, one cache (ExoPlayer allows one per folder) and one shared
         // ExoPlayer across YTM, SoundCloud, and Local so provider switches never tear down the sink.
-        val songs = ExoStreamCache(app, DiskAudioCache.budget(File(app.cacheDir, "songs"), SONG_CACHE_BYTES), http, scope)
+        val songs = ExoStreamCache(app, DiskAudioCache.budget(File(app.cacheDir, "songs"), SONG_CACHE_BYTES), http, workScope)
+            .also { it.warmUp() }
         val sharedExo = SharedAudioPlayer(ExoAudioPlayer(app, scope, http, songs), scope).also { this.sharedExo = it }
         val ytmusic = YtmusicNativeProvider(
             ytmSignIn,
@@ -320,7 +321,7 @@ object ValenRuntime {
             cast = LanCastController(http, scope),
             videoResolver = YoutubeVideoResolver(http),
         )
-        scope.launch {
+        workScope.launch {
             var lastKey: String? = null
             var lastPlaying: Boolean? = null
             coordinator.snapshot.collect { snap ->
@@ -396,7 +397,7 @@ object ValenRuntime {
             spotify?.api?.bridge?.logger = { line -> android.util.Log.d("ValenSpotify", line) }
             scope.launch { coordinator.notice.collect { if (it != null) android.util.Log.i("ValenNotice", it) } }
         }
-        scope.launch {
+        workScope.launch {
             // Nothing on show ends the session only when the queue is empty too: a song that is
             // between two states never takes the notification (and the service) away.
             combine(coordinator.snapshot, coordinator.queue) { shown, queue -> shown to queue.isEmpty() }
@@ -405,7 +406,7 @@ object ValenRuntime {
                     if (shown != null || empty) AndroidPlayback.setSnapshot(app, shown)
                 }
         }
-        scope.launch {
+        workScope.launch {
             combine(coordinator.queue, coordinator.index) { queue, index -> queue to index }
                 .collect { (queue, index) -> AndroidPlayback.setQueue(app, queue, index) }
         }
@@ -416,7 +417,7 @@ object ValenRuntime {
         val spotifySignIn = signIns[ProviderId.SPOTIFY]
         val sp = spotifyProvider
         if (page != null && spotifySignIn != null) {
-            scope.launch {
+            workScope.launch {
                 kotlinx.coroutines.delay(WEB_PLAYER_DELAY_MS)
                 val restored = coordinator.nowPlaying.value?.track
                 val needsPage = restored?.provider == ProviderId.SPOTIFY &&
@@ -427,7 +428,7 @@ object ValenRuntime {
                     page.ensureLoaded()
                 }
             }
-            scope.launch {
+            workScope.launch {
                 var lastSpotifyActiveMs = System.currentTimeMillis()
                 var nativePlayingSinceMs = 0L
                 while (isActive) {

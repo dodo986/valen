@@ -43,12 +43,23 @@ class ExoStreamCache(
 ) : StreamCache {
     private val app = context.applicationContext
 
-    /** One per folder per process, as ExoPlayer requires: the app makes one and shares it. */
-    val cache: SimpleCache = SimpleCache(
-        File(app.cacheDir, "songs"),
-        LeastRecentlyUsedCacheEvictor(maxBytes),
-        StandaloneDatabaseProvider(app),
-    )
+    /**
+     * One per folder per process, as ExoPlayer requires: the app makes one and shares it.
+     * Built lazily (and warmed on [Dispatchers.IO] via [warmUp]) so `Application.onCreate` never
+     * stalls the main thread on SQLite and `cacheDir/songs` disk scanning.
+     */
+    val cache: SimpleCache by lazy {
+        SimpleCache(
+            File(app.cacheDir, "songs"),
+            LeastRecentlyUsedCacheEvictor(maxBytes),
+            StandaloneDatabaseProvider(app),
+        )
+    }
+
+    /** Opens the on-disk cache off the main thread ahead of the first song. */
+    fun warmUp() {
+        scope.launch(Dispatchers.IO) { runCatching { cache } }
+    }
 
     private val busy: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val writers = ConcurrentHashMap<String, CacheWriter>()

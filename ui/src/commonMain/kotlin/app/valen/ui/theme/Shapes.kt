@@ -2,7 +2,9 @@
 package app.valen.ui.theme
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
@@ -10,6 +12,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 /**
@@ -27,9 +30,17 @@ import kotlin.math.roundToInt
 @Immutable
 data class Squircle(val reach: Dp) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val r = with(density) { reach.toPx() }.coerceAtMost(minOf(size.width, size.height) / 2f)
+        val minDim = minOf(size.width, size.height)
+        val r = with(density) { reach.toPx() }.coerceAtMost(minDim / 2f)
         if (r <= 0.5f) return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
-        val key = OutlineKey(
+        // For small covers/thumbnails (e.g. 48dp list rows), a superellipse and a matched rounded
+        // rectangle differ by < 1px at the corner, while Outline.Rounded uses the GPU's fast
+        // hardware RenderNode outline clip instead of stencil/path rasterization per scrolling row.
+        if (reach <= 16.dp && minDim <= 200f) {
+            val cr = CornerRadius(r * 0.78f, r * 0.78f)
+            return Outline.Rounded(RoundRect(0f, 0f, size.width, size.height, cr))
+        }
+        val key = packOutlineKey(
             reachHalfPx = (r * 2f).roundToInt(),
             widthHalfPx = (size.width * 2f).roundToInt(),
             heightHalfPx = (size.height * 2f).roundToInt(),
@@ -61,19 +72,22 @@ data class Squircle(val reach: Dp) : Shape {
 private const val CubicHandle = 0.988f
 private const val MaxCachedOutlines = 64
 
-private data class OutlineKey(val reachHalfPx: Int, val widthHalfPx: Int, val heightHalfPx: Int)
+private fun packOutlineKey(reachHalfPx: Int, widthHalfPx: Int, heightHalfPx: Int): Long =
+    ((reachHalfPx.toLong() and 0xFFFFFL) shl 44) or
+        ((widthHalfPx.toLong() and 0x3FFFFFL) shl 22) or
+        (heightHalfPx.toLong() and 0x3FFFFFL)
 
 private object OutlineCache {
-    private val map = object : LinkedHashMap<OutlineKey, Outline>(MaxCachedOutlines, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<OutlineKey, Outline>): Boolean =
+    private val map = object : LinkedHashMap<Long, Outline>(MaxCachedOutlines, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Outline>): Boolean =
             size > MaxCachedOutlines
     }
 
     @Synchronized
-    fun get(key: OutlineKey): Outline? = map[key]
+    fun get(key: Long): Outline? = map[key]
 
     @Synchronized
-    fun put(key: OutlineKey, outline: Outline) {
+    fun put(key: Long, outline: Outline) {
         map[key] = outline
     }
 }

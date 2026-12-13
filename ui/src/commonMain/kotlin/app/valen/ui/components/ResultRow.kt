@@ -124,15 +124,18 @@ fun ResultRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = if (compact) 150.dp else 420.dp),
                 )
-                Text(
-                    text = buildString {
+                val sourceText = androidx.compose.runtime.remember(track.provider, alsoOn, compact) {
+                    buildString {
                         append("  ·  ").append(track.provider.short)
                         if (alsoOn.isNotEmpty()) {
                             // A phone has room for the count; a wide row names them.
                             append("  +  ")
                             append(if (compact) alsoOn.size.toString() else alsoOn.joinToString(", ") { it.short })
                         }
-                    },
+                    }
+                }
+                Text(
+                    text = sourceText,
                     style = MaterialTheme.typography.bodySmall,
                     color = ValenColors.Text3,
                     maxLines = 1,
@@ -152,15 +155,23 @@ fun ResultRow(
         // Once it is in, the plus turns into a tick: the new glyph pops in from small on the
         // press's spring. One glyph that changes, not an AnimatedContent: a subcomposition in
         // every row of a lazy list threw inside Compose ("LayoutNode not found in RectList")
-        // when the list's rows were taken down.
-        val pop = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(1f) }
+        // when the list's rows were taken down. Allocate Animatable + graphicsLayer only once
+        // queued state actually transitions so scrolling rows stay zero-cost.
         val seenQueued = androidx.compose.runtime.remember { booleanArrayOf(queued) }
-        androidx.compose.runtime.LaunchedEffect(queued) {
-            if (seenQueued[0] == queued) return@LaunchedEffect
+        val popState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<androidx.compose.animation.core.Animatable<Float, *>?>(null) }
+        if (seenQueued[0] != queued) {
             seenQueued[0] = queued
-            if (!reducedMotion) {
-                pop.snapTo(0.4f)
-                pop.animateTo(1f, Motion.squish())
+            if (!reducedMotion && popState.value == null) {
+                popState.value = androidx.compose.animation.core.Animatable(0.4f)
+            }
+        }
+        val activePop = popState.value
+        if (activePop != null) {
+            androidx.compose.runtime.LaunchedEffect(queued) {
+                if (!reducedMotion) {
+                    activePop.snapTo(0.4f)
+                    activePop.animateTo(1f, Motion.squish())
+                }
             }
         }
         IconTap(
@@ -181,10 +192,17 @@ fun ResultRow(
             enabled = !queued,
             modifier = Modifier
                 .padding(end = if (menu != null) 0.dp else Space.step1)
-                .graphicsLayer {
-                    scaleX = pop.value
-                    scaleY = pop.value
-                },
+                .then(
+                    if (activePop != null) {
+                        Modifier.graphicsLayer {
+                            val s = activePop.value
+                            scaleX = s
+                            scaleY = s
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
         if (menu != null) {
             MoreButton(track = track, origin = menu, modifier = Modifier.padding(end = Space.step1))

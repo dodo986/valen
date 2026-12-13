@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -65,6 +66,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import app.valen.ui.theme.Glass
+import app.valen.ui.theme.LocalChrome
+import app.valen.ui.theme.LocalElementBlur
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
@@ -94,6 +97,9 @@ class Backdrop {
 
     /** Bumped each time the content is recorded again, so the glass over it redraws too. */
     internal var frame by mutableIntStateOf(0)
+
+    /** Active glass surfaces currently reading this backdrop. */
+    internal var readers = 0
 }
 
 /** The backdrop the glass in this part of the tree sees through; null where there is none. */
@@ -107,6 +113,10 @@ fun Modifier.backdropSource(backdrop: Backdrop): Modifier {
     return this
         .onGloballyPositioned { backdrop.origin = it.positionInRoot() }
         .drawWithContent {
+            if (backdrop.readers <= 0) {
+                drawContent()
+                return@drawWithContent
+            }
             layer.record { this@drawWithContent.drawContent() }
             drawLayer(layer)
             // Written without being read here, or the source would invalidate itself forever.
@@ -137,17 +147,23 @@ fun GlassSurface(
 ) {
     val backdrop = LocalBackdrop.current
     val reduced = LocalReducedMotion.current
-    // Under Battery Saver (or with animations off) the glass is the solid fill: a live blur is
-    // re-rendered for every frame of the page beneath it, the dearest thing a phone draws here.
-    val clear = backdrop != null && GlassBlur.supported && !reduced
+    val compact = LocalChrome.current.compact
+    val elementBlur = LocalElementBlur.current
+    // Under Battery Saver, animations off, or Element Blur disabled, glass uses its solid fill:
+    // a live blur is the dearest thing a mid-range phone draws here.
+    val clear = backdrop != null && GlassBlur.supported && !reduced && elementBlur
     var position by remember { mutableStateOf(Offset.Zero) }
     var hovered by remember { mutableStateOf(false) }
     val lastPointer = remember { arrayOf(Offset.Zero) }
-    val glintState = animateFloatAsState(
-        targetValue = if (hovered && !reduced) 1f else 0f,
-        animationSpec = Motion.standard(),
-        label = "glassGlint",
-    )
+    val glintState = if (compact || reduced) {
+        null
+    } else {
+        animateFloatAsState(
+            targetValue = if (hovered) 1f else 0f,
+            animationSpec = Motion.standard(),
+            label = "glassGlint",
+        )
+    }
 
     val sweep = remember { Animatable(1f) }
     val gulp = remember { Animatable(0f) }
@@ -179,21 +195,35 @@ fun GlassSurface(
     // spent drawing while music played.
     val turn = remember { mutableFloatStateOf(0f) }
     var circling by remember { mutableStateOf(false) }
-    LaunchedEffect(orbit && !reduced, sweepKey) {
-        circling = orbit && !reduced
+    val wallVisible = app.valen.ui.LocalWallVisible.current
+    LaunchedEffect(orbit && !reduced && wallVisible, sweepKey) {
+        circling = orbit && !reduced && wallVisible
         if (!circling) return@LaunchedEffect
-        // At the screen's own rate (smooth at 120 Hz) for the laps only, then no frames at all.
-        val lapsNanos = OrbitLaps * Motion.OrbitMs * 1_000_000L
-        var start = -1L
-        var last = -1L
-        while (true) {
-            val done = withFrameNanos { now ->
-                if (start < 0L) { start = now; last = now }
-                turn.floatValue = (turn.floatValue + (now - last) / (Motion.OrbitMs * 1_000_000f)) % 1f
-                last = now
-                now - start >= lapsNanos
+        val laps = if (compact) 1 else OrbitLaps
+        if (compact) {
+            // On mobile, step the soft rim light at ~30 Hz for one lap instead of hammering
+            // 120 Hz frames for 13 seconds on every song start.
+            val totalMs = laps * Motion.OrbitMs.toLong()
+            var elapsed = 0L
+            while (elapsed < totalMs) {
+                delay(33L)
+                elapsed += 33L
+                turn.floatValue = (turn.floatValue + 33f / Motion.OrbitMs) % 1f
             }
-            if (done) break
+        } else {
+            // At the screen's own rate (smooth at 120 Hz) for the laps only, then no frames at all.
+            val lapsNanos = laps * Motion.OrbitMs * 1_000_000L
+            var start = -1L
+            var last = -1L
+            while (true) {
+                val done = withFrameNanos { now ->
+                    if (start < 0L) { start = now; last = now }
+                    turn.floatValue = (turn.floatValue + (now - last) / (Motion.OrbitMs * 1_000_000f)) % 1f
+                    last = now
+                    now - start >= lapsNanos
+                }
+                if (done) break
+            }
         }
         circling = false
     }
@@ -218,27 +248,33 @@ fun GlassSurface(
                 scaleY = 1f - 0.1f * g
             }
             .onGloballyPositioned { position = it.positionInRoot() }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull() ?: continue
-                        if (change.type != PointerType.Mouse && change.type != PointerType.Touch) continue
-                        if (event.type == PointerEventType.Exit || (change.type == PointerType.Touch && !change.pressed)) {
-                            hovered = false
-                        } else {
-                            hovered = true
-                            lastPointer[0] = change.position
+            .then(
+                if (compact || reduced) {
+                    Modifier
+                } else {
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull() ?: continue
+                                if (change.type != PointerType.Mouse) continue
+                                if (event.type == PointerEventType.Exit) {
+                                    hovered = false
+                                } else {
+                                    hovered = true
+                                    lastPointer[0] = change.position
+                                }
+                            }
                         }
                     }
-                }
-            }
+                },
+            )
             .clip(shape)
             .then(if (clear) Modifier else Modifier.background(solid)),
     ) {
         if (clear) {
             GlassBackdrop(
-                backdrop = backdrop!!,
+                backdrop = backdrop,
                 position = { position },
                 corner = corner,
                 veil = veil,
@@ -271,7 +307,7 @@ fun GlassSurface(
                         endY = sheenDepth,
                     )
                     onDrawBehind {
-                        val g = glintState.value
+                        val g = glintState?.value ?: 0f
                         val o = orbitStrengthState.value
                         drawGlassLight(
                             outline,
@@ -308,6 +344,10 @@ private fun BoxScope.GlassBackdrop(
     // The blur sigma is blur / 2f; 2.5σ (~1.25 * blur) plus bend covers the blur tail and rim refraction.
     val bleed = (blur * 1.25f + bend).roundToInt()
     val cache = remember { EffectCache() }
+    DisposableEffect(backdrop) {
+        backdrop.readers++
+        onDispose { backdrop.readers = (backdrop.readers - 1).coerceAtLeast(0) }
+    }
     // The page is sampled at most every [Glass.backdropStep] while it moves: a pour or a scroll
     // redraws the wall every frame, and following each one re-blurred the whole backdrop behind
     // every piece of chrome at the display's full rate — the dearest thing a phone draws here.

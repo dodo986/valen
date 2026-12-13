@@ -320,7 +320,7 @@ fun KineticText(
         }
         clock.animateTo(1f, tween(span.toInt(), easing = LinearEasing))
     }
-    val textLayer = rememberGraphicsLayer()
+    val textLayer = if (startDone) null else rememberGraphicsLayer()
     Text(
         text = text,
         style = style,
@@ -346,8 +346,8 @@ fun KineticText(
                 val thick = 5.dp.toPx()
                 val mainPen = Stroke(thick, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val flickPen = Stroke(thick * 0.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                // Precompute each glyph's clip box once per layout instead of 40x per frame.
-                val glyphs = if (result != null) {
+                // Precompute glyph clip boxes only when the kinetic rise animation will actually run.
+                val glyphs = if (result != null && textLayer != null) {
                     val count = result.layoutInput.text.length
                     ArrayList<KineticGlyph>(count).apply {
                         for (i in 0 until count) {
@@ -368,7 +368,7 @@ fun KineticText(
                         drawMarker(stroke, measure!!, flick!!, segment, dripPath, marker.value, drip.value, underline, mainPen, flickPen, thick)
                     }
                     val t = clock.value
-                    if (t >= 1f || result == null) {
+                    if (t >= 1f || result == null || textLayer == null) {
                         drawContent()
                         return@onDrawWithContent
                     }
@@ -428,6 +428,11 @@ private class KineticGlyph(
  */
 @Composable
 fun Modifier.markerSwipe(active: Boolean, color: Color, seed: Int): Modifier {
+    // Almost every row in a playlist/search list is inactive: skip Animatable, LaunchedEffect,
+    // native Path, and native PathMeasure allocations completely until a row becomes active.
+    var activated by remember { mutableStateOf(active) }
+    if (active && !activated) activated = true
+    if (!activated) return this
     val reduced = LocalReducedMotion.current
     val progress = remember { Animatable(if (active) 1f else 0f) }
     LaunchedEffect(active) {

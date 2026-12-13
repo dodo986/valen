@@ -208,7 +208,10 @@ fun ValenApp(
         val scope = rememberCoroutineScope()
         val nav = remember(startRoute) { Nav(Route.from(startRoute)) }
         val search = remember(startQuery) { SearchState(startQuery.orEmpty()) }
-        val playing by coordinator.nowPlaying.collectAsState()
+        val playingArtFlow = remember(coordinator) {
+            coordinator.nowPlaying.map { it?.track?.artworkUrl }.distinctUntilChanged()
+        }
+        val playingArt by playingArtFlow.collectAsState(coordinator.nowPlaying.value?.track?.artworkUrl)
         val rootSettingsFlow = remember(coordinator) {
             coordinator.settings.map {
                 Triple(it.coverColour to it.colorPreset, it.onboarded, it.motionSpeed to it.elementBlur)
@@ -227,7 +230,7 @@ fun ValenApp(
         // Set before anything reads a tone this frame, so the first frame is already right.
         ArtworkPalette.followCover = followCover
         ArtworkPalette.seedColor = androidx.compose.ui.graphics.Color(colorPreset.seedHex)
-        val tones = app.valen.ui.artwork.rememberSettledTones(playing?.track?.artworkUrl)
+        val tones = app.valen.ui.artwork.rememberSettledTones(playingArt)
         // The whole app is one colour: preset on black by default, or the playing cover's.
         // AmbientWash pours the colour transition in the draw phase; updating the scheme once per
         // settled cover avoids recomposing the entire app tree 60 times a second.
@@ -448,22 +451,19 @@ private fun WideApp(
     search: SearchState,
     rail: Boolean,
 ) {
-    val scope = LocalAppScope.current
-    val snapshot by coordinator.nowPlaying.collectAsState()
-    val position = rememberPosition(coordinator)
-    val settingsFlow = remember(coordinator) {
-        coordinator.settings.map { it.wideSlice() }.distinctUntilChanged()
+    val hasTrack by remember(coordinator) {
+        coordinator.nowPlaying.map { it?.track != null }.distinctUntilChanged()
+    }.collectAsState(coordinator.nowPlaying.value?.track != null)
+    val sidebarSettingsFlow = remember(coordinator) {
+        coordinator.settings.map { Triple(it.profileName, it.avatar, it.privateMode) }.distinctUntilChanged()
     }
-    val settings by settingsFlow.collectAsState(coordinator.settings.value.wideSlice())
-    val notice by coordinator.notice.collectAsState()
-    val confirmation by coordinator.noticeIsConfirmation.collectAsState()
-    // Read only by the dock's queue glyph, so a queue change recomposes that glyph alone.
-    val queueSize = remember(coordinator) { coordinator.queue.map { it.size } }.collectAsState(coordinator.queue.value.size)
-    val track = snapshot?.track
+    val sidebarSettings by sidebarSettingsFlow.collectAsState(
+        coordinator.settings.value.let { Triple(it.profileName, it.avatar, it.privateMode) },
+    )
     val route = nav.top
 
     // The stage carries its own transport; a dock under it would only repeat it.
-    val docked = track != null && route != Route.NowPlaying
+    val docked = hasTrack && route != Route.NowPlaying
     val gutter = if (rail) Layout.railGutter else Layout.desktopGutter
     val chrome = Chrome(
         start = Layout.chromeInset + (if (rail) Layout.railWidth else Layout.sidebarWidth),
@@ -503,9 +503,9 @@ private fun WideApp(
             onNavigate = nav::open,
             coordinator = coordinator,
             playlists = playlists,
-            profileName = settings.profileName,
-            avatar = settings.avatar,
-            privateMode = settings.privateMode,
+            profileName = sidebarSettings.first,
+            avatar = sidebarSettings.second,
+            privateMode = sidebarSettings.third,
             onPrivateMode = coordinator::setPrivateMode,
             condensed = rail,
             modifier = Modifier
@@ -519,43 +519,11 @@ private fun WideApp(
                 .align(Alignment.BottomCenter)
                 .padding(start = chrome.start + gutter, end = gutter, bottom = Space.step4),
         ) {
-            val shown = rememberLast(track) ?: return@Rising
-            val kept by playlists.library.playlists.collectAsState()
-            val sound by coordinator.sound.collectAsState()
-            val liked = kept.firstOrNull { it.isLiked }?.tracks?.any { it.key == shown.key } == true
-            val soundSupported = coordinator.effectSupport(shown) !is EffectSupport.None
-            val soundActive = soundSupported && sound.on && !sound.isFlat
-            PlayerBar(
-                track = shown,
-                isPlaying = snapshot?.isPlaying == true,
-                isBuffering = snapshot?.isBuffering == true,
-                canSkipPrevious = snapshot?.canSkip != false,
-                canSkipNext = snapshot?.canSkip != false,
-                positionMs = { position.value },
-                durationMs = snapshot?.durationMs ?: shown.durationMs,
-                volume = settings.volume,
-                tones = ArtworkPalette.tones(shown.artworkUrl),
-                onOpen = { nav.open(Route.NowPlaying) },
-                onPrevious = { scope.launch { coordinator.previous() } },
-                onToggle = { scope.launch { coordinator.toggle() } },
-                onNext = { scope.launch { coordinator.next() } },
-                onSeek = { position -> scope.launch { coordinator.seek(position) } },
-                onVolume = { value -> scope.launch { coordinator.setVolume(value) } },
-                onQueue = { nav.open(Route.Queue) },
-                queueSize = { queueSize.value },
-                liked = liked,
-                onToggleLike = { scope.launch { playlists.library.toggleLiked(shown) } },
-                lyricsOn = settings.lyrics,
-                onLyrics = { coordinator.setLyricsShown(true); nav.open(Route.NowPlaying) },
-                soundActive = soundActive,
-                soundSupported = soundSupported,
-                onSound = { if (route == Route.Sound) nav.close(Route.Sound) else nav.open(Route.Sound) },
-                modes = PlayModes(
-                    shuffle = settings.shuffle,
-                    repeat = settings.repeat,
-                    onShuffle = { coordinator.setShuffle(!settings.shuffle) },
-                    onRepeat = { coordinator.cycleRepeat() },
-                ),
+            WidePlayerDock(
+                coordinator = coordinator,
+                playlists = playlists,
+                route = route,
+                nav = nav,
             )
         }
 
@@ -606,10 +574,8 @@ private fun WideApp(
             modifier = Modifier.fillMaxSize(),
         )
 
-        Notice(
-            message = notice,
-            confirmation = confirmation,
-            onDismiss = { coordinator.clearNotice() },
+        NoticeBanner(
+            coordinator = coordinator,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(start = chrome.start + gutter, end = gutter, top = Space.step4),
@@ -622,21 +588,88 @@ private fun WideApp(
 }
 
 @Composable
+private fun WidePlayerDock(
+    coordinator: PlaybackCoordinator,
+    playlists: PlaylistManager,
+    route: Route,
+    nav: Nav,
+) {
+    val scope = LocalAppScope.current
+    val snapshot by coordinator.nowPlaying.collectAsState()
+    val position = rememberPosition(coordinator)
+    val settings by remember(coordinator) {
+        coordinator.settings.map { it.wideSlice() }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.wideSlice())
+    val queueSize = remember(coordinator) { coordinator.queue.map { it.size }.distinctUntilChanged() }
+        .collectAsState(coordinator.queue.value.size)
+    val shown = rememberLast(snapshot?.track) ?: return
+    val liked by remember(playlists, shown.key) {
+        playlists.library.playlists.map { list ->
+            list.firstOrNull { it.isLiked }?.tracks?.any { it.key == shown.key } == true
+        }.distinctUntilChanged()
+    }.collectAsState(playlists.library.playlists.value.firstOrNull { it.isLiked }?.tracks?.any { it.key == shown.key } == true)
+    val sound by coordinator.sound.collectAsState()
+    val soundSupported = coordinator.effectSupport(shown) !is EffectSupport.None
+    val soundActive = soundSupported && sound.on && !sound.isFlat
+    PlayerBar(
+        track = shown,
+        isPlaying = snapshot?.isPlaying == true,
+        isBuffering = snapshot?.isBuffering == true,
+        canSkipPrevious = snapshot?.canSkip != false,
+        canSkipNext = snapshot?.canSkip != false,
+        positionMs = { position.value },
+        durationMs = snapshot?.durationMs ?: shown.durationMs,
+        volume = settings.volume,
+        tones = ArtworkPalette.tones(shown.artworkUrl),
+        onOpen = { nav.open(Route.NowPlaying) },
+        onPrevious = { scope.launch { coordinator.previous() } },
+        onToggle = { scope.launch { coordinator.toggle() } },
+        onNext = { scope.launch { coordinator.next() } },
+        onSeek = { pos -> scope.launch { coordinator.seek(pos) } },
+        onVolume = { value -> scope.launch { coordinator.setVolume(value) } },
+        onQueue = { nav.open(Route.Queue) },
+        queueSize = { queueSize.value },
+        liked = liked,
+        onToggleLike = { scope.launch { playlists.library.toggleLiked(shown) } },
+        lyricsOn = settings.lyrics,
+        onLyrics = { coordinator.setLyricsShown(true); nav.open(Route.NowPlaying) },
+        soundActive = soundActive,
+        soundSupported = soundSupported,
+        onSound = { if (route == Route.Sound) nav.close(Route.Sound) else nav.open(Route.Sound) },
+        modes = PlayModes(
+            shuffle = settings.shuffle,
+            repeat = settings.repeat,
+            onShuffle = { coordinator.setShuffle(!settings.shuffle) },
+            onRepeat = { coordinator.cycleRepeat() },
+        ),
+    )
+}
+
+@Composable
+private fun NoticeBanner(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier) {
+    val notice by coordinator.notice.collectAsState()
+    val confirmation by coordinator.noticeIsConfirmation.collectAsState()
+    Notice(
+        message = notice,
+        confirmation = confirmation,
+        onDismiss = { coordinator.clearNotice() },
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun PhoneApp(
     coordinator: PlaybackCoordinator,
     playlists: PlaylistManager,
     nav: Nav,
     search: SearchState,
 ) {
-    val scope = LocalAppScope.current
-    val snapshot by coordinator.nowPlaying.collectAsState()
-    val position = rememberPosition(coordinator)
-    val notice by coordinator.notice.collectAsState()
-    val confirmation by coordinator.noticeIsConfirmation.collectAsState()
-    val track = snapshot?.track
+    val hasTrack by remember(coordinator) {
+        coordinator.nowPlaying.map { it?.track != null }.distinctUntilChanged()
+    }.collectAsState(coordinator.nowPlaying.value?.track != null)
 
     val bars = Layout.bottomNavHeight + Layout.chromeInset +
-        (if (track != null) Layout.islandPlayerHeight + Layout.islandSeamHeight else 0.dp)
+        (if (hasTrack) Layout.islandPlayerHeight + Layout.islandSeamHeight else 0.dp)
     val page = Chrome(start = 0.dp, bottom = bars, gutter = Layout.phoneGutter, compact = true)
     val backdrop = remember { Backdrop() }
     val sheet = Chrome(start = 0.dp, bottom = 0.dp, gutter = Layout.phoneGutter, compact = true)
@@ -681,23 +714,14 @@ private fun PhoneApp(
             onNavigate = nav::open,
             coordinator = coordinator,
             playlists = playlists,
-            track = track,
-            isPlaying = snapshot?.isPlaying == true,
-            isBuffering = snapshot?.isBuffering == true,
-            canSkipNext = snapshot?.canSkip != false,
-            canSkipPrevious = snapshot?.canSkip != false,
-            positionMs = { position.value },
-            durationMs = snapshot?.durationMs ?: track?.durationMs ?: 0L,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = Layout.chromeInset)
                 .padding(bottom = Layout.chromeInset),
         )
 
-        Notice(
-            message = notice,
-            confirmation = confirmation,
-            onDismiss = { coordinator.clearNotice() },
+        NoticeBanner(
+            coordinator = coordinator,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(horizontal = Layout.chromeInset, vertical = Space.step2),
@@ -792,6 +816,8 @@ private fun PhoneApp(
 @Composable
 private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
     val reduced = LocalReducedMotion.current
+    val compact = LocalChrome.current.compact
+    val pourSpec = if (compact) tween<Float>(Motion.CompactPourMs, easing = Motion.Pour) else Motion.pour()
     var pours by remember { mutableIntStateOf(0) }
     AnimatedContent(
         targetState = route,
@@ -802,8 +828,8 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
                 // The new page shows at once and is revealed by the pour below; the old one waits
                 // underneath until the paint has covered it.
                 fadeIn(tween(1)) togetherWith
-                    (scaleOut(Motion.pour(), targetScale = Motion.PouredOverScale) +
-                        fadeOut(Motion.pour(), targetAlpha = Motion.PouredOverAlpha))
+                    (scaleOut(pourSpec, targetScale = Motion.PouredOverScale) +
+                        fadeOut(pourSpec, targetAlpha = Motion.PouredOverAlpha))
             }
         },
         modifier = Modifier.fillMaxSize(),
@@ -812,12 +838,12 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
         val first = remember { pours == 0 }
         val seed = remember { ++pours }
         // A page that was still arriving when another took its place rewinds the same arrival as it
-        // leaves (the same tool, the same curve, the same 620 ms), so two half-arrived pages never
-        // sit painted over one another; one that had settled stays painted under the new paint.
+        // leaves (the same tool, the same curve), so two half-arrived pages never sit painted over
+        // one another; one that had settled stays painted under the new paint.
         val arrived = remember { mutableStateOf(false) }
         app.valen.ui.theme.HighRefreshWhile { !arrived.value && !reduced && !first }
         val pourState = transition.animateFloat(
-            transitionSpec = { if (reduced) Motion.fade() else Motion.pour() },
+            transitionSpec = { if (reduced) Motion.fade() else pourSpec },
             label = "pour",
         ) { state ->
             when {
@@ -829,7 +855,7 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
         }
         // Observed via snapshotFlow instead of reading pourState.value in composition: reading an
         // animated float in the AnimatedContent body recomposed BOTH the entering and exiting
-        // screens on every single frame of the 620 ms transition.
+        // screens on every single frame of the transition.
         LaunchedEffect(transition) {
             snapshotFlow { pourState.value >= 1f }.first { it }
             arrived.value = true
@@ -849,16 +875,22 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
                     .onGloballyPositioned { at.value = it.positionInRoot() }
                     .arriving(arrival, active = !first && !reduced, seed = seed) { pourState.value }
                     .drawWithContent {
+                        val p = pourState.value
+                        if (p >= 1f) {
+                            drawContent()
+                            return@drawWithContent
+                        }
                         // The page's own spot is about where its title is, at the top of its column.
                         val origin = Offset(chrome.start.toPx() + chrome.gutter.toPx() + 60.dp.toPx(), 90.dp.toPx())
                         drawArrival(
                             arrival = arrival,
-                            progress = pourState.value,
+                            progress = p,
                             seed = seed,
                             paint = paint,
                             origin = origin,
                             reach = reached?.let { it - at.value },
                             buffers = buffers,
+                            fastClip = chrome.compact,
                         )
                     },
             ) {
@@ -879,10 +911,13 @@ private class OffsetRef {
 @Composable
 private fun Wall(backdrop: Backdrop, content: @Composable BoxScope.() -> Unit) {
     val visible = LocalWallVisible.current
+    val reduced = LocalReducedMotion.current
+    val blurOn = app.valen.ui.theme.LocalElementBlur.current
+    val recordBackdrop = visible && app.valen.ui.components.GlassBlur.supported && !reduced && blurOn
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (visible) Modifier.backdropSource(backdrop) else Modifier)
+            .then(if (recordBackdrop) Modifier.backdropSource(backdrop) else Modifier)
             .background(ValenColors.Background)
             .wallGrain(),
         content = content,
@@ -1085,28 +1120,32 @@ private fun PhoneIsland(
     onNavigate: (Route) -> Unit,
     coordinator: PlaybackCoordinator,
     playlists: PlaylistManager,
-    track: app.valen.core.Track?,
-    isPlaying: Boolean,
-    isBuffering: Boolean,
-    canSkipNext: Boolean,
-    canSkipPrevious: Boolean,
-    positionMs: () -> Long,
-    durationMs: Long,
     modifier: Modifier = Modifier,
 ) {
     val scope = LocalAppScope.current
-    val kept by playlists.library.playlists.collectAsState()
-    val liked = track != null && kept.firstOrNull { it.isLiked }?.tracks?.any { it.key == track.key } == true
+    val snapshot by coordinator.nowPlaying.collectAsState()
+    val position = rememberPosition(coordinator)
+    val track = snapshot?.track
+    val trackKey = track?.key
+    val liked by remember(playlists, trackKey) {
+        if (trackKey == null) kotlinx.coroutines.flow.flowOf(false)
+        else playlists.library.playlists.map { list ->
+            list.firstOrNull { it.isLiked }?.tracks?.any { it.key == trackKey } == true
+        }.distinctUntilChanged()
+    }.collectAsState(
+        trackKey != null && playlists.library.playlists.value.firstOrNull { it.isLiked }?.tracks?.any { it.key == trackKey } == true,
+    )
+    val canSkipPrevious = snapshot?.canSkip != false
     BottomIsland(
         current = current,
         onNavigate = onNavigate,
         track = track,
-        isPlaying = isPlaying,
-        isBuffering = isBuffering,
-        canSkipNext = canSkipNext,
+        isPlaying = snapshot?.isPlaying == true,
+        isBuffering = snapshot?.isBuffering == true,
+        canSkipNext = snapshot?.canSkip != false,
         liked = liked,
-        positionMs = positionMs,
-        durationMs = durationMs,
+        positionMs = { position.value },
+        durationMs = snapshot?.durationMs ?: track?.durationMs ?: 0L,
         tones = track?.let { ArtworkPalette.tones(it.artworkUrl) },
         onOpen = { onNavigate(Route.NowPlaying) },
         onToggle = { scope.launch { coordinator.toggle() } },

@@ -316,6 +316,17 @@ private fun TimedLyrics(
         delta
     }
 
+    val onLineTap = remember(onSeek, scope) {
+        { startMs: Long ->
+            onSeek(startMs)
+            scope.launch {
+                fold()
+                following = true
+            }
+            Unit
+        }
+    }
+
     val dim = 0.4f
     Layout(
         modifier = Modifier
@@ -331,6 +342,7 @@ private fun TimedLyrics(
             // motion: it stays on under reduced motion too, so the stage never goes flat.
             val lead = max(active, 0)
             val blurOn = LyricsBlur.supported && LocalElementBlur.current
+            val blurReach = if (compact) 3 else Motion.LyricBlurLines
             rows.forEachIndexed { i, row ->
                 key(row.id) {
                     val phase = when {
@@ -342,7 +354,8 @@ private fun TimedLyrics(
                     // The credit is not a lyric: it keeps its tone and stays readable wherever the
                     // song has got to.
                     val distance = if (row is Row.Credit) 0 else i - lead
-                    Arrive(index = i, from = lead, focus = LyricsDepth.focus(distance), blur = LyricsDepth.blurs(distance, blurOn), soft = soft) { level ->
+                    val rowBlur = blurOn && distance != 0 && abs(distance) <= blurReach
+                    Arrive(index = i, from = lead, focus = LyricsDepth.focus(distance), blur = rowBlur, soft = soft) { level ->
                         when (row) {
                             is Row.Line -> {
                                 val end = voices.size >= 2 && row.line.voice == voices[1]
@@ -359,13 +372,7 @@ private fun TimedLyrics(
                                     soft = soft,
                                     depth = level,
                                     blur = blurOn,
-                                    onTap = {
-                                        onSeek(row.line.startMs)
-                                        scope.launch {
-                                            fold()
-                                            following = true
-                                        }
-                                    },
+                                    onTap = onLineTap,
                                 )
                             }
                             is Row.Gap -> Breaths(row, phase, clock, style, soft, level, blurOn)
@@ -435,24 +442,27 @@ private fun LineRow(
     depth: State<Float>,
     /** Whether the platform blurs a line's layer at all (see [LyricsDepth.alpha]). */
     blur: Boolean,
-    onTap: () -> Unit,
+    onTap: (Long) -> Unit,
 ) {
     // A line comes forward as it is sung and sits back once it is over; softened settings take the
     // same settle on the shorter tween rather than holding every line at one size.
-    val focus = remember { Animatable(if (phase == LinePhase.Sung) 1f else 0f) }
-    LaunchedEffect(phase == LinePhase.Sung, soft) {
-        val target = if (phase == LinePhase.Sung) 1f else 0f
+    val isSung = phase == LinePhase.Sung
+    val focus = remember { Animatable(if (isSung) 1f else 0f) }
+    LaunchedEffect(isSung, soft) {
+        val target = if (isSung) 1f else 0f
+        if (focus.value == target && !focus.isRunning) return@LaunchedEffect
         if (soft) focus.animateTo(target, Motion.soft()) else focus.animateTo(target, Motion.lyricFocus())
     }
     val rise = with(LocalDensity.current) { Motion.LyricSettleRise.toPx() }
     val align = if (alignEnd) TextAlign.End else TextAlign.Start
+    val tapThisLine = remember(onTap, line.startMs) { { onTap(line.startMs) } }
     Box(
         // One button to a screen reader, named by its words: "play from here".
         Modifier
             .fillMaxWidth()
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                onClick(label = "Play from here") { onTap(); true }
+                onClick(label = "Play from here") { tapThisLine(); true }
             },
     ) {
         // The press lies under the words, so marks drawn past them are never clipped by it.
@@ -460,7 +470,7 @@ private fun LineRow(
             Modifier
                 .matchParentSize()
                 .bleed(Space.step2)
-                .tap(onClick = onTap, shape = Radii.rowShape)
+                .tap(onClick = tapThisLine, shape = Radii.rowShape)
                 .clearAndSetSemantics {},
         )
         Column(
@@ -1034,17 +1044,19 @@ private fun Arrive(
     content: @Composable (State<Float>) -> Unit,
 ) {
     val near = abs(index - from) <= 14
-    val rise = remember { Animatable(if (near) 0f else 1f) }
-    LaunchedEffect(near) {
-        if (!near) {
-            rise.snapTo(1f)
-            return@LaunchedEffect
+    // Only run the arrival stagger once for rows initially near the active line; never re-trigger
+    // or allocate a rise Animatable for far-away rows as the song scrolls through them later.
+    val animateRise = remember { near }
+    val rise = if (animateRise) remember { Animatable(0f) } else null
+    if (rise != null) {
+        LaunchedEffect(Unit) {
+            delay(min(abs(index - from), Motion.StaggerCap).toLong() * Motion.StaggerMs)
+            if (soft) rise.animateTo(1f, Motion.soft()) else rise.animateTo(1f, tween(Motion.EnterMs, easing = Motion.Enter))
         }
-        delay(min(abs(index - from), Motion.StaggerCap).toLong() * Motion.StaggerMs)
-        if (soft) rise.animateTo(1f, Motion.soft()) else rise.animateTo(1f, tween(Motion.EnterMs, easing = Motion.Enter))
     }
     val level = remember { Animatable(focus) }
     LaunchedEffect(focus, soft) {
+        if (level.value == focus && !level.isRunning) return@LaunchedEffect
         // Moving words off and reduced motion keep the depth sweep, on the shorter tween.
         if (soft) level.animateTo(focus, Motion.soft()) else level.animateTo(focus, Motion.lyricDepth())
     }
@@ -1052,8 +1064,9 @@ private fun Arrive(
     val distance = with(LocalDensity.current) { Motion.RiseDistance.toPx() }
     Box(
         Modifier.graphicsLayer {
-            alpha = rise.value
-            translationY = (1f - rise.value) * distance
+            val r = rise?.value ?: 1f
+            alpha = r
+            translationY = (1f - r) * distance
             // Never the active line: at its own plane the level is 1 and there is no blur to make.
             val radius = if (blur && near) LyricsDepth.blurPx(level.value, this) else 0f
             renderEffect = if (radius > 0.5f) LyricsBlur.effect(radius) else null

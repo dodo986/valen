@@ -15,7 +15,9 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
  */
 internal actual object GlassBlur {
     actual val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    actual val downscale: Float = 2f
+    // 4x downscale cuts mobile GPU blur + AGSL shader fillrate by 4x (16x vs native res);
+    // behind a 30dp Gaussian blur high-frequency detail is already gone so the look is identical.
+    actual val downscale: Float = 4f
 
     actual fun effect(): GlassEffect? = if (supported) AndroidGlassEffect() else null
 }

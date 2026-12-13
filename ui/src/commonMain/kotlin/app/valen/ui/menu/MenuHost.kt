@@ -65,6 +65,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -211,6 +212,7 @@ private fun GlassStudioHost(
     val scrimAlpha = remember(key) { Animatable(0f) }
     var openedSweep by remember(key) { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
+    val revealPath = remember { Path() }
     LaunchedEffect(key) { runCatching { focus.requestFocus() } }
 
     LaunchedEffect(key, open) {
@@ -413,6 +415,7 @@ internal fun PouredPanel(
     var besideStart by remember(key) { mutableStateOf(false) }
     var hangingBelow by remember(key) { mutableStateOf(true) }
     val focus = remember { FocusRequester() }
+    val revealPath = remember { Path() }
     LaunchedEffect(key) { runCatching { focus.requestFocus() } }
 
     Box(modifier = Modifier.fillMaxSize().onGloballyPositioned { host = it.positionInRoot() }) {
@@ -456,7 +459,9 @@ internal fun PouredPanel(
                             if (a < 0.999f || d < 0.999f) {
                                 val rr = revealRect(size, origin, a, d, DropRadius.toPx(), Radii.card.toPx())
                                 val edgeAlpha = (1f - min(a, d)).coerceIn(0f, 1f)
-                                clipPath(Path().apply { addRoundRect(rr) }) {
+                                revealPath.reset()
+                                revealPath.addRoundRect(rr)
+                                clipPath(revealPath) {
                                     if (edgeAlpha > 0.01f) {
                                         val leadCenter = Offset(
                                             x = lerp(origin.x, rr.right, 0.72f),
@@ -622,13 +627,14 @@ internal fun PouredSheet(
         )
         BoxWithConstraints(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             val tallest = maxHeight * 0.9f
+            val topShape = remember { TopSquircle(Radii.artwork) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = tallest)
-                    .onGloballyPositioned { sheetHeight = it.size.height.toFloat().coerceAtLeast(1f) }
+                    .onSizeChanged { sheetHeight = it.height.toFloat().coerceAtLeast(1f) }
                     .graphicsLayer { translationY = (1f - progress.value) * size.height }
-                    .clip(TopSquircle(Radii.artwork))
+                    .clip(topShape)
                     .background(ValenColors.Surface)
                     .draggable(
                         state = drag,

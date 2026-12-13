@@ -763,9 +763,8 @@ internal fun CoverCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val compact = LocalChrome.current.compact
     val source = rememberInteraction()
-    val hovered by source.collectIsHoveredAsState()
-    val mark by animateFloatAsState(if (hovered) 1f else 0f, Motion.press(), label = "coverOpenMark")
     Column(
         modifier = modifier
             .width(size)
@@ -775,20 +774,26 @@ internal fun CoverCard(
             .tap(onClick = onClick, shape = Radii.cardShape, source = source, rest = ValenColors.Background),
     ) {
         Box(contentAlignment = Alignment.BottomEnd) {
-            Artwork(url = artwork, shape = Radii.cardShape, iconSize = 32.dp, modifier = Modifier.size(size))
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .padding(Space.step3)
-                    .size(40.dp)
-                    .graphicsLayer {
-                        alpha = mark
-                        translationY = (1f - mark) * 6.dp.toPx()
+            Artwork(url = artwork, shape = Radii.cardShape, iconSize = 32.dp, decodeSize = size, modifier = Modifier.size(size))
+            if (!compact) {
+                val hovered by source.collectIsHoveredAsState()
+                val mark by animateFloatAsState(if (hovered) 1f else 0f, Motion.press(), label = "coverOpenMark")
+                if (mark > 0.01f) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .padding(Space.step3)
+                            .size(40.dp)
+                            .graphicsLayer {
+                                alpha = mark
+                                translationY = (1f - mark) * 6.dp.toPx()
+                            }
+                            .clip(CircleShape)
+                            .background(ValenColors.Primary),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ValenColors.OnPrimary, modifier = Modifier.size(24.dp))
                     }
-                    .clip(CircleShape)
-                    .background(ValenColors.Primary),
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ValenColors.OnPrimary, modifier = Modifier.size(24.dp))
+                }
             }
         }
         Spacer(Modifier.height(Space.step3))

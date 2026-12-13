@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import app.valen.core.ArtistResult
 import app.valen.core.MergedRelease
@@ -118,7 +119,11 @@ fun SearchScreen(
     val priority by remember(coordinator) {
         coordinator.settings.map { it.priority }.distinctUntilChanged()
     }.collectAsState(coordinator.settings.value.priority)
-    val snapshot by coordinator.nowPlaying.collectAsState()
+    val nowPlayingSlice by remember(coordinator) {
+        coordinator.nowPlaying.map { Triple(it?.track?.key, it?.track?.artworkUrl, it?.isPlaying == true) }.distinctUntilChanged()
+    }.collectAsState(
+        coordinator.nowPlaying.value.let { Triple(it?.track?.key, it?.track?.artworkUrl, it?.isPlaying == true) },
+    )
     val queue by coordinator.queue.collectAsState()
     val focus = remember { FocusRequester() }
 
@@ -172,20 +177,31 @@ fun SearchScreen(
         value = runCatching { coordinator.artists.searchPlaylists(trimmed, 12) }.getOrDefault(emptyList())
     }
     // The service chips choose for these too: a release is kept with only the chosen services' copies.
-    val releases = releasesFound.mapNotNull { r ->
-        r.copies.filter { it.provider in state.enabled }.takeIf { it.isNotEmpty() }?.let { r.copy(copies = it) }
+    val releases = remember(releasesFound, state.enabled) {
+        releasesFound.mapNotNull { r ->
+            r.copies.filter { it.provider in state.enabled }.takeIf { it.isNotEmpty() }?.let { r.copy(copies = it) }
+        }
     }
-    val lists = playlistsFound.filter { it.provider in state.enabled }
+    val lists = remember(playlistsFound, state.enabled) {
+        playlistsFound.filter { it.provider in state.enabled }
+    }
     // A long list of songs opens at its best few; the rest are a press away, so the albums and
     // playlists under it are not a scroll past fifty songs.
     var allSongs by remember(trimmed) { mutableStateOf(false) }
 
-    val playingKey = snapshot?.track?.key
-    val accent = ArtworkPalette.tones(snapshot?.track?.artworkUrl).bright
+    val playingKey = nowPlayingSlice.first
+    val isCurrentlyPlaying = nowPlayingSlice.third
+    val accent = ArtworkPalette.tones(nowPlayingSlice.second).bright
     val queued = remember(queue) { queue.mapTo(HashSet()) { it.key } }
+    val sources = remember(coordinator) { ProviderId.entries.filter { coordinator.provider(it) != null }.ifEmpty { ProviderId.services } }
 
-    ScrollPage(key = "search:" + trimmed, modifier = modifier
-            .fillMaxSize()) {
+    val answer = state.answer
+    val hits = answer?.hits.orEmpty()
+    val playContext = remember(hits) { hits.map { it.track } }
+    val folded = !allSongs && hits.size > SongsAtFirst + 2
+    val shownHits = remember(hits, folded) { if (folded) hits.take(SongsAtFirst) else hits }
+
+    ScrollPage(key = "search:" + trimmed, modifier = modifier) {
         ContentColumn {
             PageTop()
             PageTitle(title = "Search")
@@ -199,7 +215,6 @@ fun SearchScreen(
             )
             Spacer(Modifier.height(Space.step2))
             // This device is a chip only where Valen reads its files (the desktop).
-            val sources = remember(coordinator) { ProviderId.entries.filter { coordinator.provider(it) != null }.ifEmpty { ProviderId.services } }
             FilterChips(
                 options = sources,
                 selected = state.enabled,
@@ -219,7 +234,6 @@ fun SearchScreen(
             )
             Spacer(Modifier.height(Space.step6))
 
-            val answer = state.answer
             when {
                 trimmed.isEmpty() -> SearchIntro(
                     order = coordinator.priorityOrder(priority),
@@ -229,7 +243,6 @@ fun SearchScreen(
                 answer == null || state.answered != question -> SkeletonRows(count = 8)
 
                 else -> {
-                    val hits = answer.hits
                     if (artistsFound.isNotEmpty()) {
                         SectionHeader(title = "Artists", modifier = Modifier.arrive(0, ItemArrival.Swing))
                         Spacer(Modifier.height(Space.step2))
@@ -255,6 +268,7 @@ fun SearchScreen(
                         }
                         Spacer(Modifier.height(Space.step6))
                     }
+
                     if (artistsFound.isNotEmpty() || releases.isNotEmpty() || lists.isNotEmpty()) {
                         SectionHeader(title = "Songs")
                     }
@@ -271,6 +285,7 @@ fun SearchScreen(
                         InlineError(message = "${provider.label} did not answer: $reason")
                     }
                     Spacer(Modifier.height(Space.step2))
+
                     if (hits.isEmpty()) {
                         Spacer(Modifier.height(Space.step4))
                         EmptyState(
@@ -278,25 +293,23 @@ fun SearchScreen(
                             body = "None of the services you selected has a song by that name. Check the spelling, or search more services.",
                         )
                     } else {
-                        // Tapping any row queues the whole merged list, in the order shown.
-                        val context = hits.map { it.track }
-                        val folded = !allSongs && hits.size > SongsAtFirst + 2
-                        val shown = if (folded) hits.take(SongsAtFirst) else hits
                         Column(modifier = Modifier.fillMaxWidth().bleed(Space.step2)) {
-                            shown.forEachIndexed { i, hit ->
+                            shownHits.forEachIndexed { i, hit ->
                                 val key = hit.track.key
-                                ResultRow(
-                                    modifier = Modifier.rise(i),
-                                    track = hit.track,
-                                    alsoOn = hit.alsoOn,
-                                    current = key == playingKey,
-                                    playing = key == playingKey && snapshot?.isPlaying == true,
-                                    queued = key in queued,
-                                    accent = accent,
-                                    onPlay = { scope.launch { coordinator.play(hit.track, context) } },
-                                    onEnqueue = { coordinator.enqueue(hit.track) },
-                                    menu = MenuOrigin.Song,
-                                )
+                                key(key) {
+                                    ResultRow(
+                                        modifier = Modifier.rise(i),
+                                        track = hit.track,
+                                        alsoOn = hit.alsoOn,
+                                        current = key == playingKey,
+                                        playing = key == playingKey && isCurrentlyPlaying,
+                                        queued = key in queued,
+                                        accent = accent,
+                                        onPlay = { scope.launch { coordinator.play(hit.track, playContext) } },
+                                        onEnqueue = { coordinator.enqueue(hit.track) },
+                                        menu = MenuOrigin.Song,
+                                    )
+                                }
                             }
                         }
                         if (hits.size > SongsAtFirst + 2) {
@@ -309,6 +322,7 @@ fun SearchScreen(
                             )
                         }
                     }
+
                     if (releases.isNotEmpty()) {
                         Spacer(Modifier.height(Space.step8))
                         SectionHeader(title = "Albums")
@@ -329,6 +343,7 @@ fun SearchScreen(
                             )
                         }
                     }
+
                     if (lists.isNotEmpty()) {
                         Spacer(Modifier.height(Space.step8))
                         SectionHeader(title = "Playlists")
@@ -350,8 +365,9 @@ fun SearchScreen(
                     }
                 }
             }
+
+            PageBottom()
         }
-        PageBottom()
     }
 }
 

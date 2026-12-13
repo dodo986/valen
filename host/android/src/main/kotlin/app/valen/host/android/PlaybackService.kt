@@ -119,6 +119,7 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         AndroidPlayback.service = null
+        main.removeCallbacksAndMessages(null)
         foreground = false
         holdCpu(false)
         setNoisyReceiver(false)
@@ -134,11 +135,20 @@ class PlaybackService : Service() {
         }
     }
 
+    private val publishTask = Runnable { publishNow() }
+    private val queueTask = Runnable { lastQueue = AndroidPlayback.queue; applyQueue() }
+
     /** Applies the pushed snapshot: metadata, state, queue and notification. Main thread. */
-    internal fun publish() = main.post { publishNow() }
+    internal fun publish() {
+        main.removeCallbacks(publishTask)
+        main.post(publishTask)
+    }
 
     /** Applies the pushed queue. Main thread. */
-    internal fun publishQueue() = main.post { lastQueue = AndroidPlayback.queue; applyQueue() }
+    internal fun publishQueue() {
+        main.removeCallbacks(queueTask)
+        main.post(queueTask)
+    }
 
     /** Ends the session: foreground and notification go, the service stops. */
     internal fun endSession() = main.post {
