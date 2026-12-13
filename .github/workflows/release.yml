@@ -47,8 +47,8 @@ jobs:
         shell: bash
         run: |
           v="${TAG#v}"
-          if ! [[ "$v" =~ ^[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}(-(alpha|beta|rc)(\.[0-9]{1,2})?)?$ ]]; then
-            echo "::error::$TAG is not vMAJOR.MINOR.PATCH[-alpha|beta|rc[.N]]"
+          if ! [[ "$v" =~ ^[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}(-(alpha|beta|rc)(\.[0-9]{1,2}(\.[0-9])?)?)?$ ]]; then
+            echo "::error::$TAG is not vMAJOR.MINOR.PATCH[-alpha|beta|rc[.N[.SUB]]]"
             exit 1
           fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
@@ -117,8 +117,8 @@ jobs:
       - name: Version from the tag
         run: |
           v="${TAG#v}"
-          if ! [[ "$v" =~ ^[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}(-(alpha|beta|rc)(\.[0-9]{1,2})?)?$ ]]; then
-            echo "::error::$TAG is not vMAJOR.MINOR.PATCH[-alpha|beta|rc[.N]]"
+          if ! [[ "$v" =~ ^[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}(-(alpha|beta|rc)(\.[0-9]{1,2}(\.[0-9])?)?)?$ ]]; then
+            echo "::error::$TAG is not vMAJOR.MINOR.PATCH[-alpha|beta|rc[.N[.SUB]]]"
             exit 1
           fi
           echo "VERSION=$v" >> "$GITHUB_ENV"

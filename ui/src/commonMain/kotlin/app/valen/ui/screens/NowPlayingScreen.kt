@@ -11,10 +11,14 @@ import app.valen.ui.artist.BrowsePage
 import app.valen.ui.artist.LocalBrowser
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -53,6 +57,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,6 +72,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cast
@@ -78,7 +85,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import app.valen.ui.components.StageGestureOverlay
+import app.valen.ui.components.StageGestureState
+import app.valen.ui.components.powerampStageGestures
 import app.valen.ui.components.rememberPosition
+import app.valen.ui.components.rememberStageGestureState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -199,12 +210,24 @@ fun NowPlayingScreen(
     // The screen stays awake on the stage when asked (on a phone; a desktop has no say here).
     KeepScreenOn(settings.keepScreenOn)
 
+    val stageGestures = rememberStageGestureState()
     val controls = StageControls(
-        onSeek = { position -> scope.launch { coordinator.seek(position) } },
+        onSeek = { pos -> scope.launch { coordinator.seek(pos) } },
+        onSeekBy = { delta ->
+            val currentDuration = (snapshot?.durationMs ?: track?.durationMs ?: 0L).coerceAtLeast(0L)
+            val target = (position.value + delta).coerceIn(0L, currentDuration)
+            scope.launch { coordinator.seek(target) }
+        },
         onPrevious = { scope.launch { coordinator.previous() } },
         onToggle = { scope.launch { coordinator.toggle() } },
         onNext = { scope.launch { coordinator.next() } },
         onVolume = { value -> scope.launch { coordinator.setVolume(value) } },
+        canPrevious = snapshot?.canSkip != false,
+        canNext = snapshot?.canSkip != false,
+        canDismiss = onClose != null,
+        onDismiss = { onClose?.invoke() },
+        onOpenQueue = onOpenQueue,
+        gestureState = stageGestures,
         modes = PlayModes(
             shuffle = settings.shuffle,
             repeat = settings.repeat,
@@ -237,6 +260,30 @@ fun NowPlayingScreen(
             null
         },
     )
+
+    val reduced = LocalReducedMotion.current
+    var preferCover by remember(track?.key) { mutableStateOf(false) }
+    val videoStream by produceState<app.valen.core.MusicVideoStream?>(
+        initialValue = null,
+        track?.key,
+        settings.nowPlayingStyle,
+        settings.nowPlayingMusicVideo,
+        reduced,
+    ) {
+        val current = track
+        val resolver = coordinator.videoResolver
+        if (current != null &&
+            settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE &&
+            settings.nowPlayingMusicVideo &&
+            !reduced &&
+            resolver != null
+        ) {
+            kotlinx.coroutines.delay(450L)
+            value = resolver.resolveVideo(current)
+        } else {
+            value = null
+        }
+    }
 
     var showCast by remember { mutableStateOf(false) }
     var bedsideOled by remember { mutableStateOf(false) }
@@ -317,7 +364,19 @@ fun NowPlayingScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = chrome.start),
+                .padding(start = chrome.start)
+                .graphicsLayer {
+                    val dy = stageGestures.offsetY.value
+                    if (dy > 0f) {
+                        translationY = dy
+                        val dragProgress = (dy / 420f).coerceIn(0f, 1f)
+                        val scale = 1f - 0.05f * dragProgress
+                        scaleX = scale
+                        scaleY = scale
+                        shape = RoundedCornerShape((dragProgress * 28f).dp)
+                        clip = true
+                    }
+                },
         ) {
             val side = maxWidth >= 820.dp && maxWidth >= maxHeight
             when {
@@ -343,7 +402,9 @@ fun NowPlayingScreen(
                     next = next,
                     controls = controls,
                     onOpenQueue = onOpenQueue,
-                    showVideo = settings.nowPlayingMusicVideo,
+                    videoStream = videoStream,
+                    preferCover = preferCover,
+                    onPreferCoverChange = { preferCover = it },
                     topInset = Space.step12,
                     rightGutter = chrome.gutter,
                 )
@@ -371,7 +432,9 @@ fun NowPlayingScreen(
                     next = next,
                     controls = controls,
                     onOpenQueue = onOpenQueue,
-                    showVideo = settings.nowPlayingMusicVideo,
+                    videoStream = videoStream,
+                    preferCover = preferCover,
+                    onPreferCoverChange = { preferCover = it },
                     showVolume = !chrome.compact,
                     topInset = if (onClose != null) Space.step12 else Space.step6,
                 )
@@ -504,10 +567,17 @@ fun NowPlayingScreen(
 
 private class StageControls(
     val onSeek: (Long) -> Unit,
+    val onSeekBy: (Long) -> Unit,
     val onPrevious: () -> Unit,
     val onToggle: () -> Unit,
     val onNext: () -> Unit,
     val onVolume: (Float) -> Unit,
+    val canPrevious: Boolean,
+    val canNext: Boolean,
+    val canDismiss: Boolean,
+    val onDismiss: () -> Unit,
+    val onOpenQueue: () -> Unit,
+    val gestureState: StageGestureState,
     val modes: PlayModes,
     /** Temporary speed hold (`2f` / `0.5f` / `null`). */
     val onSpeedHold: ((Float?) -> Unit)? = null,
@@ -575,8 +645,7 @@ private fun SideStage(
             back = back,
             playing = snapshot?.isPlaying == true,
             iconSize = 64.dp,
-            onPrevious = controls.onPrevious,
-            onNext = controls.onNext,
+            controls = controls,
             modifier = Modifier.size(cover),
         )
         Spacer(Modifier.width(gap))
@@ -725,8 +794,7 @@ private fun TallStage(
                         back = back,
                         playing = snapshot?.isPlaying == true,
                         iconSize = 56.dp,
-                        onPrevious = controls.onPrevious,
-                        onNext = controls.onNext,
+                        controls = controls,
                         modifier = Modifier
                             .size(cover)
                             .align(Alignment.CenterHorizontally),
@@ -765,15 +833,12 @@ private fun StagePoster(
     back: Boolean,
     playing: Boolean,
     iconSize: Dp,
-    onPrevious: () -> Unit = {},
-    onNext: () -> Unit = {},
+    controls: StageControls,
     modifier: Modifier = Modifier,
 ) {
     val coverSource = rememberInteraction()
     val spot = app.valen.ui.components.LocalRepaintSpot.current
     val reduced = LocalReducedMotion.current
-    val scope = LocalAppScope.current
-    val swipeX = remember { androidx.compose.animation.core.Animatable(0f) }
     val pausedScaleState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (playing || reduced) 1f else 0.94f,
         animationSpec = if (reduced) Motion.fade() else Motion.lean(),
@@ -784,6 +849,28 @@ private fun StagePoster(
         animationSpec = Motion.fade(),
         label = "pausedPosterSat",
     )
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                translationX = controls.gestureState.offsetX.value
+                scaleX = pausedScaleState.value
+                scaleY = pausedScaleState.value
+            }
+            .powerampStageGestures(
+                state = controls.gestureState,
+                canNext = controls.canNext,
+                canPrevious = controls.canPrevious,
+                canDismiss = controls.canDismiss,
+                canOpenQueue = true,
+                isPlaying = playing,
+                onNext = controls.onNext,
+                onPrevious = controls.onPrevious,
+                onDismiss = controls.onDismiss,
+                onOpenQueue = controls.onOpenQueue,
+                onSeekBy = controls.onSeekBy,
+                onTogglePlay = controls.onToggle,
+            ),
+    ) {
     Posters(
         item = track,
         key = { it.key },
@@ -791,31 +878,12 @@ private fun StagePoster(
         // re-tapes it: an identical sheet is never torn down.
         same = { a, b -> a.artworkUrl != null && a.artworkUrl == b.artworkUrl },
         back = back,
-        modifier = modifier
+        modifier = Modifier
+            .fillMaxSize()
             .then(if (spot != null) Modifier.repaintFrom(spot) else Modifier)
             .hoverable(coverSource)
             .breathe(playing)
-            .tilt()
-            .graphicsLayer {
-                translationX = swipeX.value
-                scaleX = pausedScaleState.value
-                scaleY = pausedScaleState.value
-            }
-            .pointerInput(track.key) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        val delta = swipeX.value
-                        scope.launch {
-                            swipeX.animateTo(0f, Motion.lean())
-                            if (delta <= -120f) onNext()
-                            else if (delta >= 120f) onPrevious()
-                        }
-                    },
-                    onDragCancel = { scope.launch { swipeX.animateTo(0f, Motion.lean()) } },
-                ) { _, dragAmount ->
-                    scope.launch { swipeX.snapTo((swipeX.value + dragAmount).coerceIn(-240f, 240f)) }
-                }
-            },
+            .tilt(),
     ) { shown, entry, onReady ->
         Artwork(
             url = shown.artworkUrl,
@@ -834,6 +902,8 @@ private fun StagePoster(
                 .pasted(seed = shown.key.hashCode(), source = coverSource)
                 .taped(shown.key, already = entry == PosterEntry.Returned),
         )
+    }
+    StageGestureOverlay(state = controls.gestureState)
     }
 }
 
@@ -876,8 +946,18 @@ private fun AnimatedContentTransitionScope<*>.stageSwap(reduced: Boolean, toWord
 }
 
 /** The song, set left like a headline, cross-fading when the song changes. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StageWords(coordinator: PlaybackCoordinator, track: Track, isPlaying: Boolean, large: Boolean, heart: (@Composable () -> Unit)? = null) {
+private fun StageWords(
+    coordinator: PlaybackCoordinator,
+    track: Track,
+    isPlaying: Boolean,
+    large: Boolean,
+    heart: (@Composable () -> Unit)? = null,
+    showMediaSwitch: Boolean = false,
+    preferCover: Boolean = false,
+    onPreferCoverChange: (Boolean) -> Unit = {},
+) {
     val reduced = LocalReducedMotion.current
     // The heart stays put while the words change, so its fill is the song's, not the transition's.
     Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
@@ -895,11 +975,27 @@ private fun StageWords(coordinator: PlaybackCoordinator, track: Track, isPlaying
         label = "stageWords",
     ) { shown ->
         Column(modifier = Modifier.fillMaxWidth()) {
-            SourcePickerPill(
-                coordinator = coordinator,
-                track = shown,
-                isPlaying = isPlaying,
-            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                verticalArrangement = Arrangement.spacedBy(Space.step1),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                SourcePickerPill(
+                    coordinator = coordinator,
+                    track = shown,
+                    isPlaying = isPlaying,
+                )
+                AnimatedVisibility(
+                    visible = showMediaSwitch,
+                    enter = fadeIn(Motion.fade()) + expandHorizontally(Motion.lean()),
+                    exit = fadeOut(Motion.fade()) + shrinkHorizontally(Motion.lean()),
+                ) {
+                    StageMediaSwitch(
+                        preferCover = preferCover,
+                        onSelectCover = onPreferCoverChange,
+                    )
+                }
+            }
             Spacer(Modifier.height(Space.step2))
             KineticText(
                 text = shown.title,
@@ -1111,7 +1207,7 @@ private fun ImmersiveBlurredBackdrop(
 ) {
     val reduced = LocalReducedMotion.current
     val blurOn = LyricsBlur.supported && LocalElementBlur.current
-    val blurPx = with(LocalDensity.current) { 22.dp.toPx() }.coerceAtMost(36f)
+    val blurPx = with(LocalDensity.current) { 22.dp.toPx() }.coerceAtMost(24f)
     val blurEffect = remember(blurOn, blurPx) { if (blurOn) LyricsBlur.effect(blurPx) else null }
     val alphaState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (lit) 0.82f else 0.52f,
@@ -1135,59 +1231,126 @@ private fun ImmersiveBlurredBackdrop(
             label = "immersiveBackdropArt",
             modifier = Modifier.fillMaxSize(),
         ) { url ->
-            Artwork(
-                url = url,
-                shape = RectangleShape,
-                contentDescription = null,
-                measure = false,
-                animate = false,
-                decodeSize = 64.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = 1.24f
-                        scaleY = 1.24f
-                        this.alpha = alphaState.value
-                        renderEffect = blurEffect
-                    },
-            )
+            if (url.isNullOrBlank()) {
+                Box(modifier = Modifier.fillMaxSize().background(ValenColors.Background))
+            } else {
+                Artwork(
+                    url = url,
+                    shape = RectangleShape,
+                    contentDescription = null,
+                    measure = false,
+                    animate = false,
+                    decodeSize = 64.dp,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.24f
+                            scaleY = 1.24f
+                            this.alpha = alphaState.value
+                            renderEffect = blurEffect
+                        },
+                )
+            }
         }
         Box(modifier = Modifier.fillMaxSize().background(scrim))
     }
 }
 
 @Composable
+private fun StageMediaSwitch(
+    preferCover: Boolean,
+    onSelectCover: (Boolean) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier
+            .clip(Radii.pillShape)
+            .background(ValenColors.Fill)
+            .border(1.dp, Color.White.copy(alpha = 0.14f), Radii.pillShape)
+            .padding(2.dp),
+    ) {
+        MediaSwitchSegment(
+            label = "Cover",
+            icon = Icons.Rounded.Album,
+            selected = preferCover,
+            onClick = { onSelectCover(true) },
+        )
+        MediaSwitchSegment(
+            label = "Video",
+            icon = Icons.Rounded.Movie,
+            selected = !preferCover,
+            onClick = { onSelectCover(false) },
+        )
+    }
+}
+
+@Composable
+private fun MediaSwitchSegment(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) ValenColors.Primary.copy(alpha = 0.22f) else Color.Transparent,
+        animationSpec = Motion.fade(),
+        label = "mediaSwitchBg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (selected) ValenColors.Primary.copy(alpha = 0.48f) else Color.Transparent,
+        animationSpec = Motion.fade(),
+        label = "mediaSwitchBorder",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) ValenColors.Text else ValenColors.Text3,
+        animationSpec = Motion.fade(),
+        label = "mediaSwitchContent",
+    )
+    val iconColor by animateColorAsState(
+        targetValue = if (selected) ValenColors.Primary else ValenColors.Text3,
+        animationSpec = Motion.fade(),
+        label = "mediaSwitchIcon",
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .clip(Radii.pillShape)
+            .background(bg)
+            .border(1.dp, border, Radii.pillShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconColor,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+            color = contentColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun ImmersiveStageMedia(
-    coordinator: PlaybackCoordinator,
     track: Track,
     playing: Boolean,
     position: State<Long>,
-    showVideo: Boolean,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
+    videoStream: app.valen.core.MusicVideoStream?,
+    preferCover: Boolean,
+    controls: StageControls,
     horizontalFade: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val reduced = LocalReducedMotion.current
-    val scope = LocalAppScope.current
-    val swipeX = remember { androidx.compose.animation.core.Animatable(0f) }
-    var preferCover by remember(track.key) { mutableStateOf(false) }
-    var videoReady by remember(track.key, preferCover) { mutableStateOf(false) }
-
-    val videoStream by produceState<app.valen.core.MusicVideoStream?>(
-        initialValue = null,
-        track.key,
-        showVideo,
-        reduced,
-    ) {
-        val resolver = coordinator.videoResolver
-        if (showVideo && !reduced && resolver != null) {
-            kotlinx.coroutines.delay(450L)
-            value = resolver.resolveVideo(track)
-        } else {
-            value = null
-        }
-    }
+    var videoReady by remember(track.key, preferCover, videoStream?.url) { mutableStateOf(false) }
 
     val videoAlphaState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (videoStream != null && !preferCover && videoReady) 1f else 0f,
@@ -1197,22 +1360,21 @@ private fun ImmersiveStageMedia(
 
     Box(
         modifier = modifier
-            .graphicsLayer { translationX = swipeX.value }
-            .pointerInput(track.key) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        val delta = swipeX.value
-                        scope.launch {
-                            swipeX.animateTo(0f, Motion.lean())
-                            if (delta <= -120f) onNext()
-                            else if (delta >= 120f) onPrevious()
-                        }
-                    },
-                    onDragCancel = { scope.launch { swipeX.animateTo(0f, Motion.lean()) } },
-                ) { _, dragAmount ->
-                    scope.launch { swipeX.snapTo((swipeX.value + dragAmount).coerceIn(-240f, 240f)) }
-                }
-            },
+            .graphicsLayer { translationX = controls.gestureState.offsetX.value }
+            .powerampStageGestures(
+                state = controls.gestureState,
+                canNext = controls.canNext,
+                canPrevious = controls.canPrevious,
+                canDismiss = controls.canDismiss,
+                canOpenQueue = true,
+                isPlaying = playing,
+                onNext = controls.onNext,
+                onPrevious = controls.onPrevious,
+                onDismiss = controls.onDismiss,
+                onOpenQueue = controls.onOpenQueue,
+                onSeekBy = controls.onSeekBy,
+                onTogglePlay = controls.onToggle,
+            ),
     ) {
         Box(
             modifier = Modifier
@@ -1256,33 +1418,7 @@ private fun ImmersiveStageMedia(
                 )
             }
         }
-
-        if (videoStream != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(Space.step4)
-                    .clip(Radii.pillShape)
-                    .background(Color.Black.copy(alpha = 0.46f))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), Radii.pillShape)
-                    .clickable { preferCover = !preferCover }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            ) {
-                Icon(
-                    imageVector = if (preferCover) Icons.Rounded.Movie else Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = ValenColors.Text,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = if (preferCover) "Video" else "Cover",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ValenColors.Text,
-                )
-            }
-        }
+        StageGestureOverlay(state = controls.gestureState)
     }
 }
 
@@ -1342,20 +1478,21 @@ private fun ImmersiveSideStage(
     next: Track?,
     controls: StageControls,
     onOpenQueue: () -> Unit,
-    showVideo: Boolean,
+    videoStream: app.valen.core.MusicVideoStream?,
+    preferCover: Boolean,
+    onPreferCoverChange: (Boolean) -> Unit,
     topInset: Dp,
     rightGutter: Dp,
 ) {
     val reduced = LocalReducedMotion.current
     Row(modifier = Modifier.fillMaxSize()) {
         ImmersiveStageMedia(
-            coordinator = coordinator,
             track = track,
             playing = snapshot?.isPlaying == true,
             position = position,
-            showVideo = showVideo,
-            onPrevious = controls.onPrevious,
-            onNext = controls.onNext,
+            videoStream = videoStream,
+            preferCover = preferCover,
+            controls = controls,
             horizontalFade = true,
             modifier = Modifier
                 .weight(0.48f)
@@ -1379,6 +1516,9 @@ private fun ImmersiveSideStage(
                         isPlaying = snapshot?.isPlaying == true,
                         large = false,
                         heart = controls.heart,
+                        showMediaSwitch = videoStream != null,
+                        preferCover = preferCover,
+                        onPreferCoverChange = onPreferCoverChange,
                     )
                     Spacer(Modifier.height(Space.step4))
                     lyrics(Modifier.weight(1f).fillMaxWidth(), false)
@@ -1427,6 +1567,9 @@ private fun ImmersiveSideStage(
                             isPlaying = snapshot?.isPlaying == true,
                             large = true,
                             heart = controls.heart,
+                            showMediaSwitch = videoStream != null,
+                            preferCover = preferCover,
+                            onPreferCoverChange = onPreferCoverChange,
                         )
                         Spacer(Modifier.height(Space.step6))
                         LiveSeekBar(
@@ -1459,7 +1602,9 @@ private fun ImmersiveTallStage(
     next: Track?,
     controls: StageControls,
     onOpenQueue: () -> Unit,
-    showVideo: Boolean,
+    videoStream: app.valen.core.MusicVideoStream?,
+    preferCover: Boolean,
+    onPreferCoverChange: (Boolean) -> Unit,
     showVolume: Boolean,
     topInset: Dp,
 ) {
@@ -1472,13 +1617,12 @@ private fun ImmersiveTallStage(
     )
     Box(modifier = Modifier.fillMaxSize()) {
         ImmersiveStageMedia(
-            coordinator = coordinator,
             track = track,
             playing = snapshot?.isPlaying == true,
             position = position,
-            showVideo = showVideo,
-            onPrevious = controls.onPrevious,
-            onNext = controls.onNext,
+            videoStream = videoStream,
+            preferCover = preferCover,
+            controls = controls,
             horizontalFade = false,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1505,6 +1649,9 @@ private fun ImmersiveTallStage(
                         isPlaying = snapshot?.isPlaying == true,
                         large = false,
                         heart = controls.heart,
+                        showMediaSwitch = videoStream != null,
+                        preferCover = preferCover,
+                        onPreferCoverChange = onPreferCoverChange,
                     )
                     Spacer(Modifier.height(Space.step3))
                     lyrics(Modifier.weight(1f).fillMaxWidth(), true)
@@ -1538,6 +1685,9 @@ private fun ImmersiveTallStage(
                         isPlaying = snapshot?.isPlaying == true,
                         large = false,
                         heart = controls.heart,
+                        showMediaSwitch = videoStream != null,
+                        preferCover = preferCover,
+                        onPreferCoverChange = onPreferCoverChange,
                     )
                     Spacer(Modifier.height(Space.step4))
                     LiveSeekBar(

@@ -124,6 +124,26 @@ class SpotifyProviderNativeAudioTest {
                 while (events.none { it is ProviderEvent.TrackEnded }) delay(10)
             }
             assertTrue(events.none { it is ProviderEvent.SessionLost })
+
+            // reportNativeFailure emits ProviderEvent.Failed with matching Valen track key
+            provider.reportNativeFailure("Widevine DRM failed", "spotify:track:t1")
+            withTimeout(3_000) {
+                while (events.none { it is ProviderEvent.Failed }) delay(10)
+            }
+            val failed = events.filterIsInstance<ProviderEvent.Failed>().last()
+            assertEquals("SPOTIFY:t1", failed.key)
+            assertEquals("Widevine DRM failed", failed.message)
+
+            // spotifyTrackUri normalizes open.spotify.com URLs and bare ids
+            assertEquals(
+                "spotify:track:abc123",
+                SpotifyProvider.spotifyTrackUri(Track(ProviderId.SPOTIFY, "abc123", "S", "A", uri = "https://open.spotify.com/track/abc123?si=xyz")),
+            )
+            assertEquals(
+                "spotify:track:raw99",
+                SpotifyProvider.spotifyTrackUri(Track(ProviderId.SPOTIFY, "raw99", "S", "A", uri = "")),
+            )
+
             collector.cancel()
             provider.close()
         } finally {

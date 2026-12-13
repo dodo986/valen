@@ -11,6 +11,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,6 +89,7 @@ import app.valen.ui.components.IconTap
 import app.valen.ui.components.KineticText
 import app.valen.ui.components.LocalRepaintSpot
 import app.valen.ui.components.PageScrollbar
+import app.valen.ui.components.touchDragScroll
 import app.valen.ui.components.PlaylistCard
 import app.valen.ui.components.PosterEntry
 import app.valen.ui.components.Posters
@@ -309,7 +311,9 @@ fun HomeScreen(
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = chrome.bottom + Space.step12),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .touchDragScroll(listState, Orientation.Vertical),
         ) {
             item(key = "lead", contentType = "lead") {
                 Lead(

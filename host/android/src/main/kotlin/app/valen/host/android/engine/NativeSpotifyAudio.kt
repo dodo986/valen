@@ -47,7 +47,18 @@ class NativeSpotifyAudio(
     private var player: Media3DrmPlayer? = null
     private val _current = MutableStateFlow<NativeEngine?>(null)
 
+    private data class PlayRequest(
+        val contextUri: String,
+        val trackUri: String?,
+        val index: Int?,
+        val positionMs: Long?,
+        val order: List<String>?,
+        val shuffle: Boolean?,
+    )
+
     @Volatile var enabled: Boolean = true
+    @Volatile var onFailure: ((message: String, trackUri: String?) -> Unit)? = null
+    @Volatile private var lastPlay: PlayRequest? = null
     @Volatile private var asideUntil = 0L
     @Volatile private var forceL3 = false
     @Volatile private var l3Retried = false
@@ -77,6 +88,7 @@ class NativeSpotifyAudio(
         shuffle: Boolean?,
     ) {
         onStartForeground()
+        lastPlay = PlayRequest(contextUri, trackUri, index, positionMs, order, shuffle)
         try {
             playOnce(contextUri, trackUri, index, positionMs, order, shuffle)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -175,21 +187,48 @@ class NativeSpotifyAudio(
                 when (ev) {
                     is EngineEvent.Failure -> {
                         log("failure: ${ev.message}")
+                        val active = lastPlay
+                        val activeUri = active?.let { it.trackUri ?: it.contextUri }
                         if (ev.message.startsWith("player:")) {
                             if (!forceL3 && !l3Retried) {
                                 log("player failure on L1 (${ev.message}), scheduling L3")
                                 forceL3 = true
                                 l3Retried = true
-                                dropEngine(e)
+                                scope.launch {
+                                    lock.withLock {
+                                        if (engine === e) stopLocked()
+                                    }
+                                    if (active != null) {
+                                        runCatching {
+                                            playOnce(
+                                                active.contextUri,
+                                                active.trackUri,
+                                                active.index,
+                                                active.positionMs,
+                                                active.order,
+                                                active.shuffle,
+                                            )
+                                        }.onFailure { retryErr ->
+                                            setAside("L3 fallback failed (${retryErr.message})")
+                                            onFailure?.invoke(retryErr.message ?: ev.message, activeUri)
+                                        }
+                                    }
+                                }
                             } else {
                                 setAside(ev.message)
+                                if (active != null) onFailure?.invoke(ev.message, activeUri)
                             }
+                        } else if (active != null && isFatalPlaybackFailure(ev.message)) {
+                            setAside(ev.message)
+                            onFailure?.invoke(ev.message, activeUri)
                         }
                     }
                     is EngineEvent.Unauthorized -> {
                         log("unauthorized: ${ev.url}")
+                        val activeUri = lastPlay?.let { it.trackUri ?: it.contextUri }
                         runCatching { spotifyHttp.forgetWebToken() }
                         dropEngine(e)
+                        if (lastPlay != null) onFailure?.invoke("Spotify session expired", activeUri)
                     }
                     is EngineEvent.Disconnected -> {
                         log("dealer disconnected")
@@ -215,6 +254,7 @@ class NativeSpotifyAudio(
     }
 
     private suspend fun stopLocked() {
+        lastPlay = null
         engine?.let { runCatching { it.close() } }
         player?.release()
         engine = null
@@ -240,6 +280,15 @@ class NativeSpotifyAudio(
         internal fun shouldEscalateToL3(message: String?): Boolean {
             val m = message?.lowercase() ?: return false
             return "drm" in m || "licence" in m || "license" in m || "widevine" in m || "player:" in m || "mediacodec" in m
+        }
+
+        internal fun isFatalPlaybackFailure(message: String?): Boolean {
+            val m = message?.lowercase() ?: return false
+            return m.startsWith("dealer:") ||
+                "no playable file" in m ||
+                "storage-resolve" in m ||
+                "http 4" in m ||
+                "malformed" in m
         }
     }
 }

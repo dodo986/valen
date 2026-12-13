@@ -5,6 +5,7 @@ import app.valen.core.AppRelease
 import app.valen.core.UpdatePrefs
 import app.valen.core.UpdateRoute
 import app.valen.core.UpdateState
+import app.valen.core.ValenVersion
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
@@ -155,7 +156,7 @@ class GithubUpdaterTest {
 
     @Test
     fun `a newer release is downloaded, checked and put in place by itself`() {
-        releases = "[${release("1.0.0-alpha.3", 10_000_103)}, ${release("1.0.0-alpha.1", 10_000_101)}]"
+        releases = "[${release("1.0.0-alpha.3", ValenVersion.parse("1.0.0-alpha.3")!!.code)}, ${release("1.0.0-alpha.1", ValenVersion.parse("1.0.0-alpha.1")!!.code)}]"
         val installer = FakeInstaller()
         val updater = updater("1.0.0-alpha.2", installer)
         val state = updater.settled()
@@ -168,8 +169,18 @@ class GithubUpdaterTest {
     }
 
     @Test
+    fun `a sub-revision pre-release such as beta 2 dot 3 is offered over beta 2`() {
+        releases = "[${release("1.0.0-beta.2.3", ValenVersion.parse("1.0.0-beta.2.3")!!.code, prerelease = true)}]"
+        val installer = FakeInstaller()
+        val state = updater("1.0.0-beta.2", installer).settled()
+        assertTrue(state is UpdateState.Installed, "state: $state")
+        state as UpdateState.Installed
+        assertEquals("1.0.0-beta.2.3", state.release.version)
+    }
+
+    @Test
     fun `a second look sends the ETag and reads the kept answer`() {
-        releases = "[${release("1.0.0-alpha.1", 10_000_101)}]"
+        releases = "[${release("1.0.0-alpha.1", ValenVersion.parse("1.0.0-alpha.1")!!.code)}]"
         val updater = updater("1.0.0-alpha.2", FakeInstaller())
         assertTrue(updater.settled() is UpdateState.UpToDate)
         updater.check()
@@ -180,20 +191,20 @@ class GithubUpdaterTest {
 
     @Test
     fun `a release build is not offered test builds unless asked`() {
-        releases = "[${release("1.1.0-beta.1", 10_100_201, prerelease = true)}]"
+        releases = "[${release("1.1.0-beta.1", ValenVersion.parse("1.1.0-beta.1")!!.code, prerelease = true)}]"
         assertTrue(updater("1.0.0", FakeInstaller()).settled() is UpdateState.UpToDate)
     }
 
     @Test
     fun `a test build takes test builds`() {
-        releases = "[${release("1.1.0-beta.1", 10_100_201, prerelease = true)}]"
+        releases = "[${release("1.1.0-beta.1", ValenVersion.parse("1.1.0-beta.1")!!.code, prerelease = true)}]"
         val state = updater("1.0.0-alpha.2", FakeInstaller()).settled()
         assertTrue(state is UpdateState.Installed, "state: $state")
     }
 
     @Test
     fun `a file that is not the manifest's is thrown away, never installed`() {
-        releases = "[${release("1.0.0-alpha.3", 10_000_103, lie = true)}]"
+        releases = "[${release("1.0.0-alpha.3", ValenVersion.parse("1.0.0-alpha.3")!!.code, lie = true)}]"
         val installer = FakeInstaller()
         val state = updater("1.0.0-alpha.2", installer).settled()
         assertTrue(state is UpdateState.Failed, "state: $state")
@@ -215,7 +226,7 @@ class GithubUpdaterTest {
 
     @Test
     fun `a cut download continues from where it stopped`() {
-        releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
+        releases = "[${release("1.0.0-alpha.3", ValenVersion.parse("1.0.0-alpha.3")!!.code)}]"
         cutAfter = 100_000
         val installer = FakeInstaller()
         val state = updater("1.0.0-alpha.2", installer).settled()
@@ -226,7 +237,7 @@ class GithubUpdaterTest {
 
     @Test
     fun `a system installer waits for the press, and a cancel leaves it ready`() {
-        releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
+        releases = "[${release("1.0.0-alpha.3", ValenVersion.parse("1.0.0-alpha.3")!!.code)}]"
         val installer = FakeInstaller(UpdateRoute.System)
         val updater = updater("1.0.0-alpha.2", installer)
         val state = updater.settled()
@@ -243,8 +254,9 @@ class GithubUpdaterTest {
 
     @Test
     fun `a failure left while Valen was closed is said, and trying again installs`() {
-        releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
-        val installer = FakeInstaller(UpdateRoute.System, pending = 10_000_103 to "The install was not allowed")
+        val code = ValenVersion.parse("1.0.0-alpha.3")!!.code
+        releases = "[${release("1.0.0-alpha.3", code)}]"
+        val installer = FakeInstaller(UpdateRoute.System, pending = code to "The install was not allowed")
         val updater = updater("1.0.0-alpha.2", installer)
         val state = updater.settled()
         assertTrue(state is UpdateState.Failed, "state: $state")
@@ -259,14 +271,14 @@ class GithubUpdaterTest {
 
     @Test
     fun `a note left for another release is not blamed on this one`() {
-        releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
-        val installer = FakeInstaller(UpdateRoute.System, pending = 10_000_101 to "The install was not allowed")
+        releases = "[${release("1.0.0-alpha.3", ValenVersion.parse("1.0.0-alpha.3")!!.code)}]"
+        val installer = FakeInstaller(UpdateRoute.System, pending = ValenVersion.parse("1.0.0-alpha.1")!!.code to "The install was not allowed")
         assertTrue(updater("1.0.0-alpha.2", installer).settled() is UpdateState.Ready)
     }
 
     @Test
     fun `an installer that answers while it is handed the file does not put the state back to installing`() {
-        releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
+        releases = "[${release("1.0.0-alpha.3", ValenVersion.parse("1.0.0-alpha.3")!!.code)}]"
         lateinit var updater: GithubUpdater
         // The system's installer can report a Cancel before install() returns: that answer is newer
         // than the hand-over and must not be overwritten by it.
@@ -292,7 +304,7 @@ class GithubUpdaterTest {
 
     @Test
     fun `switched off, it does not look`() {
-        releases = "[${release("1.0.0-alpha.3", 10_000_103)}]"
+        releases = "[${release("1.0.0-alpha.3", ValenVersion.parse("1.0.0-alpha.3")!!.code)}]"
         val updater = updater("1.0.0-alpha.2", FakeInstaller(), UpdatePrefs(check = false))
         runBlocking { withTimeout(5_000) { updater.state.first { it == UpdateState.Off } } }
         Thread.sleep(300)

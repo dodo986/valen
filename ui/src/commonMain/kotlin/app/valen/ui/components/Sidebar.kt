@@ -429,8 +429,8 @@ fun Sidebar(
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull() ?: continue
-                            if (change.type != PointerType.Mouse) continue
-                            if (event.type == PointerEventType.Exit) {
+                            if (change.type != PointerType.Mouse && change.type != PointerType.Touch) continue
+                            if (event.type == PointerEventType.Exit || (change.type == PointerType.Touch && !change.pressed)) {
                                 pointerRef[0] = null
                                 pointerInsidePlaylists = false
                                 hoveredSlot = null

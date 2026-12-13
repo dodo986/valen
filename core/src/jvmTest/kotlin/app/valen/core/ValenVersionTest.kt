@@ -10,18 +10,21 @@ import org.junit.jupiter.api.Test
 class ValenVersionTest {
     @Test
     fun `the number is the build's (root build gradle kts makes the same one)`() {
-        assertEquals(10_000_102, ValenVersion.parse("1.0.0-alpha.2")!!.code)
-        assertEquals(10_000_999, ValenVersion.parse("1.0.0")!!.code)
-        assertEquals(10_100_201, ValenVersion.parse("v1.1.0-beta.1")!!.code)
-        assertEquals(10_000_300, ValenVersion.parse("1.0.0-rc")!!.code)
+        assertEquals(100_001_020, ValenVersion.parse("1.0.0-alpha.2")!!.code)
+        assertEquals(100_009_999, ValenVersion.parse("1.0.0")!!.code)
+        assertEquals(101_002_010, ValenVersion.parse("v1.1.0-beta.1")!!.code)
+        assertEquals(100_003_000, ValenVersion.parse("1.0.0-rc")!!.code)
+        assertEquals(100_002_023, ValenVersion.parse("1.0.0-beta.2.3")!!.code)
+        assertEquals(100_002_033, ValenVersion.parse("1.0.0-beta.3.3")!!.code)
     }
 
     @Test
     fun `the installer's version carries the stage as a fourth number`() {
-        assertEquals("1.0.0.123", ValenVersion.parse("1.0.0-alpha.23")!!.installerVersion)
-        assertEquals("1.0.0.999", ValenVersion.parse("1.0.0")!!.installerVersion)
-        assertEquals("1.1.0.201", ValenVersion.parse("v1.1.0-beta.1")!!.installerVersion)
-        assertEquals("1.0.0.300", ValenVersion.parse("1.0.0-rc")!!.installerVersion)
+        assertEquals("1.0.0.1230", ValenVersion.parse("1.0.0-alpha.23")!!.installerVersion)
+        assertEquals("1.0.0.9999", ValenVersion.parse("1.0.0")!!.installerVersion)
+        assertEquals("1.1.0.2010", ValenVersion.parse("v1.1.0-beta.1")!!.installerVersion)
+        assertEquals("1.0.0.3000", ValenVersion.parse("1.0.0-rc")!!.installerVersion)
+        assertEquals("1.0.0.2023", ValenVersion.parse("1.0.0-beta.2.3")!!.installerVersion)
     }
 
     /**
@@ -31,8 +34,23 @@ class ValenVersionTest {
      */
     @Test
     fun `the installer's versions rise in the same order as the numbers`() {
-        val order = listOf("1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta.1", "1.0.0-rc.1", "1.0.0", "1.0.1-alpha.1", "1.0.1", "1.10.0", "2.0.0")
-            .map { ValenVersion.parse(it)!! }
+        val order = listOf(
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.2",
+            "1.0.0-alpha.10",
+            "1.0.0-beta.1",
+            "1.0.0-beta.2",
+            "1.0.0-beta.2.1",
+            "1.0.0-beta.2.3",
+            "1.0.0-beta.3",
+            "1.0.0-beta.3.3",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.0.1-alpha.1",
+            "1.0.1",
+            "1.10.0",
+            "2.0.0",
+        ).map { ValenVersion.parse(it)!! }
         val fields = order.map { v -> v.installerVersion.split('.').map { it.toInt() } }
         assertEquals(fields, fields.sortedWith(compareBy({ it[0] }, { it[1] }, { it[2] }, { it[3] })))
         assertTrue(fields.zipWithNext().all { (a, b) -> a != b }, "two releases share an installer version")
@@ -40,8 +58,24 @@ class ValenVersionTest {
 
     @Test
     fun `test builds come before the release they lead to`() {
-        val order = listOf("1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta.1", "1.0.0-rc.1", "1.0.0", "1.0.1-alpha.1", "1.0.1", "1.10.0", "2.0.0")
-            .map { ValenVersion.parse(it)!! }
+        val order = listOf(
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.1.9",
+            "1.0.0-alpha.2",
+            "1.0.0-alpha.10",
+            "1.0.0-beta.1",
+            "1.0.0-beta.2",
+            "1.0.0-beta.2.1",
+            "1.0.0-beta.2.3",
+            "1.0.0-beta.3",
+            "1.0.0-beta.3.3",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.0.1-alpha.1",
+            "1.0.1",
+            "1.10.0",
+            "2.0.0",
+        ).map { ValenVersion.parse(it)!! }
         assertEquals(order, order.sorted())
         assertEquals(order.map { it.toString() }, order.map { ValenVersion.parse(it.toString())!!.toString() })
     }
@@ -51,6 +85,9 @@ class ValenVersionTest {
         assertNull(ValenVersion.parse("ALPHA-1"))
         assertNull(ValenVersion.parse("1.0"))
         assertNull(ValenVersion.parse("1.0.0-nightly.1"))
+        assertNull(ValenVersion.parse("1.0.0-beta.2.10"))
+        assertNull(ValenVersion.parse("1.0.0-beta..1"))
+        assertNull(ValenVersion.parse("21.0.0"))
         assertNull(ValenVersion.parse("100.0.0"))
     }
 

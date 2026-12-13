@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -87,7 +88,13 @@ expect fun PageScrollbar(state: LazyListState, modifier: Modifier = Modifier)
 fun ScrollPage(key: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val state = rememberPageScroll(key)
     Box(modifier = modifier) {
-        Column(modifier = Modifier.fillMaxSize().verticalScroll(state), content = content)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .touchDragScroll(state, Orientation.Vertical)
+                .verticalScroll(state),
+            content = content,
+        )
         PageScrollbar(state, Modifier.align(Alignment.CenterEnd).pageScrollbar())
     }
 }

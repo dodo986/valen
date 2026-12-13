@@ -95,6 +95,7 @@ import app.valen.ui.components.bleed
 import app.valen.ui.components.tap
 import app.valen.ui.screens.openLink
 import app.valen.ui.theme.Layout
+import app.valen.ui.components.touchDragScroll
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.LyricType
 import app.valen.ui.theme.Motion
@@ -1083,11 +1084,13 @@ private val BLOCKS = listOf(0.78f, 0.62f, 0.88f, 0.5f, 0.7f, 0.58f)
 /** Words with no timing: a page to read, scrolled by hand. */
 @Composable
 private fun UntimedLyrics(lyrics: Lyrics, compact: Boolean) {
+    val scrollState = rememberScrollState()
     Column(
         Modifier
             .fillMaxSize()
             .fadeEdges(top = 0.04f, bottom = 0.16f)
-            .verticalScroll(rememberScrollState())
+            .touchDragScroll(scrollState, Orientation.Vertical)
+            .verticalScroll(scrollState)
             .padding(top = Space.step4, bottom = Space.step16),
     ) {
         Text(

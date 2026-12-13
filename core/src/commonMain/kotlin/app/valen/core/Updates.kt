@@ -4,9 +4,9 @@ package app.valen.core
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * A version of Valen: MAJOR.MINOR.PATCH, optionally `-alpha.N`, `-beta.N` or `-rc.N`. Updates are
- * compared by [code], one whole number that only grows (Android's `versionCode` is the same number),
- * so a test build sorts below the release it leads to: 1.0.0-alpha.2 < 1.0.0-rc.1 < 1.0.0.
+ * A version of Valen: MAJOR.MINOR.PATCH, optionally `-alpha.N[.SUB]`, `-beta.N[.SUB]` or `-rc.N[.SUB]`.
+ * Updates are compared by [code], one whole number that only grows (Android's `versionCode` is the same number),
+ * so a test build sorts below the release it leads to: 1.0.0-alpha.2 < 1.0.0-beta.2.3 < 1.0.0-rc.1 < 1.0.0.
  *
  * Kept in step with the root `build.gradle.kts`, which makes the same number for the build.
  */
@@ -16,20 +16,21 @@ data class ValenVersion(
     val patch: Int,
     val stage: Stage = Stage.FINAL,
     val n: Int = 0,
+    val sub: Int = 0,
 ) : Comparable<ValenVersion> {
 
     enum class Stage(val word: String, val rank: Int) {
-        ALPHA("alpha", 100),
-        BETA("beta", 200),
-        RC("rc", 300),
-        FINAL("", 999),
+        ALPHA("alpha", 1000),
+        BETA("beta", 2000),
+        RC("rc", 3000),
+        FINAL("", 9999),
     }
 
-    /** The stage's place in the order: alpha 100+, beta 200+, rc 300+, the release itself 999. */
-    private val rank: Int get() = stage.rank + if (stage == Stage.FINAL) 0 else n
+    /** The stage's place in the order: alpha 1000+, beta 2000+, rc 3000+, the release itself 9999. */
+    private val rank: Int get() = if (stage == Stage.FINAL) stage.rank else stage.rank + n * 10 + sub
 
     /** The number versions are compared by; it fits Android's `versionCode`. */
-    val code: Int get() = (major * 10_000 + minor * 100 + patch) * 1000 + rank
+    val code: Int get() = (major * 10_000 + minor * 100 + patch) * 10_000 + rank
 
     /**
      * The version the installer carries, as four numbers. Windows' MSI decides whether an upgrade
@@ -44,18 +45,31 @@ data class ValenVersion(
 
     override fun compareTo(other: ValenVersion): Int = code.compareTo(other.code)
 
-    override fun toString(): String =
-        if (stage == Stage.FINAL) "$major.$minor.$patch" else "$major.$minor.$patch-${stage.word}.$n"
+    override fun toString(): String = when {
+        stage == Stage.FINAL -> "$major.$minor.$patch"
+        n == 0 && sub == 0 -> "$major.$minor.$patch-${stage.word}"
+        sub == 0 -> "$major.$minor.$patch-${stage.word}.$n"
+        else -> "$major.$minor.$patch-${stage.word}.$n.$sub"
+    }
 
     companion object {
-        private val PATTERN = Regex("""^[vV]?(\d{1,2})\.(\d{1,2})\.(\d{1,2})(?:-(alpha|beta|rc)(?:\.(\d{1,2}))?)?$""")
+        private val PATTERN = Regex("""^[vV]?(\d{1,2})\.(\d{1,2})\.(\d{1,2})(?:-(alpha|beta|rc)(?:\.(\d{1,2})(?:\.(\d))?)?)?$""")
 
-        /** A version or a release tag (`v1.0.0-alpha.3`); null for anything else (the first tag, "ALPHA-1", included). */
+        /** A version or a release tag (`v1.0.0-alpha.3`, `1.0.0-beta.2.3`); null for anything else. */
         fun parse(text: String): ValenVersion? {
             val m = PATTERN.matchEntire(text.trim()) ?: return null
-            val (major, minor, patch, word, n) = m.destructured
+            val (majorStr, minorStr, patchStr, word, nStr, subStr) = m.destructured
+            val major = majorStr.toInt()
+            if (major > 20) return null
             val stage = Stage.entries.firstOrNull { it.word == word && word.isNotEmpty() } ?: Stage.FINAL
-            return ValenVersion(major.toInt(), minor.toInt(), patch.toInt(), stage, if (stage == Stage.FINAL) 0 else n.toIntOrNull() ?: 0)
+            return ValenVersion(
+                major = major,
+                minor = minorStr.toInt(),
+                patch = patchStr.toInt(),
+                stage = stage,
+                n = if (stage == Stage.FINAL) 0 else nStr.toIntOrNull() ?: 0,
+                sub = if (stage == Stage.FINAL) 0 else subStr.toIntOrNull() ?: 0,
+            )
         }
     }
 }

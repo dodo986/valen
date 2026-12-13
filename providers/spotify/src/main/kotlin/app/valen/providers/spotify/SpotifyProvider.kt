@@ -315,8 +315,18 @@ class SpotifyProvider(
         return api.search.tracks(query, 0, limit).items.mapNotNull { it.toValenTrack() }
     }
 
+    /** Reports an asynchronous native playback failure so [PlaybackCoordinator] can fall back. */
+    fun reportNativeFailure(message: String, trackUri: String? = null) {
+        val key = trackUri
+            ?.takeIf { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }
+            ?.substringAfterLast(':')
+            ?.takeIf { it.isNotBlank() }
+            ?.let { "${ProviderId.SPOTIFY.name}:$it" }
+        _events.tryEmit(ProviderEvent.Failed(message, key))
+    }
+
     override suspend fun play(track: Track, startMs: Long) {
-        val uri = track.uri ?: "spotify:track:${track.id}"
+        val uri = spotifyTrackUri(track)
         endedByAdBypassUri = null
         val gen = ++playGen
         retryLostJob?.cancel()
@@ -331,7 +341,14 @@ class SpotifyProvider(
                 volumeSetAt = System.currentTimeMillis()
             }
             val nativeOk = try {
-                api.player.play(uri, positionMs = startMs.takeIf { it > 0 })
+                nativeAudio.play(
+                    contextUri = uri,
+                    trackUri = null,
+                    index = null,
+                    positionMs = startMs.takeIf { it > 0 },
+                    order = null,
+                    shuffle = null,
+                )
                 api.player.audio?.on == true
             } catch (e: CancellationException) {
                 throw e
@@ -518,7 +535,22 @@ class SpotifyProvider(
         }
     }
 
-    private companion object {
+    internal companion object {
+        /** Normalizes a [Track] into a canonical `spotify:track:<id>` (or episode) URI. */
+        internal fun spotifyTrackUri(track: Track): String {
+            val raw = track.uri?.trim().orEmpty()
+            if (raw.startsWith("spotify:track:") || raw.startsWith("spotify:episode:")) {
+                return raw
+            }
+            val fromUrl = Regex("""https?://open\.spotify\.com/(?:intl-[^/]+/)?(track|episode)/([A-Za-z0-9]+)""")
+                .find(raw)
+                ?.let { m -> "spotify:${m.groupValues[1]}:${m.groupValues[2]}" }
+            if (fromUrl != null) return fromUrl
+            val id = track.id.trim().substringAfterLast(':')
+            require(id.isNotEmpty()) { "Missing Spotify track id" }
+            return "spotify:track:$id"
+        }
+
         /** How long a search or a library read waits for a Web Player that has to boot first. */
         const val BOOT_WAIT_MS = 25_000L
         /** How long a play waits for it (the song asked for is not dropped for a slow start). */

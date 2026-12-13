@@ -3,6 +3,7 @@ package app.valen.ui.screens
 
 import app.valen.ui.components.bleed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import app.valen.ui.components.FilterPill
 import app.valen.core.arrangeSongs
@@ -118,6 +119,7 @@ import app.valen.ui.components.EmptyState
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.InlineError
 import app.valen.ui.components.PageBottom
+import app.valen.ui.components.touchDragScroll
 import app.valen.ui.components.PageTitle
 import app.valen.ui.components.PageTop
 import app.valen.ui.components.PlaylistCard
@@ -292,7 +294,9 @@ private fun PlaylistList(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .touchDragScroll(listState, Orientation.Vertical),
         ) {
             item(key = "header") {
                 ContentColumn {
@@ -837,7 +841,9 @@ private fun PlaylistDetail(
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = chrome.bottom + Space.step12),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .touchDragScroll(listState, Orientation.Vertical),
         ) {
             item(key = "header") {
                 Box(modifier = Modifier.fillMaxWidth()) {

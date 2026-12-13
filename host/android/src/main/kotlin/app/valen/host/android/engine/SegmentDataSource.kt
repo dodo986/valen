@@ -77,8 +77,8 @@ internal class CdnItem(
     }
 
     suspend fun fetch(range: LongRange, prefetch: Boolean = false): ByteArray {
-        val urls = media.cdnUrls
-        if (urls.isEmpty()) throw IOException("no CDN URLs for ${media.fileId}")
+        val urls = validCdnUrls(media.cdnUrls)
+        if (urls.isEmpty()) throw IOException("no valid CDN URLs for ${media.fileId}")
         var last: Exception? = null
         repeat(urls.size) { attempt ->
             val i = (urlIndex + attempt) % urls.size
@@ -120,6 +120,14 @@ internal class CdnItem(
 
     fun bandwidthBps(): Long = fetchMs.get().takeIf { it > 0 }?.let { totalBytes.get() * 8_000 / it } ?: 0
 }
+
+internal fun validCdnUrls(urls: List<String>): List<String> =
+    urls.map { it.trim() }
+        .filter { url ->
+            url.isNotEmpty() &&
+                (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) &&
+                url.none { it.isWhitespace() }
+        }
 
 @OptIn(UnstableApi::class)
 internal class SegmentDataSource(private val items: (Uri) -> CdnItem?) : BaseDataSource(true) {

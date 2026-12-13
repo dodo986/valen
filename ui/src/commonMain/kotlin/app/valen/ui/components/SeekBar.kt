@@ -417,8 +417,12 @@ internal fun ProgressRail(
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull() ?: continue
-                                if (change.type != PointerType.Mouse) continue
-                                val at = if (event.type == PointerEventType.Exit) null else fractionOf(change.position.x, size.width)
+                                if (change.type != PointerType.Mouse && change.type != PointerType.Touch) continue
+                                val at = if (event.type == PointerEventType.Exit || (change.type == PointerType.Touch && !change.pressed)) {
+                                    null
+                                } else {
+                                    fractionOf(change.position.x, size.width)
+                                }
                                 if (at != null) lastPointerRef[0] = at
                                 val active = at != null
                                 if (pointerActive != active) pointerActive = active

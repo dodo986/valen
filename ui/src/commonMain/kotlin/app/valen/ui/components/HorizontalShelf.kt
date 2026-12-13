@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
@@ -147,7 +148,9 @@ fun HorizontalShelf(
             state = state,
             horizontalArrangement = horizontalArrangement,
             contentPadding = PaddingValues(horizontal = chrome.gutter),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .touchDragScroll(state, Orientation.Horizontal),
             content = content,
         )
 

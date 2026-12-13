@@ -105,4 +105,34 @@ class NativeEngineAndroidTest {
         assertFalse(NativeSpotifyAudio.shouldEscalateToL3("dealer closed: EOF"))
         assertFalse(NativeSpotifyAudio.shouldEscalateToL3(null))
     }
+
+    @Test
+    fun `validCdnUrls filters malformed and blank entries while keeping valid HTTP URLs`() {
+        val filtered = app.valen.host.android.engine.validCdnUrls(
+            listOf(
+                "",
+                "   ",
+                "valen-cdn://audio/123",
+                "https://bad url with spaces.com/a",
+                " https://cdn.spotify.com/audio/123?exp=999 ",
+                "http://cdn2.spotify.com/audio/123",
+            ),
+        )
+        assertEquals(
+            listOf(
+                "https://cdn.spotify.com/audio/123?exp=999",
+                "http://cdn2.spotify.com/audio/123",
+            ),
+            filtered,
+        )
+    }
+
+    @Test
+    fun `ExoAudioPlayer isLocalUri identifies local paths, file URIs, and content URIs`() {
+        assertTrue(ExoAudioPlayer.isLocalUri("/storage/emulated/0/Music/Valen/song.m4a"))
+        assertTrue(ExoAudioPlayer.isLocalUri("file:///storage/emulated/0/Music/song.mp3"))
+        assertTrue(ExoAudioPlayer.isLocalUri("content://media/external/audio/media/42"))
+        assertFalse(ExoAudioPlayer.isLocalUri("https://rr1---sn.googlevideo.com/videoplayback"))
+        assertFalse(ExoAudioPlayer.isLocalUri("valen-cache://YOUTUBE_MUSIC_123"))
+    }
 }

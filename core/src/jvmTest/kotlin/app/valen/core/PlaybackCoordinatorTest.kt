@@ -1268,6 +1268,128 @@ class PlaybackCoordinatorTest {
         val restored = PlaybackCoordinator(listOf(spotify, ytm), backgroundScope, store)
         assertEquals(ProviderId.YOUTUBE_MUSIC, restored.settings.value.session?.routed?.get(s2.key))
     }
+
+    @Test
+    fun `async ProviderEvent Failed from Spotify falls back to YouTube Music via TrackMatcher`() = runTest {
+        val spotify = FakeProvider(ProviderId.SPOTIFY)
+        val ytmMatch = Track(ProviderId.YOUTUBE_MUSIC, "yt-1", "Midnight City (Official Audio)", "M83", durationMs = 243_000L)
+        val ytm = object : MusicProvider by FakeProvider(ProviderId.YOUTUBE_MUSIC) {
+            val inner = FakeProvider(ProviderId.YOUTUBE_MUSIC)
+            override val player = inner.player
+            override val events = inner.events
+            override suspend fun search(query: String, limit: Int): List<Track> = listOf(ytmMatch)
+            override suspend fun play(track: Track, startMs: Long) = inner.play(track, startMs)
+            override suspend fun pause() = inner.pause()
+            override suspend fun stop() = inner.stop()
+            override suspend fun setVolume(volume: Float) = inner.setVolume(volume)
+        }
+        val coordinator = PlaybackCoordinator(listOf(spotify, ytm), backgroundScope, settings())
+        val spTrack = Track(ProviderId.SPOTIFY, "sp-1", "Midnight City", "M83", durationMs = 243_000L)
+        val nextTrack = Track(ProviderId.YOUTUBE_MUSIC, "yt-2", "Wait", "M83", durationMs = 200_000L)
+
+        coordinator.play(spTrack, listOf(spTrack, nextTrack))
+        assertEquals(ProviderId.SPOTIFY, coordinator.active.value)
+
+        // Spotify emits an async failure (e.g. malformed URL / DRM failure): falls back to YTM on slot 0.
+        spotify.events.emit(ProviderEvent.Failed("failed runtime check: Malformed URL", spTrack.key))
+        testScheduler.advanceTimeBy(500)
+        testScheduler.runCurrent()
+
+        assertEquals(0, coordinator.index.value)
+        assertEquals(ProviderId.YOUTUBE_MUSIC, coordinator.active.value)
+        assertEquals("yt-1", ytm.inner.played?.id)
+        assertEquals("Playing from YouTube Music", coordinator.notice.value)
+    }
+
+    @Test
+    fun `cascading fallback tries Spotify then YouTube Music then SoundCloud and stops on total failure`() = runTest {
+        val spotify = object : MusicProvider by FakeProvider(ProviderId.SPOTIFY) {
+            override suspend fun play(track: Track, startMs: Long) {
+                throw IllegalStateException("spotify broken")
+            }
+        }
+        val ytmMatch = Track(ProviderId.YOUTUBE_MUSIC, "yt-1", "Starlight", "Muse")
+        val ytm = object : MusicProvider by FakeProvider(ProviderId.YOUTUBE_MUSIC) {
+            override suspend fun search(query: String, limit: Int): List<Track> = listOf(ytmMatch)
+            override suspend fun play(track: Track, startMs: Long) {
+                throw IllegalStateException("ytm broken")
+            }
+        }
+        val scMatch = Track(ProviderId.SOUNDCLOUD, "sc-1", "Starlight", "Muse")
+        val scInner = FakeProvider(ProviderId.SOUNDCLOUD)
+        val sc = object : MusicProvider by scInner {
+            override suspend fun search(query: String, limit: Int): List<Track> = listOf(scMatch)
+        }
+        val coordinator = PlaybackCoordinator(listOf(spotify, ytm, sc), backgroundScope, settings())
+        val spTrack = Track(ProviderId.SPOTIFY, "sp-1", "Starlight", "Muse")
+
+        coordinator.play(spTrack, listOf(spTrack))
+        testScheduler.advanceTimeBy(500)
+        testScheduler.runCurrent()
+
+        assertEquals(0, coordinator.index.value)
+        assertEquals(ProviderId.SOUNDCLOUD, coordinator.active.value)
+        assertEquals("sc-1", scInner.played?.id)
+    }
+
+    @Test
+    fun `downloaded track failing on LOCAL falls back to streaming online from its original provider`() = runTest {
+        val spInner = FakeProvider(ProviderId.SPOTIFY)
+        val localFailing = object : MusicProvider by FakeProvider(ProviderId.LOCAL) {
+            override suspend fun play(track: Track, startMs: Long) {
+                throw IllegalStateException("failed runtime check: Malformed URL")
+            }
+        }
+        val spTrack = Track(ProviderId.SPOTIFY, "sp-1", "Offline Song", "Artist")
+        val offline = object : OfflineShelf {
+            override val state = MutableStateFlow(OfflineState())
+            override val folder = "/storage/emulated/0/Music/Valen"
+            override fun keep(playlist: Playlist) {}
+            override suspend fun forget(playlistId: String) {}
+            override fun fileFor(track: Track): String? = if (track.key == spTrack.key) "/storage/emulated/0/Music/Valen/offline.m4a" else null
+        }
+        val coordinator = PlaybackCoordinator(listOf(spInner, localFailing), backgroundScope, settings(), offline = offline)
+
+        coordinator.play(spTrack, listOf(spTrack))
+        testScheduler.advanceTimeBy(500)
+        testScheduler.runCurrent()
+
+        assertEquals(0, coordinator.index.value)
+        assertEquals(ProviderId.SPOTIFY, coordinator.active.value)
+        assertEquals(spTrack, spInner.played)
+    }
+
+    @Test
+    fun `crossfadeTo failure falls back to another provider instead of skipping`() = runTest {
+        val ytmInner = FakeProvider(ProviderId.YOUTUBE_MUSIC)
+        val ytm = object : MusicProvider by ytmInner {
+            override suspend fun search(query: String, limit: Int): List<Track> =
+                listOf(Track(ProviderId.YOUTUBE_MUSIC, "yt-next", "Next Song", "Artist", durationMs = 120_000L))
+        }
+        val spotify = object : MusicProvider by FakeProvider(ProviderId.SPOTIFY) {
+            override suspend fun crossfadeTo(track: Track, durationMs: Int) {
+                throw IllegalStateException("crossfade failed")
+            }
+        }
+        val store = SettingsStore(
+            read = { """{"crossfadeMode":"MANUAL","crossfadeSeconds":4}""" },
+            write = {},
+        )
+        val coordinator = PlaybackCoordinator(listOf(ytm, spotify), backgroundScope, store)
+        val first = Track(ProviderId.YOUTUBE_MUSIC, "yt-1", "First Song", "Artist", durationMs = 120_000L)
+        val second = Track(ProviderId.SPOTIFY, "sp-2", "Next Song", "Artist", durationMs = 120_000L)
+
+        coordinator.play(first, listOf(first, second))
+        testScheduler.advanceTimeBy(300)
+        testScheduler.runCurrent()
+        coordinator.skipTo(1)
+        testScheduler.advanceTimeBy(500)
+        testScheduler.runCurrent()
+
+        assertEquals(1, coordinator.index.value)
+        assertEquals(ProviderId.YOUTUBE_MUSIC, coordinator.active.value)
+        assertEquals("yt-next", ytmInner.played?.id)
+    }
 }
 
 /** Takes play() but changes what it shows only when told to ([show]). */

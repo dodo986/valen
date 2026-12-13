@@ -223,8 +223,8 @@ fun GlassSurface(
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val change = event.changes.firstOrNull() ?: continue
-                        if (change.type != PointerType.Mouse) continue
-                        if (event.type == PointerEventType.Exit) {
+                        if (change.type != PointerType.Mouse && change.type != PointerType.Touch) continue
+                        if (event.type == PointerEventType.Exit || (change.type == PointerType.Touch && !change.pressed)) {
                             hovered = false
                         } else {
                             hovered = true
@@ -539,13 +539,15 @@ internal fun DrawScope.drawDroplet(
     bulge: Float = 0f,
     leadBias: Float = 0f,
     glint: Offset? = null,
+    lift: Float = 0f,
 ) {
     val clampedAlpha = alpha.coerceIn(0f, 1f)
     if (clampedAlpha <= 0f || rect.width <= 0f || rect.height <= 0f) return
     val grow = 1f + stretch
     val thin = 1f - stretch * 0.22f
-    var w = if (vertical) rect.width * thin else rect.width * grow
-    var h = if (vertical) rect.height * grow else rect.height * thin
+    val swellPx = 3.dp.toPx() * lift.coerceIn(0f, 1f)
+    var w = (if (vertical) rect.width * thin else rect.width * grow) + swellPx
+    var h = (if (vertical) rect.height * grow else rect.height * thin) + swellPx
     if (bulge != 0f) {
         if (vertical) {
             w *= (1f + Motion.DropletBulgeX * bulge)
@@ -566,7 +568,8 @@ internal fun DrawScope.drawDroplet(
         endY = r.bottom,
     )
     val bias = leadBias.coerceIn(-1f, 1f)
-    val glowAlpha = ((0.14f + 0.14f * kotlin.math.abs(bias)) * clampedAlpha).coerceAtMost(1f)
+    val liftAmount = lift.coerceIn(0f, 1f)
+    val glowAlpha = ((0.16f + 0.14f * kotlin.math.abs(bias) + 0.08f * liftAmount) * clampedAlpha).coerceAtMost(1f)
     val glowCenter = Offset(r.center.x, r.center.y + bias * (r.height * 0.32f))
     val glowRadius = maxOf(r.width, r.height) * 0.62f
     val glowBrush = Brush.radialGradient(
@@ -588,7 +591,7 @@ internal fun DrawScope.drawDroplet(
         endY = r.bottom,
     )
     val rimBrush = Brush.verticalGradient(
-        0f to ValenColors.GlassSpecular.copy(alpha = 0.85f * clampedAlpha),
+        0f to ValenColors.GlassSpecular.copy(alpha = (0.85f + 0.12f * liftAmount).coerceAtMost(1f) * clampedAlpha),
         0.35f to ValenColors.GlassEdge.copy(alpha = 0.6f * clampedAlpha),
         0.75f to ValenColors.GlassEdge.copy(alpha = 0.6f * clampedAlpha),
         1f to ValenColors.GlassSpecular.copy(alpha = 0.38f * clampedAlpha),

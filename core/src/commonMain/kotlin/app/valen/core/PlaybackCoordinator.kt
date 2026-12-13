@@ -144,7 +144,10 @@ class PlaybackCoordinator(
     private var prepareJob: Job? = null
 
     private val tickerWake = Channel<Unit>(Channel.CONFLATED)
-    private val fallbackTried = HashSet<String>()
+    private val failedProvidersBySlot = object : LinkedHashMap<String, MutableSet<ProviderId>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableSet<ProviderId>>?) = size > 32
+    }
+    private var failureHandledGen = -1L
 
     /** Pending cross-provider routes for queued tracks, keyed by original [Track.key]. Guarded by [queueLock]. */
     private val pendingRoute = LinkedHashMap<String, ProviderId>()
@@ -287,12 +290,24 @@ class PlaybackCoordinator(
                             if (ended == null || current == null || ended == current.key || sameRecording) next(auto = true)
                         }
                         is ProviderEvent.Failed -> {
-                            say(event.message)
-                            // The song on show failed for good: the music goes on with the next one
-                            // (it used to stop here, waiting for a press).
-                            val current = _queue.value.getOrNull(_index.value)
-                            val gen = startGen
-                            if (current != null && (event.key == null || event.key == current.key)) moveOnAfterFailure(gen)
+                            val (current, pos, gen) = synchronized(queueLock) {
+                                Triple(_queue.value.getOrNull(_index.value), _index.value, startGen)
+                            }
+                            if (current != null && (event.key == null || event.key == current.key)) {
+                                val resumePos = _snapshot.value?.takeIf { it.track?.key == current.key }?.positionMs ?: 0L
+                                scope.launch {
+                                    handlePlaybackFailure(
+                                        track = current,
+                                        position = pos,
+                                        startMs = resumePos,
+                                        gen = gen,
+                                        failedTarget = provider.id,
+                                        message = event.message,
+                                    )
+                                }
+                            } else {
+                                say(event.message)
+                            }
                         }
                         ProviderEvent.SessionLost -> say("${provider.id.label} session expired")
                     }
@@ -1371,7 +1386,7 @@ class PlaybackCoordinator(
      *
      * Called under [queueLock].
      */
-    private fun begin(from: Int, startMs: Long = 0L, skipUnplayable: Boolean = false): Job? {
+    private fun begin(from: Int, startMs: Long = 0L, skipUnplayable: Boolean = false, skipLocal: Boolean = false): Job? {
         val list = _queue.value
         var at = from
         // Moving through the queue passes songs nothing can play right now (a signed-out Spotify);
@@ -1459,10 +1474,14 @@ class PlaybackCoordinator(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (gen == startGen) {
-                            say(e.message ?: "${matched.provider.label} could not play this")
-                            moveOnAfterFailure(gen)
-                        }
+                        handlePlaybackFailure(
+                            track = matched,
+                            position = position,
+                            startMs = startMs,
+                            gen = gen,
+                            failedTarget = playTarget.id,
+                            message = e.message,
+                        )
                     }
                 }
                 if (gen == startGen) prepareNext(gen)
@@ -1470,7 +1489,7 @@ class PlaybackCoordinator(
             startJob = job
             return job
         }
-        val target = targetFor(track) ?: run {
+        val target = targetFor(track, skipLocal = skipLocal) ?: run {
             say("${track.provider.label} is not available")
             return null
         }
@@ -1519,29 +1538,14 @@ class PlaybackCoordinator(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (gen == startGen) {
-                        val canFallback = synchronized(queueLock) {
-                            if (fallbackTried.size > 32) fallbackTried.clear()
-                            fallbackTried.add(track.key)
-                        }
-                        val copy = if (canFallback) withTimeoutOrNull(4_000L) { playableCopy(track) } else null
-                        if (copy != null && gen == startGen) {
-                            synchronized(queueLock) {
-                                if (fallbackTried.size > 32) fallbackTried.clear()
-                                fallbackTried.add(copy.key)
-                                val list = _queue.value
-                                if (position in list.indices && list[position].key == track.key) {
-                                    _queue.value = list.toMutableList().also { it[position] = copy }
-                                    unshuffled = unshuffled?.map { if (it.key == track.key) copy else it }
-                                    confirm("Playing from ${copy.provider.label}")
-                                    begin(position, startMs)
-                                }
-                            }
-                        } else if (gen == startGen) {
-                            say(e.message ?: "${track.provider.label} could not play this")
-                            moveOnAfterFailure(gen)
-                        }
-                    }
+                    handlePlaybackFailure(
+                        track = track,
+                        position = position,
+                        startMs = startMs,
+                        gen = gen,
+                        failedTarget = target.id,
+                        message = e.message,
+                    )
                 }
             }
             if (gen == startGen) prepareNext(gen)
@@ -1589,17 +1593,92 @@ class PlaybackCoordinator(
     }
 
     /** The same recording as [track] from another service that can play now, if one has it. */
-    private suspend fun playableCopy(track: Track): Track? {
-        val able = providers.filter { it.id != track.provider && (it.playsSignedOut || it.session.value is SessionState.Connected) }
+    private suspend fun playableCopy(track: Track, excludeProviders: Set<ProviderId> = setOf(track.provider)): Track? {
+        val order = priorityOrder()
+        val able = order.mapNotNull { byId[it] }
+            .filter { it.id != ProviderId.LOCAL && it.id !in excludeProviders && (it.playsSignedOut || it.session.value is SessionState.Connected) }
         if (able.isEmpty()) return null
         val key = recordingKey(track.title, track.artist)
+        val query = TrackMatcher.query(track).ifBlank { "${track.title} ${track.artist}".trim() }
+        if (query.isBlank()) return null
         return try {
-            unifiedSearch("${track.title} ${track.artist}", able.map { it.id }.toSet()).tracks
-                .firstOrNull { recordingKey(it.title, it.artist) == key }
+            val found = unifiedSearch(query, able.map { it.id }.toSet()).tracks
+            val exact = if (key.isNotEmpty()) {
+                found.filter { recordingKey(it.title, it.artist) == key }
+                    .minByOrNull { candidate -> order.indexOf(candidate.provider).let { if (it < 0) Int.MAX_VALUE else it } }
+            } else {
+                null
+            }
+            val match = exact ?: TrackMatcher.best(track, found, TrackMatcher.ACCEPT) ?: return null
+            match.copy(
+                artworkUrl = match.artworkUrl ?: track.artworkUrl,
+                album = match.album ?: track.album,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun failureSlotKey(track: Track, position: Int): String {
+        val rec = recordingKey(track.title, track.artist).ifEmpty { track.key }
+        return "$rec@$position"
+    }
+
+    private suspend fun handlePlaybackFailure(
+        track: Track,
+        position: Int,
+        startMs: Long,
+        gen: Long,
+        failedTarget: ProviderId,
+        message: String?,
+    ) {
+        val slotKey = failureSlotKey(track, position)
+        val (triedSnapshot, retryOnline) = synchronized(queueLock) {
+            if (gen != startGen || failureHandledGen == gen) return
+            failureHandledGen = gen
+            val tried = failedProvidersBySlot.getOrPut(slotKey) { LinkedHashSet() }
+            tried += failedTarget
+            if (failedTarget != ProviderId.LOCAL) tried += track.provider
+            val canRetryOnline = failedTarget == ProviderId.LOCAL &&
+                track.provider != ProviderId.LOCAL &&
+                track.provider !in tried &&
+                canUseProvider(track.provider)
+            tried.toSet() to canRetryOnline
+        }
+        if (retryOnline) {
+            synchronized(queueLock) {
+                if (gen == startGen) {
+                    val list = _queue.value
+                    if (position in list.indices && list[position].key == track.key) {
+                        confirm("Streaming from ${track.provider.label}")
+                        begin(position, startMs, skipLocal = true)
+                        return
+                    }
+                }
+            }
+        }
+        val copy = withTimeoutOrNull(6_000L) { playableCopy(track, triedSnapshot) }
+        if (copy != null) {
+            var switched = false
+            synchronized(queueLock) {
+                if (gen == startGen) {
+                    val list = _queue.value
+                    if (position in list.indices && list[position].key == track.key) {
+                        _queue.value = list.toMutableList().also { it[position] = copy }
+                        unshuffled = unshuffled?.map { if (it.key == track.key) copy else it }
+                        confirm("Playing from ${copy.provider.label}")
+                        begin(position, startMs)
+                        switched = true
+                    }
+                }
+            }
+            if (switched) return
+        }
+        if (gen == startGen) {
+            say(message ?: "${track.provider.label} could not play this")
+            moveOnAfterFailure(gen)
         }
     }
 
@@ -1635,8 +1714,8 @@ class PlaybackCoordinator(
         track.provider != ProviderId.LOCAL && ProviderId.LOCAL in byId && offline?.has(track) == true
 
     /** The adapter that plays [track]: this device's for a kept song, else its own service's. */
-    private fun targetFor(track: Track): MusicProvider? =
-        if (isKept(track)) byId[ProviderId.LOCAL] else byId[track.provider]
+    private fun targetFor(track: Track, skipLocal: Boolean = false): MusicProvider? =
+        if (!skipLocal && isKept(track)) byId[ProviderId.LOCAL] else byId[track.provider]
 
     /** No song: whatever was starting gives up, the service lets go, nothing is shown playing. */
     private fun silence() {
@@ -1758,10 +1837,14 @@ class PlaybackCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (gen == startGen) {
-                    say(e.message ?: "${nextTrack.provider.label} could not play this")
-                    moveOnAfterFailure(gen)
-                }
+                handlePlaybackFailure(
+                    track = nextTrack,
+                    position = at,
+                    startMs = 0L,
+                    gen = gen,
+                    failedTarget = target.id,
+                    message = e.message,
+                )
             }
         }
         if (gen == startGen) prepareNext(gen)

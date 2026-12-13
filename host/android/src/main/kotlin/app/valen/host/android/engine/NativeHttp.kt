@@ -46,17 +46,19 @@ internal class NativeHttp(
         Thread(r, "valen-native-http").apply { isDaemon = true }
     }
 
+    private val okHttpBackend by lazy { OkHttpBackend(fallbackOkHttp) }
+
     private val backend: Backend by lazy {
         if (Build.VERSION.SDK_INT >= 34) {
             runCatching { PlatformBackend(app) }
                 .onSuccess { status = "HttpEngine" }
                 .getOrElse {
                     status = "OkHttp (HttpEngine failed: ${it.message})"
-                    OkHttpBackend(fallbackOkHttp)
+                    okHttpBackend
                 }
         } else {
             status = "OkHttp"
-            OkHttpBackend(fallbackOkHttp)
+            okHttpBackend
         }
     }
 
@@ -71,11 +73,21 @@ internal class NativeHttp(
                 onDone = { r -> if (cont.isActive) cont.resume(r) },
                 onError = { e -> if (cont.isActive) cont.resumeWithException(e) },
             )
+            val headers = uploadHeaders(request)
             val cancel = runCatching {
-                b.start(request, uploadHeaders(request), collector, executor)
-            }.getOrElse {
-                if (cont.isActive) cont.resumeWithException(IOException("not sent: ${it.message}", it))
-                return@suspendCancellableCoroutine
+                b.start(request, headers, collector, executor)
+            }.getOrElse { firstErr ->
+                if (b !== okHttpBackend) {
+                    runCatching {
+                        okHttpBackend.start(request, headers, collector, executor)
+                    }.getOrElse { secondErr ->
+                        if (cont.isActive) cont.resumeWithException(IOException("not sent: ${secondErr.message}", secondErr))
+                        return@suspendCancellableCoroutine
+                    }
+                } else {
+                    if (cont.isActive) cont.resumeWithException(IOException("not sent: ${firstErr.message}", firstErr))
+                    return@suspendCancellableCoroutine
+                }
             }
             cont.invokeOnCancellation { cancel() }
         }

@@ -519,6 +519,9 @@ object ValenRuntime {
             onStartForeground = { AndroidPlayback.start(app) },
             scope = scope,
         )
+        nativeAudio.onFailure = { msg, trackUri ->
+            spotify.reportNativeFailure(msg, trackUri)
+        }
         nativeSpotify = nativeAudio
         spotifyProvider = spotify
         spotify.api.player.audio = nativeAudio

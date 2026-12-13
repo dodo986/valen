@@ -15,6 +15,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,7 +56,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +89,7 @@ import app.valen.ui.components.Artwork
 import app.valen.ui.components.ContentColumn
 import app.valen.ui.components.EmptyState
 import app.valen.ui.components.FilterChips
+import app.valen.ui.components.HorizontalShelf
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.InlineError
 import app.valen.ui.components.ItemArrival
@@ -93,6 +98,8 @@ import app.valen.ui.components.PrimaryButton
 import app.valen.ui.components.QuietButton
 import app.valen.ui.components.ResultRow
 import app.valen.ui.components.SectionHeader
+import app.valen.ui.components.tap
+import app.valen.ui.components.touchDragScroll
 import app.valen.ui.components.SkeletonRows
 import app.valen.ui.components.arrive
 import app.valen.ui.components.bleed
@@ -215,7 +222,9 @@ private fun ArtistPage(coordinator: PlaybackCoordinator, page: BrowsePage.Artist
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(bottom = chrome.bottom + Space.step12),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .touchDragScroll(listState, Orientation.Vertical),
     ) {
         item(key = "hero") {
             ArtistHero(
@@ -268,12 +277,12 @@ private fun ArtistHero(
     val chrome = LocalChrome.current
     val compact = chrome.compact
     val reduced = LocalReducedMotion.current
-    val band = if (compact) 300.dp else 380.dp
+    val band = if (compact) 340.dp else 420.dp
     val ready = view != null
     val shown by animateFloatAsState(if (ready) 1f else 0f, tween(Motion.StandardMs * 2, easing = Motion.Standard), label = "heroShown")
     Box(modifier = Modifier.fillMaxWidth()) {
-        AmbientWash(tones = tones, strength = 0.8f, fade = 1f, modifier = Modifier.matchParentSize())
-        // The band picture: the wide header where a service has one, else the portrait itself.
+        AmbientWash(tones = tones, strength = 0.85f, fade = 1f, modifier = Modifier.matchParentSize())
+        // Full-bleed atmospheric banner with subtle scroll parallax and seamless gradient melt.
         val picture = view?.headerUrl ?: view?.imageUrl
         if (picture != null) {
             Box(
@@ -281,10 +290,9 @@ private fun ArtistHero(
                     .fillMaxWidth()
                     .height(band)
                     .graphicsLayer {
-                        // Read here, in the draw phase: the scroll never recomposes the page.
                         val first = listState.firstVisibleItemIndex == 0
                         val offset = if (first) listState.firstVisibleItemScrollOffset.toFloat() else size.height
-                        translationY = if (reduced) 0f else offset * 0.45f
+                        translationY = if (reduced) 0f else offset * 0.42f
                         alpha = shown * (1f - (offset / size.height).coerceIn(0f, 1f) * 0.9f)
                         val grow = if (reduced) 1f else 1.06f - 0.06f * shown
                         scaleX = grow
@@ -296,15 +304,18 @@ private fun ArtistHero(
                     shape = RectangleShape,
                     animate = true,
                     measure = view?.headerUrl == null,
-                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (view?.headerUrl == null) 0.55f else 0.85f },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (view?.headerUrl == null) 0.58f else 0.90f },
                 )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
                         .background(
                             Brush.verticalGradient(
-                                0f to ValenColors.Background.copy(alpha = 0.35f),
-                                0.55f to ValenColors.Background.copy(alpha = 0.25f),
+                                0f to ValenColors.Background.copy(alpha = 0.22f),
+                                0.45f to ValenColors.Background.copy(alpha = 0.42f),
+                                0.78f to ValenColors.Background.copy(alpha = 0.84f),
                                 1f to ValenColors.Background,
                             ),
                         ),
@@ -313,40 +324,81 @@ private fun ArtistHero(
         }
         ContentColumn {
             Spacer(Modifier.height(if (compact) Space.step4 else Space.step6))
-            IconTap(icon = Icons.AutoMirrored.Rounded.ArrowBack, label = "Back", onClick = onBack, tint = ValenColors.Text)
-            // Room for the band picture to show above the portrait; without one, none.
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+            ) {
+                IconTap(icon = Icons.AutoMirrored.Rounded.ArrowBack, label = "Back", onClick = onBack, tint = ValenColors.Text)
+            }
             val room = when {
                 picture == null -> Space.step6
-                compact -> band * 0.32f
-                else -> band * 0.42f
+                compact -> band * 0.24f
+                else -> band * 0.30f
             }
             Spacer(Modifier.height(room))
-            val portrait = if (compact) 120.dp else 168.dp
-            if (compact) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Portrait(view?.imageUrl, portrait, ready)
-                    Spacer(Modifier.height(Space.step4))
-                    HeroWords(name = name, view = view, centered = true)
-                }
-            } else {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Portrait(view?.imageUrl, portrait, ready)
-                    Spacer(Modifier.width(Space.step8))
-                    Column(modifier = Modifier.weight(1f)) { HeroWords(name = name, view = view, centered = false) }
-                }
-            }
-            Spacer(Modifier.height(Space.step6))
+            val portrait = if (compact) 84.dp else 108.dp
+            Portrait(view?.imageUrl, portrait, ready)
+            Spacer(Modifier.height(Space.step4))
+            HeroWords(name = name, view = view)
+            Spacer(Modifier.height(Space.step5))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(Space.step2, if (compact) Alignment.CenterHorizontally else Alignment.Start),
+                horizontalArrangement = Arrangement.spacedBy(Space.step3),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = 0.4f + 0.6f * shown },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = 0.4f + 0.6f * shown },
             ) {
-                PrimaryButton(label = "Play", icon = Icons.Rounded.PlayArrow, enabled = view?.popular?.isNotEmpty() == true, onClick = onPlay)
-                QuietButton(label = "Shuffle", icon = Icons.Rounded.Shuffle, enabled = (view?.popular?.size ?: 0) > 1, onClick = onShuffle)
-                QuietButton(label = "Mix", icon = Icons.Rounded.AutoAwesome, onClick = onMix)
+                PrimaryButton(
+                    label = "Play",
+                    icon = Icons.Rounded.PlayArrow,
+                    enabled = view?.popular?.isNotEmpty() == true,
+                    onClick = onPlay,
+                )
+                HeroGlassAction(
+                    icon = Icons.Rounded.Shuffle,
+                    label = "Shuffle",
+                    enabled = (view?.popular?.size ?: 0) > 1,
+                    onClick = onShuffle,
+                )
+                HeroGlassAction(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "Mix",
+                    enabled = true,
+                    onClick = onMix,
+                )
             }
             Spacer(Modifier.height(Space.step8))
         }
+    }
+}
+
+@Composable
+private fun HeroGlassAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = if (enabled) 0.10f else 0.04f))
+            .border(1.dp, Color.White.copy(alpha = if (enabled) 0.16f else 0.08f), CircleShape),
+    ) {
+        IconTap(
+            icon = icon,
+            label = label,
+            onClick = { if (enabled) onClick() },
+            tint = if (enabled) ValenColors.Text else ValenColors.Text3,
+            iconSize = 20.dp,
+            size = 44.dp,
+        )
     }
 }
 
@@ -358,34 +410,43 @@ private fun Portrait(url: String?, size: Dp, ready: Boolean) {
         modifier = Modifier
             .size(size)
             .then(if (ready) Modifier.arrive(0, ItemArrival.Slap) else Modifier)
+            .shadow(elevation = 14.dp, shape = CircleShape, ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.55f))
             .clip(CircleShape)
-            .background(ValenColors.Container),
+            .background(ValenColors.Container)
+            .border(1.5.dp, Color.White.copy(alpha = 0.22f), CircleShape),
     ) {
         if (url != null) Artwork(url = url, shape = CircleShape, measure = true, modifier = Modifier.fillMaxSize())
     }
 }
 
 @Composable
-private fun HeroWords(name: String, view: ArtistView?, centered: Boolean) {
+private fun HeroWords(name: String, view: ArtistView?) {
     val compact = LocalChrome.current.compact
-    val align = if (centered) TextAlign.Center else TextAlign.Start
-    Column(horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
-        if (view?.verified == true) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.arrive(1, ItemArrival.Rise)) {
-                Icon(Icons.Rounded.Verified, contentDescription = null, tint = ValenColors.Primary, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(Space.step1))
-                Text("Verified artist", style = MaterialTheme.typography.labelLarge, color = ValenColors.Text)
+    Column(horizontalAlignment = Alignment.Start) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+        ) {
+            Text(
+                text = name,
+                style = if (compact) TrackType.title else TrackType.display,
+                color = ValenColors.Text,
+                textAlign = TextAlign.Start,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (view?.verified == true) {
+                Icon(
+                    imageVector = Icons.Rounded.Verified,
+                    contentDescription = "Verified artist",
+                    tint = ValenColors.Primary,
+                    modifier = Modifier
+                        .size(if (compact) 20.dp else 24.dp)
+                        .arrive(1, ItemArrival.Rise),
+                )
             }
-            Spacer(Modifier.height(Space.step1))
         }
-        Text(
-            text = name,
-            style = if (compact) TrackType.title else TrackType.display,
-            color = ValenColors.Text,
-            textAlign = align,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
         val counts = listOfNotNull(
             view?.monthlyListeners?.let { "${compactCount(it)} monthly listeners" },
             view?.followers?.let { "${compactCount(it)} followers" },
@@ -396,7 +457,7 @@ private fun HeroWords(name: String, view: ArtistView?, centered: Boolean) {
                 text = (counts + listOfNotNull(view?.let { "on " + servicesIn(it.sources.map { s -> s.provider }) })).joinToString("  ·  "),
                 style = MaterialTheme.typography.bodyMedium,
                 color = ValenColors.Text2,
-                textAlign = align,
+                textAlign = TextAlign.Start,
                 modifier = Modifier.arrive(2, ItemArrival.Rise),
             )
         }
@@ -555,23 +616,23 @@ private fun ReleaseRow(releases: List<MergedRelease>, index: Int) {
     val size = if (chrome.compact) 148.dp else 176.dp
     // Inside the page's column (clear of the floating panel), bled back out to its edges.
     ContentColumn {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(Space.step4),
-        contentPadding = PaddingValues(horizontal = chrome.gutter),
-        modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-    ) {
-        itemsIndexed(releases, key = { _, it -> it.key + it.kind }) { i, release ->
-            CoverCard(
-                seed = release.key.hashCode(),
-                artwork = release.artworkUrl,
-                title = release.title,
-                detail = listOfNotNull(release.year?.toString(), release.kind.label).joinToString("  ·  "),
-                size = size,
-                onClick = { browser.open(BrowsePage.Album(release)) },
-                modifier = Modifier.arrive(index + i, ItemArrival.Slap),
-            )
+        HorizontalShelf(
+            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+            arrowCenterY = size / 2f,
+            label = "releases",
+        ) {
+            itemsIndexed(releases, key = { _, it -> it.key + it.kind }) { i, release ->
+                CoverCard(
+                    seed = release.key.hashCode(),
+                    artwork = release.artworkUrl,
+                    title = release.title,
+                    detail = listOfNotNull(release.year?.toString(), release.kind.label).joinToString("  ·  "),
+                    size = size,
+                    onClick = { browser.open(BrowsePage.Album(release)) },
+                    modifier = Modifier.arrive(index + i, ItemArrival.Slap),
+                )
+            }
         }
-    }
     }
 }
 
@@ -584,25 +645,26 @@ private fun PlaylistShelf(playlists: List<ServicePlaylist>) {
         Spacer(Modifier.height(Space.step3))
     }
     // Inside the page's column (clear of the floating panel), bled back out to its edges.
+    val size = if (chrome.compact) 148.dp else 176.dp
     ContentColumn {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(Space.step4),
-        contentPadding = PaddingValues(horizontal = chrome.gutter),
-        modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-    ) {
-        itemsIndexed(playlists, key = { _, it -> it.provider.name + it.id }) { i, list ->
-            CoverCard(
-                seed = list.id.hashCode(),
-                artwork = list.artworkUrl,
-                title = list.title,
-                // "This is …" lists are the service's own: its name once, not as owner and service.
-                detail = listOfNotNull(list.owner?.takeUnless { it.equals(list.provider.label, true) || it.equals(list.provider.short, true) }, list.provider.short).joinToString("  ·  "),
-                size = if (chrome.compact) 148.dp else 176.dp,
-                onClick = { if (list.link != null) browser.open(BrowsePage.Listing(list)) },
-                modifier = Modifier.arrive(11 + i, ItemArrival.Slap),
-            )
+        HorizontalShelf(
+            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+            arrowCenterY = size / 2f,
+            label = "playlists",
+        ) {
+            itemsIndexed(playlists, key = { _, it -> it.provider.name + it.id }) { i, list ->
+                CoverCard(
+                    seed = list.id.hashCode(),
+                    artwork = list.artworkUrl,
+                    title = list.title,
+                    // "This is …" lists are the service's own: its name once, not as owner and service.
+                    detail = listOfNotNull(list.owner?.takeUnless { it.equals(list.provider.label, true) || it.equals(list.provider.short, true) }, list.provider.short).joinToString("  ·  "),
+                    size = size,
+                    onClick = { if (list.link != null) browser.open(BrowsePage.Listing(list)) },
+                    modifier = Modifier.arrive(11 + i, ItemArrival.Slap),
+                )
+            }
         }
-    }
     }
     Spacer(Modifier.height(Space.step8))
 }
@@ -615,22 +677,23 @@ private fun RelatedShelf(view: ArtistView) {
         SectionHeader(title = "Fans also like", modifier = Modifier.arrive(12, ItemArrival.Swing))
         Spacer(Modifier.height(Space.step3))
     }
+    val bubbleSize = if (chrome.compact) 104.dp else 128.dp
     ContentColumn {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(Space.step5),
-        contentPadding = PaddingValues(horizontal = chrome.gutter),
-        modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
-    ) {
-        itemsIndexed(view.related, key = { _, it -> it.key }) { i, artist ->
-            ArtistBubble(
-                name = artist.name,
-                artwork = artist.imageUrl,
-                size = if (chrome.compact) 104.dp else 128.dp,
-                onClick = { browser.open(BrowsePage.Artist(artist.name, artist.copies)) },
-                modifier = Modifier.arrive(13 + i, ItemArrival.Slap),
-            )
+        HorizontalShelf(
+            horizontalArrangement = Arrangement.spacedBy(Space.step5),
+            arrowCenterY = bubbleSize / 2f,
+            label = "related artists",
+        ) {
+            itemsIndexed(view.related, key = { _, it -> it.key }) { i, artist ->
+                ArtistBubble(
+                    name = artist.name,
+                    artwork = artist.imageUrl,
+                    size = bubbleSize,
+                    onClick = { browser.open(BrowsePage.Artist(artist.name, artist.copies)) },
+                    modifier = Modifier.arrive(13 + i, ItemArrival.Slap),
+                )
+            }
         }
-    }
     }
     Spacer(Modifier.height(Space.step8))
 }
@@ -892,7 +955,9 @@ private fun TrackListPage(
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(bottom = chrome.bottom + Space.step12),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .touchDragScroll(listState, Orientation.Vertical),
     ) {
         item(key = "header") {
             Box(modifier = Modifier.fillMaxWidth()) {

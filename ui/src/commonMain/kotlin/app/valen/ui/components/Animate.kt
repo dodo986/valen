@@ -168,10 +168,10 @@ fun Modifier.tilt(): Modifier {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull() ?: continue
-                    if (change.type != PointerType.Mouse) continue
+                    if (change.type != PointerType.Mouse && change.type != PointerType.Touch) continue
                     val tx: Float
                     val ty: Float
-                    if (event.type == PointerEventType.Exit || size.width == 0 || size.height == 0) {
+                    if (event.type == PointerEventType.Exit || (change.type == PointerType.Touch && !change.pressed) || size.width == 0 || size.height == 0) {
                         tx = 0f
                         ty = 0f
                     } else {

@@ -20,7 +20,9 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -46,8 +48,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 /**
@@ -99,18 +103,16 @@ class ExoAudioPlayer(
     private var lastEffects = SoundEffects.FLAT
     @Volatile private var foreground = true
 
-    private val dynamicHeaders = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val sharedMediaFactory by lazy {
+    private val streamHeaders = ConcurrentHashMap<String, Map<String, String>>()
+    private val defaultDataFactory by lazy {
         val httpFactory = OkHttpDataSource.Factory(http)
-        val upstream = DataSource.Factory {
-            val base = httpFactory.createDataSource()
-            dynamicHeaders.forEach { (k, v) -> base.setRequestProperty(k, v) }
-            base
+        val httpUpstream = DataSource.Factory {
+            HeaderRoutingDataSource(httpFactory.createDataSource(), streamHeaders)
         }
-        val data: DataSource.Factory = songs?.dataSources(upstream)
-            ?: DefaultDataSource.Factory(app, upstream)
-        DefaultMediaSourceFactory(data)
+        DefaultDataSource.Factory(app, httpUpstream)
     }
+    private val directMediaFactory by lazy { DefaultMediaSourceFactory(defaultDataFactory) }
+    private val cachedMediaFactory by lazy { songs?.let { DefaultMediaSourceFactory(it.dataSources(defaultDataFactory)) } }
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -395,16 +397,21 @@ class ExoAudioPlayer(
     }
 
     private fun source(stream: ResolvedStream) = run {
-        dynamicHeaders.clear()
-        dynamicHeaders.putAll(stream.headers)
+        require(stream.url.isNotBlank()) { "Empty stream URL" }
         val hls = isHls(stream.url)
-        val key = stream.cacheKey?.takeIf { songs != null && !hls }
+        val local = isLocalUri(stream.url)
         val uri = if (stream.url.startsWith("/")) Uri.fromFile(java.io.File(stream.url)) else Uri.parse(stream.url)
+        if (stream.headers.isNotEmpty()) {
+            if (streamHeaders.size > 12) streamHeaders.clear()
+            streamHeaders[uri.toString()] = stream.headers
+        }
+        val key = stream.cacheKey?.takeIf { songs != null && !hls && !local }
         val item = MediaItem.Builder().setUri(uri)
         // SoundCloud's segmented streams are HLS playlists; the factory tells the rest by itself.
         if (hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
         if (key != null) item.setCustomCacheKey(key)
-        sharedMediaFactory.createMediaSource(item.build())
+        val factory = if (key != null) (cachedMediaFactory ?: directMediaFactory) else directMediaFactory
+        factory.createMediaSource(item.build())
     }
 
     override suspend fun pause() = onMain {
@@ -579,6 +586,38 @@ class ExoAudioPlayer(
         }
     }
 
+    /**
+     * Applies per-stream request headers for HTTP(S) URIs and rejects non-HTTP schemes cleanly
+     * before [OkHttpDataSource] can throw `ERROR_CODE_FAILED_RUNTIME_CHECK: Malformed URL`.
+     */
+    private class HeaderRoutingDataSource(
+        private val delegate: OkHttpDataSource,
+        private val headersByUri: Map<String, Map<String, String>>,
+    ) : DataSource {
+        override fun addTransferListener(transferListener: TransferListener) =
+            delegate.addTransferListener(transferListener)
+
+        override fun open(dataSpec: DataSpec): Long {
+            val scheme = dataSpec.uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") {
+                throw IOException("cached or unsupported URI: ${dataSpec.uri.scheme}")
+            }
+            headersByUri[dataSpec.uri.toString()]?.forEach { (k, v) ->
+                delegate.setRequestProperty(k, v)
+            }
+            return delegate.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            delegate.read(buffer, offset, length)
+
+        override fun getUri(): Uri? = delegate.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
+
+        override fun close() = delegate.close()
+    }
+
     companion object {
         /** How long [play] waits for the stream to open before handing over to the state. */
         const val OPEN_WAIT_MS = 10_000L
@@ -587,6 +626,11 @@ class ExoAudioPlayer(
         private const val TICK_MS = 250L
         private const val IDLE_TICK_MS = 1_000L
         private const val BACKGROUND_TICK_MS = 2_000L
+
+        fun isLocalUri(url: String): Boolean =
+            url.startsWith("/") ||
+                url.startsWith("file://", ignoreCase = true) ||
+                url.startsWith("content://", ignoreCase = true)
 
         fun isHls(url: String): Boolean {
             val path = url.substringBefore('?')

@@ -11,6 +11,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -40,9 +44,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.roundToInt
@@ -124,6 +136,12 @@ fun PlayerBar(
         sweepKey = track.key,
         orbit = isPlaying,
         modifier = Modifier
+            .shadow(
+                elevation = 18.dp,
+                shape = Radii.pillShape,
+                ambientColor = Color.Black.copy(alpha = 0.48f),
+                spotColor = Color.Black.copy(alpha = 0.58f),
+            )
             .layout { measurable, constraints ->
                 val spread = bloom.value.coerceIn(0f, 1f)
                 val minW = with(density) { Layout.dockHeight.roundToPx() }
@@ -148,6 +166,13 @@ fun PlayerBar(
         val showRail = maxWidth >= 500.dp
         val songSource = rememberInteraction()
         val songHovered by songSource.collectIsHoveredAsState()
+        val cCanPrev by rememberUpdatedState(canSkipPrevious)
+        val cCanNext by rememberUpdatedState(canSkipNext)
+        val cOnPrev by rememberUpdatedState(onPrevious)
+        val cOnNext by rememberUpdatedState(onNext)
+        val cOnOpen by rememberUpdatedState(onOpen)
+        val swipeThresholdPx = with(density) { 72.dp.toPx() }
+        val openThresholdPx = with(density) { 44.dp.toPx() }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -159,16 +184,56 @@ fun PlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1.1f)
+                    .pointerInput(track.key) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                            val isTouch = down.type == PointerType.Touch
+                            val isPrimaryMouse = down.type == PointerType.Mouse && currentEvent.buttons.isPrimaryPressed
+                            if (!isTouch && !isPrimaryMouse) return@awaitEachGesture
+                            var totalX = 0f
+                            var totalY = 0f
+                            var lastPos = down.position
+                            var triggered = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                val dx = change.position.x - lastPos.x
+                                val dy = change.position.y - lastPos.y
+                                lastPos = change.position
+                                totalX += dx
+                                totalY += dy
+                                if (!triggered && kotlin.math.abs(totalX) > swipeThresholdPx && kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.4f) {
+                                    change.consume()
+                                    triggered = true
+                                    if (totalX < 0f && cCanNext) cOnNext()
+                                    else if (totalX > 0f && cCanPrev) cOnPrev()
+                                } else if (!triggered && totalY < -openThresholdPx && kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.4f) {
+                                    change.consume()
+                                    triggered = true
+                                    cOnOpen()
+                                }
+                            }
+                        }
+                    }
                     .songMenuOnRightClick(track, MenuOrigin.Player)
                     .tap(onClick = onOpen, shape = Radii.pillShape, source = songSource)
                     .padding(end = Space.step3),
             ) {
-                PlayerCover(
-                    url = track.artworkUrl,
-                    size = 48.dp,
-                    playing = isPlaying,
-                    hovered = songHovered,
-                )
+                val artShape = RoundedCornerShape(14.dp)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(artShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), artShape),
+                ) {
+                    PlayerCover(
+                        url = track.artworkUrl,
+                        size = 48.dp,
+                        playing = isPlaying,
+                        hovered = songHovered,
+                    )
+                }
                 SongLines(
                     track = track,
                     detail = "${track.artist}  ·  ${track.provider.short}",
@@ -183,10 +248,11 @@ fun PlayerBar(
                 onPrevious = onPrevious,
                 onToggle = onToggle,
                 onNext = onNext,
-                playSize = 34.dp,
+                playSize = 30.dp,
                 skipSize = 26.dp,
                 gap = 0.dp,
                 modes = modes.takeIf { showModes },
+                tonalPlayHalo = true,
             )
             if (showRail) {
                 Spacer(Modifier.width(Space.step3))

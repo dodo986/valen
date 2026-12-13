@@ -4,6 +4,7 @@ package app.valen.ui.screens
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.produceState
 import app.valen.core.ArtistResult
 import app.valen.core.MergedRelease
@@ -24,6 +25,7 @@ import app.valen.ui.components.rise
 import app.valen.ui.components.ScrollPage
 import app.valen.ui.menu.MenuOrigin
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +71,7 @@ import app.valen.ui.components.ResultRow
 import app.valen.ui.components.SearchField
 import app.valen.ui.components.SkeletonRows
 import app.valen.ui.components.bleed
+import app.valen.ui.components.touchDragScroll
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
@@ -230,10 +233,15 @@ fun SearchScreen(
                     if (artistsFound.isNotEmpty()) {
                         SectionHeader(title = "Artists", modifier = Modifier.arrive(0, ItemArrival.Swing))
                         Spacer(Modifier.height(Space.step2))
+                        val artistsRowState = rememberLazyListState()
                         LazyRow(
+                            state = artistsRowState,
                             horizontalArrangement = Arrangement.spacedBy(Space.step5),
                             contentPadding = PaddingValues(horizontal = chrome.gutter),
-                            modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bleed(chrome.gutter)
+                                .touchDragScroll(artistsRowState, Orientation.Horizontal),
                         ) {
                             itemsIndexed(artistsFound, key = { _, it -> it.key }) { i, artist ->
                                 ArtistBubble(
@@ -354,10 +362,15 @@ private const val SongsAtFirst = 6
 @Composable
 private fun <T> CoverShelf(items: List<T>, key: (T) -> Any, card: @Composable (Int, T) -> Unit) {
     val chrome = LocalChrome.current
+    val rowState = rememberLazyListState()
     LazyRow(
+        state = rowState,
         horizontalArrangement = Arrangement.spacedBy(Space.step4),
         contentPadding = PaddingValues(horizontal = chrome.gutter),
-        modifier = Modifier.fillMaxWidth().bleed(chrome.gutter),
+        modifier = Modifier
+            .fillMaxWidth()
+            .bleed(chrome.gutter)
+            .touchDragScroll(rowState, Orientation.Horizontal),
     ) {
         itemsIndexed(items, key = { _, it -> key(it) }) { i, item -> card(i, item) }
     }
