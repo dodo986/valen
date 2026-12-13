@@ -19,18 +19,41 @@ data class ValenVersion(
     val sub: Int = 0,
 ) : Comparable<ValenVersion> {
 
-    enum class Stage(val word: String, val rank: Int) {
-        ALPHA("alpha", 1000),
-        BETA("beta", 2000),
-        RC("rc", 3000),
-        FINAL("", 9999),
+    enum class Stage(val word: String, val rank: Int, val legacyRank: Int) {
+        ALPHA("alpha", 1000, 100),
+        BETA("beta", 2000, 200),
+        RC("rc", 3000, 300),
+        FINAL("", 9999, 999),
     }
 
-    /** The stage's place in the order: alpha 1000+, beta 2000+, rc 3000+, the release itself 9999. */
-    private val rank: Int get() = if (stage == Stage.FINAL) stage.rank else stage.rank + n * 10 + sub
+    /**
+     * Historical builds up through 1.0.0-beta.3 (without a sub-revision) used the original
+     * 1,000-slot `code` and 3-digit `installerVersion` rank. Keeping that exact code on `1.0.0-beta.3`
+     * lets existing `beta.1` / `beta.2` clients recognize `v1.0.0-beta.3` as a valid update bridge,
+     * while everything after `1.0.0-beta.3` (including `1.0.0-beta.3.1`, `1.0.0-beta.4`, `1.0.0`)
+     * uses the 10,000-slot scheme that supports sub-revision pre-releases.
+     */
+    private val usesLegacyCode: Boolean
+        get() = sub == 0 && (
+            major < 1 ||
+                (major == 1 && minor == 0 && patch == 0 && (stage == Stage.ALPHA || (stage == Stage.BETA && n <= 3)))
+            )
+
+    /** The stage's place in the order: legacy 100..999 up through 1.0.0-beta.3; 1000..9999 after. */
+    private val rank: Int
+        get() = if (usesLegacyCode) {
+            if (stage == Stage.FINAL) stage.legacyRank else stage.legacyRank + n
+        } else {
+            if (stage == Stage.FINAL) stage.rank else stage.rank + n * 10 + sub
+        }
 
     /** The number versions are compared by; it fits Android's `versionCode`. */
-    val code: Int get() = (major * 10_000 + minor * 100 + patch) * 10_000 + rank
+    val code: Int
+        get() = if (usesLegacyCode) {
+            (major * 10_000 + minor * 100 + patch) * 1000 + rank
+        } else {
+            (major * 10_000 + minor * 100 + patch) * 10_000 + rank
+        }
 
     /**
      * The version the installer carries, as four numbers. Windows' MSI decides whether an upgrade
@@ -43,7 +66,16 @@ data class ValenVersion(
     /** A pre-release (alpha, beta, release candidate): offered only to those who take test builds. */
     val isTest: Boolean get() = stage != Stage.FINAL
 
-    override fun compareTo(other: ValenVersion): Int = code.compareTo(other.code)
+    override fun compareTo(other: ValenVersion): Int = compareValuesBy(
+        this,
+        other,
+        { it.major },
+        { it.minor },
+        { it.patch },
+        { it.stage.ordinal },
+        { it.n },
+        { it.sub },
+    )
 
     override fun toString(): String = when {
         stage == Stage.FINAL -> "$major.$minor.$patch"

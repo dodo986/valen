@@ -15,19 +15,45 @@ val valenVersionParts = Regex("""^(\d{1,2})\.(\d{1,2})\.(\d{1,2})(?:-(alpha|beta
     .matchEntire(valenVersion)
     ?: error("valen.version '$valenVersion' is not MAJOR.MINOR.PATCH[-alpha|beta|rc[.N[.SUB]]]")
 val (valenMajor, valenMinor, valenPatch, valenStage, valenN, valenSub) = valenVersionParts.destructured
-require(valenMajor.toInt() <= 20) { "valen.version major must be <= 20 ($valenVersion)" }
-val valenStageRank = if (valenStage.isEmpty()) {
-    9999
-} else {
-    val base = when (valenStage) {
-        "alpha" -> 1000
-        "beta" -> 2000
-        else -> 3000
+val valenMajorInt = valenMajor.toInt()
+val valenMinorInt = valenMinor.toInt()
+val valenPatchInt = valenPatch.toInt()
+val valenNInt = if (valenStage.isEmpty()) 0 else valenN.toIntOrNull() ?: 0
+val valenSubInt = if (valenStage.isEmpty()) 0 else valenSub.toIntOrNull() ?: 0
+require(valenMajorInt <= 20) { "valen.version major must be <= 20 ($valenVersion)" }
+val valenUsesLegacyCode: Boolean = valenSubInt == 0 && (
+    valenMajorInt < 1 ||
+        (valenMajorInt == 1 && valenMinorInt == 0 && valenPatchInt == 0 &&
+            (valenStage == "alpha" || (valenStage == "beta" && valenNInt <= 3)))
+    )
+val valenStageRank = if (valenUsesLegacyCode) {
+    if (valenStage.isEmpty()) {
+        999
+    } else {
+        val base = when (valenStage) {
+            "alpha" -> 100
+            "beta" -> 200
+            else -> 300
+        }
+        base + valenNInt
     }
-    base + (valenN.toIntOrNull() ?: 0) * 10 + (valenSub.toIntOrNull() ?: 0)
+} else {
+    if (valenStage.isEmpty()) {
+        9999
+    } else {
+        val base = when (valenStage) {
+            "alpha" -> 1000
+            "beta" -> 2000
+            else -> 3000
+        }
+        base + valenNInt * 10 + valenSubInt
+    }
 }
-val valenVersionCode: Int =
-    ((valenMajor.toInt() * 10_000 + valenMinor.toInt() * 100 + valenPatch.toInt()) * 10_000) + valenStageRank
+val valenVersionCode: Int = if (valenUsesLegacyCode) {
+    ((valenMajorInt * 10_000 + valenMinorInt * 100 + valenPatchInt) * 1000) + valenStageRank
+} else {
+    ((valenMajorInt * 10_000 + valenMinorInt * 100 + valenPatchInt) * 10_000) + valenStageRank
+}
 // jpackage's version, four numbers: Windows' MSI removes the installed copy only when its own
 // ProductVersion is newer, and three numbers leave every alpha at 1.0.0 (core's
 // ValenVersion.installerVersion is the same rule).

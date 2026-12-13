@@ -169,13 +169,25 @@ class GithubUpdaterTest {
     }
 
     @Test
-    fun `a sub-revision pre-release such as beta 2 dot 3 is offered over beta 2`() {
-        releases = "[${release("1.0.0-beta.2.3", ValenVersion.parse("1.0.0-beta.2.3")!!.code, prerelease = true)}]"
+    fun `beta 2 sees beta 3 with legacy code as a bridge release`() {
+        releases = "[${release("1.0.0-beta.3", 10_000_203, prerelease = true)}]"
         val installer = FakeInstaller()
         val state = updater("1.0.0-beta.2", installer).settled()
         assertTrue(state is UpdateState.Installed, "state: $state")
         state as UpdateState.Installed
-        assertEquals("1.0.0-beta.2.3", state.release.version)
+        assertEquals("1.0.0-beta.3", state.release.version)
+        assertEquals(10_000_203, state.release.code)
+    }
+
+    @Test
+    fun `a sub-revision pre-release such as beta 3 dot 3 is offered over beta 3`() {
+        releases = "[${release("1.0.0-beta.3.3", ValenVersion.parse("1.0.0-beta.3.3")!!.code, prerelease = true)}]"
+        val installer = FakeInstaller()
+        val state = updater("1.0.0-beta.3", installer).settled()
+        assertTrue(state is UpdateState.Installed, "state: $state")
+        state as UpdateState.Installed
+        assertEquals("1.0.0-beta.3.3", state.release.version)
+        assertEquals(100_002_033, state.release.code)
     }
 
     @Test

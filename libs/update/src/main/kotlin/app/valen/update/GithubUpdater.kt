@@ -236,8 +236,8 @@ class GithubUpdater(
         val candidates = releases
             .filter { !it.draft }
             .mapNotNull { r -> ValenVersion.parse(r.tag)?.let { v -> r to v } }
-            .filter { (r, v) -> v.code > currentCode && (tests || (!v.isTest && !r.prerelease)) }
-            .sortedByDescending { (_, v) -> v.code }
+            .filter { (r, v) -> (currentVersion?.let { v > it } ?: (v.code > currentCode)) && (tests || (!v.isTest && !r.prerelease)) }
+            .sortedByDescending { (_, v) -> v }
         // A release with no manifest, a broken one, or none for this platform is passed over; a few
         // at most are read, newest first.
         for ((release, version) in candidates.take(MANIFESTS_READ)) {
