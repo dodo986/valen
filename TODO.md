@@ -13,6 +13,9 @@
 - [x] Windows media keys / lock-screen controls (SMTC).
 
 ## Done
+- [x] Prepare headless Helium for Spotify when Widevine is installed and Spotify is allowed in Helium.
+- [x] Browser sign-in finds `secret-tool` in the Nix store when it is not on PATH.
+- [x] Crossfade no longer rewinds at the end of a song (pre-armed outgoing fade, exact-trim fallback).
 - [x] Fix Android Spotify sign-in and playback.
 - [x] Windows support & installer `.exe` (bundled Chrome & FFmpeg, Discord RPC, silent self-updates, proper installer versioning).
 - [x] Fix heavy glass/animation lag.

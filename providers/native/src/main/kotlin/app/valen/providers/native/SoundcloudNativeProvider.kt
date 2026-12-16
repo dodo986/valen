@@ -7,6 +7,7 @@ import app.valen.audio.SoundcloudSession
 import app.valen.core.ArtistFollows
 import app.valen.core.AudioQuality
 import app.valen.core.MusicProvider
+import app.valen.core.PlannedPlayback
 import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLink
 import app.valen.core.PlaylistRef
@@ -51,7 +52,7 @@ class SoundcloudNativeProvider(
     /** The account's session from the browser's cookies, when one is signed in; never stored. */
     session: (suspend () -> SoundcloudSession?)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
-) : MusicProvider, PlaylistCatalog, PlaylistSearch, ArtistFollows, SocialProfileCatalog, RecommendationCatalog {
+) : MusicProvider, PlaylistCatalog, PlaylistSearch, ArtistFollows, SocialProfileCatalog, RecommendationCatalog, PlannedPlayback {
 
     override val id: ProviderId = ProviderId.SOUNDCLOUD
 
@@ -209,6 +210,19 @@ class SoundcloudNativeProvider(
     override suspend fun play(track: Track, startMs: Long) = playback.play(track, startMs)
 
     override suspend fun crossfadeTo(track: Track, durationMs: Int) = playback.crossfadeTo(track, durationMs)
+
+    override suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) =
+        playback.playPlanned(track, startMs, fadeOutAtMs, fadeOverlapMs)
+
+    override suspend fun crossfadeToPlanned(
+        track: Track,
+        durationMs: Int,
+        fadeOutAtMs: Long?,
+        fadeOverlapMs: Int,
+        alignToPlan: Boolean,
+    ) = playback.crossfadeToPlanned(track, durationMs, fadeOutAtMs, fadeOverlapMs, alignToPlan)
+
+    override suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int) = playback.setFadeOutPlan(atMs, overlapMs)
 
     override suspend fun pause() = playback.pause()
 

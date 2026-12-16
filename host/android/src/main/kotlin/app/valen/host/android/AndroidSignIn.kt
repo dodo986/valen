@@ -33,6 +33,7 @@ class SignInRequest internal constructor(
     private val attachView: (ViewGroup) -> Unit,
     private val releaseView: (ViewGroup) -> Unit,
     private val cancel: () -> Unit,
+    private val closePopup: () -> Boolean = { false },
 ) {
     private var container: ViewGroup? = null
 
@@ -50,6 +51,10 @@ class SignInRequest internal constructor(
 
     /** The user backed out: no session was made. */
     fun dismiss() = cancelConnect()
+
+    fun back() {
+        if (!closePopup()) AndroidSignInHub.close()
+    }
 
     /** The page goes and the connect() that opened it ends without a session. */
     internal fun cancelConnect() {
@@ -311,15 +316,17 @@ class AndroidSignIn private constructor(
             done: (Boolean) -> Unit,
         ): SignInRequest {
             var view: WebView? = null
+            val popup = if (provider == ProviderId.SOUNDCLOUD) SoundCloudPopup(host) else null
             return SignInRequest(
                 provider = provider,
                 title = title,
                 attachView = { container ->
-                    val v = view ?: host.signInView(container.context, url, finished, signedIn, done).also { view = it }
+                    val v = view ?: host.signInView(container.context, url, finished, signedIn, done, popup).also { view = it }
                     (v.parent as? ViewGroup)?.removeView(v)
                     container.addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 },
                 releaseView = { container ->
+                    popup?.close()
                     view?.let { v ->
                         (v.parent as? ViewGroup)?.removeView(v)
                         runCatching { v.destroy() }
@@ -327,6 +334,7 @@ class AndroidSignIn private constructor(
                     view = null
                 },
                 cancel = { done(false) },
+                closePopup = { popup?.close() == true },
             )
         }
     }

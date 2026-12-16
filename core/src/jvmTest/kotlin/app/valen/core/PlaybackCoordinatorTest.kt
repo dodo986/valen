@@ -1360,6 +1360,62 @@ class PlaybackCoordinatorTest {
     }
 
     @Test
+    fun `planned adapters get the end fade with the song, and a skip asks for an immediate fade`() = runTest {
+        val inner = FakeProvider(ProviderId.YOUTUBE_MUSIC)
+        var played: Triple<Track, Long?, Int>? = null
+        var skipped: Triple<Track, Long?, Int>? = null
+        var skippedDuration = 0
+        var align: Boolean? = null
+        var latestPlan: Pair<Long?, Int>? = null
+        val ytm = object : MusicProvider by inner, PlannedPlayback {
+            override suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) {
+                played = Triple(track, fadeOutAtMs, fadeOverlapMs)
+                inner.play(track, startMs)
+            }
+
+            override suspend fun crossfadeToPlanned(
+                track: Track,
+                durationMs: Int,
+                fadeOutAtMs: Long?,
+                fadeOverlapMs: Int,
+                alignToPlan: Boolean,
+            ) {
+                skipped = Triple(track, fadeOutAtMs, fadeOverlapMs)
+                skippedDuration = durationMs
+                align = alignToPlan
+                inner.play(track, 0)
+            }
+
+            override suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int) {
+                latestPlan = atMs to overlapMs
+            }
+        }
+        val store = SettingsStore(
+            read = { """{"crossfadeMode":"MANUAL","crossfadeMs":4000}""" },
+            write = {},
+        )
+        val coordinator = PlaybackCoordinator(listOf(ytm), backgroundScope, store)
+        val first = Track(ProviderId.YOUTUBE_MUSIC, "yt-1", "First Song", "Artist", durationMs = 120_000L)
+        val second = Track(ProviderId.YOUTUBE_MUSIC, "yt-2", "Second Song", "Artist", durationMs = 120_000L)
+
+        coordinator.play(first, listOf(first, second))
+        testScheduler.advanceTimeBy(300)
+        testScheduler.runCurrent()
+        assertEquals(first, played?.first)
+        assertEquals(116_000L, played?.second)
+        assertEquals(4_000, played?.third)
+        assertNull(latestPlan, "the plan went with the song, nothing to re-send")
+
+        coordinator.skipTo(1)
+        testScheduler.advanceTimeBy(500)
+        testScheduler.runCurrent()
+        assertEquals(second, skipped?.first)
+        assertEquals(3_000, skippedDuration)
+        assertEquals(false, align, "a manual skip fades the outgoing song at once, not at its end")
+        assertNull(skipped?.second, "the last song has no end fade")
+    }
+
+    @Test
     fun `crossfadeTo failure falls back to another provider instead of skipping`() = runTest {
         val ytmInner = FakeProvider(ProviderId.YOUTUBE_MUSIC)
         val ytm = object : MusicProvider by ytmInner {

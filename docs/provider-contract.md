@@ -18,6 +18,7 @@ interface MusicProvider {
     suspend fun connect(); suspend fun disconnect()
     suspend fun search(query: String, limit: Int = 25): List<Track>
     suspend fun play(track: Track, startMs: Long = 0)
+    suspend fun crossfadeTo(track: Track, durationMs: Int) // default: play(track, 0)
     suspend fun pause(); suspend fun resume(); suspend fun seek(ms: Long)
     suspend fun setVolume(v: Float); suspend fun setQuality(q: AudioQuality) {}
     val effectSupport: EffectSupport                 // default None(reason)
@@ -132,6 +133,25 @@ asks both kinds — the artist catalogues' `findPlaylists` and every `PlaylistSe
 interleaves them in the person's order, and one service that fails loses only its own answer (and
 is not recorded as a missing artist page either). An adapter without such a search is not asked.
 
+## Planned end fades
+
+```kotlin
+interface PlannedPlayback {        // :core, beside MusicProvider
+    suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int)
+    suspend fun crossfadeToPlanned(
+        track: Track, durationMs: Int, fadeOutAtMs: Long?, fadeOverlapMs: Int, alignToPlan: Boolean,
+    )
+    suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int)
+}
+```
+
+Adapters whose player can pre-arm a song's end fade on its own timeline implement it (the three
+native adapters, through `NativePlayback`; `RetryingProvider` forwards to its attached adapter).
+The coordinator sends the plan with the song and keeps it in step. `alignToPlan` true means the
+automatic end of a song (the outgoing stream fades itself), false means the person skipped and the
+outgoing stream fades immediately. Adapters that do not implement it are simply played through
+`play`/`crossfadeTo`.
+
 ## Native playback (YouTube Music and SoundCloud, desktop and Android)
 
 Those two adapters do not own a page. They resolve a stream and hand it to the platform's audio
@@ -142,6 +162,12 @@ interface AudioPlayer {            // :libs:audio
     val state: StateFlow<AudioState>
     val canSeek: Boolean
     suspend fun play(stream: ResolvedStream, startMs: Long)
+    suspend fun playPlanned(stream: ResolvedStream, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int)
+    suspend fun crossfadeTo(stream: ResolvedStream, durationMs: Int)
+    suspend fun crossfadeToPlanned(
+        stream: ResolvedStream, durationMs: Int, fadeOutAtMs: Long?, fadeOverlapMs: Int, alignToPlan: Boolean,
+    )
+    suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int)
     suspend fun pause(); suspend fun resume(); suspend fun seek(ms: Long)
     suspend fun setVolume(v: Float); suspend fun stop(); suspend fun release()
     val takesEffects: Boolean get() = false
@@ -161,8 +187,13 @@ will not open).
   a progressive MP3 or an HLS AAC stream. A rejected id is re-read once. A track offered only as
   encrypted HLS (DRM) is left out of search and, played anyway, says it is copy-protected.
 - `FfplayPlayer` runs one `ffplay` per stream: `-ss` starts part-way in, SIGSTOP/SIGCONT pause,
-  and seeking or a settled effects/volume change restarts the process. Position uses ffplay's audio
-  clock when available. A clean exit well before a trusted YouTube duration triggers up to two
+  and seeking or a settled effects/volume change restarts the process. A restart trims to the
+  exact song position (`atrim=start=<position + stream start>,asetpts=PTS-STARTPTS`) instead of
+  landing on an earlier keyframe. An end fade is pre-armed in the stream's own filter graph
+  (`afade=t=out`), so an automatic crossfade lets the outgoing stream fade itself; a manual skip
+  or a late plan change falls back to a second fade-out process trimmed the same exact way. The
+  incoming stream waits out its lead in `adelay` before its fade-in begins. Position uses ffplay's audio
+  clock when available (ignoring its opening `nan` status line, which is not a clock). A clean exit well before a trusted YouTube duration triggers up to two
   reopens at the last position; if it still ends early, it reports a failure, not `TrackEnded`.
   Other sources such as SoundCloud previews do not opt in because their duration may describe the
   full song rather than the playable preview. Missing stream durations use catalogue metadata

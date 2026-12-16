@@ -207,6 +207,61 @@ class PlaybackCoordinator(
     @Volatile private var crossfadedKey: String? = null
     private var crossfadeJob: Job? = null
 
+    /** The fade-out plan last handed to the active adapter, by song key. */
+    @Volatile private var sentFadeKey: String? = null
+    @Volatile private var sentFadeAtMs: Long? = null
+    @Volatile private var sentFadeOverlapMs: Int = 0
+
+    /**
+     * The end fade-out planned for the song at [index]: null overlap means no crossfade (off,
+     * repeat one, sleep at the end, lent, gapless album, no next song or a short song).
+     */
+    private fun planFadeFor(index: Int, track: Track, durationMs: Long = track.durationMs): CrossmixPlan {
+        val s = _settings.value
+        val cfMs = s.effectiveCrossfadeMs()
+        if (cfMs <= 0 || s.repeat == RepeatMode.ONE || _sleep.value == SleepTimer.EndOfSong || lent != null) {
+            return CrossmixPlan(0, Long.MAX_VALUE)
+        }
+        val next = synchronized(queueLock) {
+            val list = _queue.value
+            val ni = when {
+                index + 1 in list.indices -> index + 1
+                s.repeat == RepeatMode.ALL && list.size > 1 -> 0
+                else -> -1
+            }
+            if (ni >= 0) list[ni] else null
+        } ?: return CrossmixPlan(0, Long.MAX_VALUE)
+        val mode = s.effectiveCrossfadeMode()
+        return CrossmixPlanner.plan(
+            current = track.copy(durationMs = durationMs),
+            next = next,
+            crossfadeMs = cfMs,
+            crossmix = mode == CrossfadeMode.CROSSMIX,
+            preserveGaplessAlbums = s.crossfadeGaplessAlbums,
+        )
+    }
+
+    private fun noteFadePlan(trackKey: String, plan: CrossmixPlan) {
+        sentFadeKey = trackKey
+        sentFadeAtMs = if (plan.overlapMs > 0) plan.startFadeOutAtMs else null
+        sentFadeOverlapMs = if (plan.overlapMs > 0) plan.overlapMs else 0
+    }
+
+    /**
+     * Plays [track] with its end fade when the adapter can pre-arm one ([PlannedPlayback]); every
+     * other adapter simply plays it. The plan is recorded as sent either way, so the tick only
+     * re-sends it when it really changed.
+     */
+    private suspend fun playWithPlan(provider: MusicProvider, track: Track, startMs: Long, plan: CrossmixPlan) {
+        noteFadePlan(track.key, plan)
+        val planned = provider as? PlannedPlayback
+        if (planned != null && plan.overlapMs > 0) {
+            planned.playPlanned(track, startMs, plan.startFadeOutAtMs, plan.overlapMs)
+        } else {
+            provider.play(track, startMs)
+        }
+    }
+
     /**
      * The song the service that is starting a new one still showed when it was asked to: its own
      * last state, which can be the song before or one it played long ago. Until the service shows
@@ -382,43 +437,59 @@ class PlaybackCoordinator(
                     privateMode = _settings.value.privateMode,
                 )
                 lastTickAt = now
-                // Opt-in crossfade / DJ Crossmix: start the next track before the current one ends.
+                // Opt-in crossfade / DJ Crossmix: keep the playing stream's end fade armed to the
+                // plan, then start the next track before the current one ends.
                 val curShown = asShown(heard)
-                val mode = _settings.value.effectiveCrossfadeMode()
-                val cfMs = _settings.value.effectiveCrossfadeMs()
-                if (curShown != null && raw.isPlaying && !raw.isBuffering && cfMs > 0 &&
-                    _settings.value.repeat != RepeatMode.ONE && _sleep.value != SleepTimer.EndOfSong &&
-                    lent == null
-                ) {
-                    val (nextIdx, nextTrack) = synchronized(queueLock) {
-                        val list = _queue.value
-                        val curIdx = _index.value
-                        val ni = when {
-                            curIdx + 1 in list.indices -> curIdx + 1
-                            _settings.value.repeat == RepeatMode.ALL && list.size > 1 -> 0
-                            else -> -1
+                if (curShown != null) {
+                    val curIdx = _index.value
+                    // The same length begin() planned with (the track's own; the stream's only
+                    // when the track did not name one): a different length here would make the
+                    // player think the fade it was armed with changed and reopen the stream.
+                    val dur = curShown.durationMs.takeIf { it > 0 } ?: raw.durationMs
+                    val plan = planFadeFor(curIdx, curShown, dur)
+                    if (raw.isPlaying && !raw.isBuffering && heard?.key == curShown.key) {
+                        val planAt = if (plan.overlapMs > 0) plan.startFadeOutAtMs else null
+                        val planOverlap = if (plan.overlapMs > 0) plan.overlapMs else 0
+                        if (sentFadeKey != curShown.key || sentFadeAtMs != planAt || sentFadeOverlapMs != planOverlap) {
+                            sentFadeKey = curShown.key
+                            sentFadeAtMs = planAt
+                            sentFadeOverlapMs = planOverlap
+                            try {
+                                (provider as? PlannedPlayback)?.setFadeOutPlan(planAt, planOverlap)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // A plan hint must never stop playback.
+                            }
                         }
-                        ni to (if (ni >= 0) list[ni] else null)
                     }
-                    if (nextTrack != null) {
-                        val dur = raw.durationMs.takeIf { it > 0 } ?: curShown.durationMs
-                        val plan = CrossmixPlanner.plan(
-                            current = curShown.copy(durationMs = dur),
-                            next = nextTrack,
-                            crossfadeMs = cfMs,
-                            crossmix = mode == CrossfadeMode.CROSSMIX,
-                            preserveGaplessAlbums = _settings.value.crossfadeGaplessAlbums,
-                        )
-                        if (crossfadedKey == curShown.key && position < plan.startFadeOutAtMs - 2_000L) {
-                            crossfadedKey = null
+                    val leadMs = 1_500L
+                    if (_settings.value.effectiveCrossfadeMs() > 0 &&
+                        _settings.value.repeat != RepeatMode.ONE && _sleep.value != SleepTimer.EndOfSong &&
+                        lent == null && raw.isPlaying && !raw.isBuffering
+                    ) {
+                        val nextIdx = synchronized(queueLock) {
+                            val list = _queue.value
+                            when {
+                                curIdx + 1 in list.indices -> curIdx + 1
+                                _settings.value.repeat == RepeatMode.ALL && list.size > 1 -> 0
+                                else -> -1
+                            }
                         }
-                        val leadMs = if (nextTrack.provider == ProviderId.LOCAL || isKept(nextTrack)) 250L else 1_500L
-                        if (crossfadedKey != curShown.key && plan.overlapMs > 0 &&
-                            position >= (plan.startFadeOutAtMs - leadMs).coerceAtLeast(0L)
-                        ) {
-                            crossfadedKey = curShown.key
-                            crossfadeJob?.cancel()
-                            crossfadeJob = scope.launch { crossfadeToIndex(nextIdx, plan.overlapMs) }
+                        val nextTrack = synchronized(queueLock) { _queue.value.getOrNull(nextIdx) }
+                        if (nextTrack != null) {
+                            val localLead = nextTrack.provider == ProviderId.LOCAL || isKept(nextTrack)
+                            val lead = if (localLead) 250L else leadMs
+                            if (crossfadedKey == curShown.key && position < plan.startFadeOutAtMs - 2_000L) {
+                                crossfadedKey = null
+                            }
+                            if (crossfadedKey != curShown.key && plan.overlapMs > 0 &&
+                                position >= (plan.startFadeOutAtMs - lead).coerceAtLeast(0L)
+                            ) {
+                                crossfadedKey = curShown.key
+                                crossfadeJob?.cancel()
+                                crossfadeJob = scope.launch { crossfadeToIndex(nextIdx, plan.overlapMs, fromPlan = true) }
+                            }
                         }
                     }
                 }
@@ -1467,10 +1538,11 @@ class PlaybackCoordinator(
                     }
                     byId.values.filter { it.id != playTarget.id }.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
                     try {
+                        val fadePlan = planFadeFor(position, matched, matched.durationMs)
                         playTarget.setVolume(_settings.value.volume)
                         if (playTarget.effectSupport == EffectSupport.Full) runCatching { playTarget.setEffects(effectiveSoundFor(matched)) }
                         if (gen != startGen) return@withLock
-                        playTarget.play(matched, startMs)
+                        playWithPlan(playTarget, matched, startMs, fadePlan)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -1531,10 +1603,11 @@ class PlaybackCoordinator(
                 if (gen != startGen) return@withLock
                 byId.values.filter { it.id != target.id }.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
                 try {
+                    val fadePlan = planFadeFor(position, track, track.durationMs)
                     target.setVolume(_settings.value.volume)
                     if (target.effectSupport == EffectSupport.Full) runCatching { target.setEffects(effectiveSoundFor(track)) }
                     if (gen != startGen) return@withLock
-                    target.play(track, startMs)
+                    playWithPlan(target, track, startMs, fadePlan)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1785,7 +1858,7 @@ class PlaybackCoordinator(
         }
     }
 
-    private suspend fun crossfadeToIndex(at: Int, overlapMs: Int) {
+    private suspend fun crossfadeToIndex(at: Int, overlapMs: Int, fromPlan: Boolean) {
         val nextTrack = synchronized(queueLock) {
             _queue.value.getOrNull(at) ?: return
         }
@@ -1833,7 +1906,22 @@ class PlaybackCoordinator(
                     runCatching { target.setEffects(nextEffects) }
                 }
                 if (gen != startGen) return@withLock
-                target.crossfadeTo(nextTrack, overlapMs)
+                val incomingPlan = planFadeFor(at, nextTrack, nextTrack.durationMs)
+                val planned = target as? PlannedPlayback
+                if (planned != null) {
+                    noteFadePlan(nextTrack.key, incomingPlan)
+                    planned.crossfadeToPlanned(
+                        nextTrack,
+                        overlapMs,
+                        if (incomingPlan.overlapMs > 0) incomingPlan.startFadeOutAtMs else null,
+                        if (incomingPlan.overlapMs > 0) incomingPlan.overlapMs else 0,
+                        alignToPlan = fromPlan,
+                    )
+                } else {
+                    // Not planned: the tick hands this song its own end fade once it plays.
+                    sentFadeKey = null
+                    target.crossfadeTo(nextTrack, overlapMs)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1956,7 +2044,7 @@ class PlaybackCoordinator(
                 if (blendMs > 0 && canBlendTo(list[position])) {
                     crossfadedKey = _snapshot.value?.track?.key
                     crossfadeJob?.cancel()
-                    crossfadeJob = scope.launch { crossfadeToIndex(position, blendMs) }
+                    crossfadeJob = scope.launch { crossfadeToIndex(position, blendMs, fromPlan = false) }
                     crossfadeJob
                 } else {
                     begin(position)
@@ -2037,7 +2125,7 @@ class PlaybackCoordinator(
             if (blendMs > 0 && canBlendTo(_queue.value[next])) {
                 crossfadedKey = leaving?.key
                 crossfadeJob?.cancel()
-                crossfadeJob = scope.launch { crossfadeToIndex(next, blendMs) }
+                crossfadeJob = scope.launch { crossfadeToIndex(next, blendMs, fromPlan = false) }
                 return crossfadeJob
             }
             return begin(next, skipUnplayable = true)
@@ -2045,7 +2133,7 @@ class PlaybackCoordinator(
             if (blendMs > 0 && canBlendTo(_queue.value.firstOrNull())) {
                 crossfadedKey = leaving?.key
                 crossfadeJob?.cancel()
-                crossfadeJob = scope.launch { crossfadeToIndex(0, blendMs) }
+                crossfadeJob = scope.launch { crossfadeToIndex(0, blendMs, fromPlan = false) }
                 return crossfadeJob
             }
             return begin(0, skipUnplayable = true)
@@ -2100,7 +2188,7 @@ class PlaybackCoordinator(
                         if (blendMs > 0 && canBlendTo(_queue.value.getOrNull(prevIdx))) {
                             crossfadedKey = snap?.track?.key
                             crossfadeJob?.cancel()
-                            crossfadeJob = scope.launch { crossfadeToIndex(prevIdx, blendMs) }
+                            crossfadeJob = scope.launch { crossfadeToIndex(prevIdx, blendMs, fromPlan = false) }
                             crossfadeJob
                         } else {
                             begin(prevIdx)
@@ -2111,7 +2199,7 @@ class PlaybackCoordinator(
                         if (blendMs > 0 && canBlendTo(_queue.value.getOrNull(lastIdx))) {
                             crossfadedKey = snap?.track?.key
                             crossfadeJob?.cancel()
-                            crossfadeJob = scope.launch { crossfadeToIndex(lastIdx, blendMs) }
+                            crossfadeJob = scope.launch { crossfadeToIndex(lastIdx, blendMs, fromPlan = false) }
                             crossfadeJob
                         } else {
                             begin(lastIdx)
