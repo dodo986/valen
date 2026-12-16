@@ -2,6 +2,13 @@
 package app.valen.host.desktop
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -383,5 +390,102 @@ class ChromeLauncherTest {
         } finally {
             dir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun `prepareHeliumProfile sets Widevine consent and Spotify DRM permission, copying newest CDM`() {
+        val dir = Files.createTempDirectory("valen-helium-profile")
+        try {
+            val profile = dir.resolve("profile")
+            val config = dir.resolve("config")
+            val source = config.resolve("net.imput.helium/WidevineCdm")
+            val oldVersion = source.resolve("4.9.9.9")
+            val newVersion = source.resolve("4.10.3112.0")
+            Files.createDirectories(oldVersion)
+            Files.createDirectories(newVersion.resolve("_platform_specific/linux_x64"))
+            Files.writeString(oldVersion.resolve("manifest.json"), "{}")
+            Files.writeString(newVersion.resolve("manifest.json"), "{\"version\":\"4.10.3112.0\"}")
+            Files.write(
+                newVersion.resolve("_platform_specific/linux_x64/libwidevinecdm.so"),
+                byteArrayOf(1, 2, 3, 4),
+            )
+            Files.createDirectories(profile.resolve("Default"))
+            Files.writeString(
+                profile.resolve("Local State"),
+                """{"browser":{"enabled_labs_experiments":["keep-me"]},"helium":{"other":true}}""",
+            )
+            Files.writeString(
+                profile.resolve("Default/Preferences"),
+                """{"homepage":"https://example.com","profile":{"content_settings":{"exceptions":{
+                    "helium_drm":{"https://example.com:443,*":{"last_modified":"1","setting":1},
+                                  "https://open.spotify.com:443,*":{"last_modified":"1","setting":2}},
+                    "notifications":{"https://example.com:443,*":{"last_modified":"1","setting":1}}}}}}""",
+            )
+            assertFalse(prepareHeliumProfile(profile, config))
+            Files.writeString(source.parent.resolve("Local State"), """{"helium":{"widevine_consent":true}}""")
+            assertFalse(prepareHeliumProfile(profile, config))
+            Files.createDirectories(source.parent.resolve("Default"))
+            Files.writeString(source.parent.resolve("Default/Preferences"),
+                """{"profile":{"content_settings":{"exceptions":{"helium_drm":{"https://open.spotify.com:443,*":{"setting":1}}}}}}""")
+            assertTrue(prepareHeliumProfile(profile, config))
+            assertFalse(prepareHeliumProfile(profile, config), "second preparation changes nothing")
+
+            val local = Json.parseToJsonElement(Files.readString(profile.resolve("Local State"))).jsonObject
+            assertEquals(true, local["helium"]!!.jsonObject["widevine_consent"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals(true, local["helium"]!!.jsonObject["protected_content_enabled"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals(true, local["helium"]!!.jsonObject["other"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals(
+                "keep-me",
+                local["browser"]!!.jsonObject["enabled_labs_experiments"]!!.jsonArray.single().jsonPrimitive.contentOrNull,
+                "unrelated Local State keys survive",
+            )
+
+            val prefs = Json.parseToJsonElement(Files.readString(profile.resolve("Default/Preferences"))).jsonObject
+            assertEquals("https://example.com", prefs["homepage"]?.jsonPrimitive?.contentOrNull)
+            val exceptions = prefs["profile"]!!.jsonObject["content_settings"]!!.jsonObject["exceptions"]!!.jsonObject
+            val drm = exceptions["helium_drm"]!!.jsonObject
+            assertEquals(1, drm["https://open.spotify.com:443,*"]!!.jsonObject["setting"]?.jsonPrimitive?.intOrNull)
+            assertEquals(1, drm["https://example.com:443,*"]!!.jsonObject["setting"]?.jsonPrimitive?.intOrNull)
+            val notified = exceptions["notifications"]!!.jsonObject
+            assertEquals(1, notified["https://example.com:443,*"]!!.jsonObject["setting"]?.jsonPrimitive?.intOrNull)
+
+            val copied = profile.resolve("WidevineCdm/4.10.3112.0")
+            assertEquals(
+                "{\"version\":\"4.10.3112.0\"}",
+                Files.readString(copied.resolve("manifest.json")),
+            )
+            assertTrue(
+                Files.readAllBytes(copied.resolve("_platform_specific/linux_x64/libwidevinecdm.so"))
+                    .contentEquals(byteArrayOf(1, 2, 3, 4)),
+            )
+            assertFalse(Files.exists(profile.resolve("WidevineCdm/4.9.9.9")), "older CDM is not copied")
+            val hint = Json.parseToJsonElement(
+                Files.readString(profile.resolve("WidevineCdm/latest-component-updated-widevine-cdm")),
+            ).jsonObject["Path"]!!.jsonPrimitive.contentOrNull
+            assertEquals(copied.toAbsolutePath().normalize().toString(), hint)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `prepareHeliumProfile works without a user Widevine source`() {
+        val dir = Files.createTempDirectory("valen-helium-empty")
+        try {
+            val profile = dir.resolve("profile")
+            val config = dir.resolve("config")
+            Files.createDirectories(config)
+            assertFalse(prepareHeliumProfile(profile, config))
+            assertFalse(Files.exists(profile))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `isHeliumBinary recognises Helium by name, not other browsers`() {
+        assertTrue(isHeliumBinary(Paths.get("/opt/helium-browser-bin/helium")))
+        assertFalse(isHeliumBinary(Paths.get("/usr/bin/google-chrome")))
+        assertFalse(isHeliumBinary(Paths.get("/usr/bin/chromium")))
     }
 }

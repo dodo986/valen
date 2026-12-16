@@ -64,6 +64,10 @@ class NativePlayback(
     @Volatile private var quality: AudioQuality = AudioQuality.AUTO
     @Volatile private var volume: Float = 1f
 
+    /** The planned fade-out for the current song (null/0 when none). */
+    @Volatile private var fadeOutAtMs: Long? = null
+    @Volatile private var fadeOverlapMs: Int = 0
+
     /** The song whose end was already reported; [play] arms it again. */
     private var endedFor: String? = null
     private var lastError: String? = null
@@ -226,7 +230,7 @@ class NativePlayback(
                 handing.withLock {
                     if (gen != generation.get() || current !== track) return@withLock
                     synchronized(publishing) { reopenedAt = at; fromDisk = false; isPreview = stream.preview }
-                    player.play(stream.withDurationOf(track), at)
+                    playStream(stream.withDurationOf(track), at)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -251,11 +255,61 @@ class NativePlayback(
 
     @Volatile private var isPreview = false
 
-    suspend fun play(track: Track, startMs: Long) = play(track, startMs, crossfadeMs = 0)
+    suspend fun play(track: Track, startMs: Long) =
+        play(track, startMs, crossfadeMs = 0, fadeAtMs = null, fadeMs = 0, alignToPlan = false)
 
-    suspend fun crossfadeTo(track: Track, durationMs: Int) = play(track, 0L, crossfadeMs = durationMs)
+    suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) =
+        play(track, startMs, crossfadeMs = 0, fadeAtMs = fadeOutAtMs, fadeMs = fadeOverlapMs, alignToPlan = false)
 
-    private suspend fun play(track: Track, startMs: Long, crossfadeMs: Int) {
+    suspend fun crossfadeTo(track: Track, durationMs: Int) =
+        play(track, 0L, crossfadeMs = durationMs, fadeAtMs = null, fadeMs = 0, alignToPlan = false)
+
+    suspend fun crossfadeToPlanned(
+        track: Track,
+        durationMs: Int,
+        fadeOutAtMs: Long?,
+        fadeOverlapMs: Int,
+        alignToPlan: Boolean,
+    ) = play(track, 0L, crossfadeMs = durationMs, fadeAtMs = fadeOutAtMs, fadeMs = fadeOverlapMs, alignToPlan = alignToPlan)
+
+    suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int) {
+        normalizedFade(atMs, overlapMs).let { (at, overlap) ->
+            fadeOutAtMs = at
+            fadeOverlapMs = overlap
+        }
+        if (current != null) player.setFadeOutPlan(fadeOutAtMs, fadeOverlapMs)
+    }
+
+    private fun normalizedFade(atMs: Long?, overlapMs: Int): Pair<Long?, Int> {
+        if (atMs == null || overlapMs <= 0) return null to 0
+        val overlap = overlapMs.coerceIn(1, 12_000)
+        return atMs.coerceAtLeast(0L) to overlap
+    }
+
+    private suspend fun playStream(stream: ResolvedStream, atMs: Long) {
+        val at = fadeOutAtMs
+        val overlap = fadeOverlapMs
+        if (at != null && overlap > 0) player.playPlanned(stream, atMs, at, overlap) else player.play(stream, atMs)
+    }
+
+    private suspend fun crossfadeStream(
+        stream: ResolvedStream,
+        durationMs: Int,
+        fadeAtMs: Long?,
+        fadeMs: Int,
+        alignToPlan: Boolean,
+    ) {
+        player.crossfadeToPlanned(stream, durationMs, fadeAtMs, fadeMs, alignToPlan)
+    }
+
+    private suspend fun play(
+        track: Track,
+        startMs: Long,
+        crossfadeMs: Int,
+        fadeAtMs: Long?,
+        fadeMs: Int,
+        alignToPlan: Boolean,
+    ) {
         val gen = generation.incrementAndGet()
         recovery?.cancel()
         recovering = false
@@ -273,6 +327,9 @@ class NativePlayback(
             steadySince = 0L
             failedThisPlay = false
             current = track
+            val (at, overlap) = normalizedFade(fadeAtMs, fadeMs)
+            fadeOutAtMs = at
+            fadeOverlapMs = overlap
         }
         try {
             val at = startMs.coerceAtLeast(0L)
@@ -325,7 +382,11 @@ class NativePlayback(
                     synchronized(publishing) { fromKept = kept; fromDisk = offline != null; isPreview = stream.preview }
                     try {
                         val resolved = stream.withDurationOf(track, fromCache = offline != null)
-                        if (crossfadeMs > 0) player.crossfadeTo(resolved, crossfadeMs) else player.play(resolved, at)
+                        if (crossfadeMs > 0) {
+                            crossfadeStream(resolved, crossfadeMs, fadeOutAtMs, fadeOverlapMs, alignToPlan)
+                        } else {
+                            playStream(resolved, at)
+                        }
                         if (offline == null && mayCache(track, stream)) cache?.keep(key, stream, playing = true)
                     } catch (e: CancellationException) {
                         throw e
@@ -336,7 +397,11 @@ class NativePlayback(
                         synchronized(publishing) { fromKept = false; fromDisk = false }
                         val fresh = streamFor(id, fresh = true).copy(cacheKey = key)
                         val resolvedFresh = fresh.withDurationOf(track)
-                        if (crossfadeMs > 0) player.crossfadeTo(resolvedFresh, crossfadeMs) else player.play(resolvedFresh, at)
+                        if (crossfadeMs > 0) {
+                            crossfadeStream(resolvedFresh, crossfadeMs, fadeOutAtMs, fadeOverlapMs, alignToPlan)
+                        } else {
+                            playStream(resolvedFresh, at)
+                        }
                         if (mayCache(track, fresh)) cache?.keep(key, fresh, playing = true)
                     }
                 }
@@ -417,9 +482,10 @@ class NativePlayback(
         // The same after a failure or the end: the sink holds a stream that will not play again.
         if (track != null && (!s.hasStream || s.error != null || s.ended) && !resolving && !recovering) {
             val at = if (s.ended) 0L else (_snapshot.value?.positionMs ?: 0L)
+            val atPlan = fadeOutAtMs to fadeOverlapMs
             scope.launch {
                 try {
-                    play(track, at)
+                    play(track, at, crossfadeMs = 0, fadeAtMs = atPlan.first, fadeMs = atPlan.second, alignToPlan = false)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -439,7 +505,7 @@ class NativePlayback(
                 ?: runCatching { streamOf(idOf(track)).first.copy(cacheKey = keyOf(track)) }.getOrNull()
             if (stream != null && gen == generation.get()) {
                 try {
-                    handing.withLock { if (gen == generation.get()) player.play(stream.withDurationOf(track, fromCache = offline != null), at) }
+                    handing.withLock { if (gen == generation.get()) playStream(stream.withDurationOf(track, fromCache = offline != null), at) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -480,6 +546,8 @@ class NativePlayback(
         lastError = null
         endedFor = null
         pausedAt = 0L
+        fadeOutAtMs = null
+        fadeOverlapMs = 0
         _snapshot.value = null
         handing.withLock { player.stop() }
     }
@@ -488,6 +556,8 @@ class NativePlayback(
         generation.incrementAndGet()
         recovery?.cancel()
         current = null
+        fadeOutAtMs = null
+        fadeOverlapMs = 0
         _snapshot.value = null
         player.release()
     }

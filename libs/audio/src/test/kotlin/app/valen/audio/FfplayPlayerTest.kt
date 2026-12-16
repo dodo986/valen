@@ -73,8 +73,10 @@ class FfplayPlayerTest {
     }
 
     /** ffplay processes of this JVM still alive. */
-    private fun ffplays(): Int = ProcessHandle.current().descendants().filter { it.isAlive && ffplayNamed(it) }
-        .count().toInt()
+    private fun ffplayPids(): List<Long> = ProcessHandle.current().descendants()
+        .filter { it.isAlive && ffplayNamed(it) }.map { it.pid() }.toList()
+
+    private fun ffplays(): Int = ffplayPids().size
 
     /**
      * Whether [handle] is an ffplay. The whole command line is only readable through /proc on
@@ -416,6 +418,135 @@ class FfplayPlayerTest {
                 "afade=t=out:st=0:d=5.00",
             ),
         )
+    }
+
+    @Test
+    fun `a fallback fade trims to the exact song position and wraps complex effects`() {
+        assertEquals(
+            "asetpts=PTS-STARTPTS,afade=t=out:st=0:d=2:curve=qsin",
+            FfplayPlayer.fadeOutGraph(null, 0, 0.0, 2_000),
+        )
+        assertEquals(
+            "atrim=start=37.3,asetpts=PTS-STARTPTS,afade=t=out:st=0:d=2:curve=qsin",
+            FfplayPlayer.fadeOutGraph(null, 37_300, 0.0, 2_000),
+        )
+        // The overlap is song time: at twice the speed it is half as long in the filter's clock.
+        assertEquals(
+            "atrim=start=37.3,asetpts=PTS-STARTPTS,afade=t=out:st=0:d=1:curve=qsin",
+            FfplayPlayer.fadeOutGraph(null, 37_300, 0.0, 2_000, 2.0),
+        )
+        assertEquals(
+            "[in]atrim=start=38.7,asetpts=PTS-STARTPTS[vpre];[vpre]equalizer=f=1000:t=q:w=1:g=2[vpost];" +
+                "[vpost]afade=t=out:st=0:d=1.5:curve=qsin[out]",
+            FfplayPlayer.fadeOutGraph(
+                "equalizer=f=1000:t=q:w=1:g=2",
+                37_300,
+                1.4,
+                1_500,
+            ),
+        )
+        val complex = "[in]aresample=48000,volume=0.8[dry];[dry]amix=inputs=2[out]"
+        assertEquals(
+            "[in]asetpts=PTS-STARTPTS[vpre];[vpre]aresample=48000,volume=0.8[dry];" +
+                "[dry]amix=inputs=2[vpost];[vpost]adelay=500:all=1," +
+                "afade=t=in:st=0.5:d=1:curve=qsin[out]",
+            FfplayPlayer.wrapAudioGraph(
+                complex,
+                listOf("asetpts=PTS-STARTPTS"),
+                listOf("adelay=500:all=1", "afade=t=in:st=0.5:d=1:curve=qsin"),
+            ),
+        )
+    }
+
+    @Test
+    @Timeout(60)
+    fun `a planned crossfade lets the outgoing stream fade itself in place`() = runBlocking {
+        assumeTrue(ffplay != null && ffmpeg != null)
+        val p = player()
+        p.playPlanned(coarse("webm"), 0, fadeOutAtMs = 3_000, fadeOverlapMs = 1_500)
+        p.awaitSound()
+        assertNotNull(
+            withTimeoutOrNull(8_000) { while (p.state.value.positionMs < 2_500) delay(20); true },
+            "never reached the crossfade lead",
+        )
+        val outgoingPid = ffplayPids().single()
+        p.crossfadeToPlanned(coarse("webm"), 1_500, fadeOutAtMs = null, fadeOverlapMs = 0, alignToPlan = true)
+        // The incoming stream waits in its lead silence, so its song is still at the start.
+        assertTrue(p.state.value.positionMs < 250, "incoming began at ${p.state.value.positionMs}")
+        delay(700)
+        // The outgoing process is the original one, fading itself on its own timeline. A fallback
+        // fade-out process would have replaced it (and sought back to an earlier keyframe).
+        val during = ffplayPids()
+        assertTrue(outgoingPid in during, "the outgoing stream was restarted instead of fading in place")
+        assertTrue(during.size <= 2, "a planned crossfade left ${during.size} players running")
+        val early = p.state.value.positionMs
+        assertNotNull(
+            withTimeoutOrNull(5_000) { while (p.state.value.positionMs < 400) delay(20); true },
+            "incoming never started after its lead silence",
+        )
+        delay(300)
+        assertTrue(p.state.value.positionMs > early, "incoming did not advance from its start")
+        assertNotNull(
+            withTimeoutOrNull(6_000) { while (ffplayPids().size != 1) delay(40); true },
+            "the outgoing stream was not reaped after its fade",
+        )
+        assertTrue(outgoingPid !in ffplayPids())
+        assertNull(p.state.value.error)
+        p.stop()
+    }
+
+    @Test
+    @Timeout(60)
+    fun `a pre-armed fade keeps the song's time at speed and on a turntable`() = runBlocking {
+        assumeTrue(ffplay != null && ffmpeg != null)
+        for ((effects, expected) in listOf(SoundEffects(speed = 2f) to 3_000L, SoundEffects(speed = 0.5f, vinyl = true) to 750L)) {
+            val p = player()
+            p.setEffects(effects)
+            p.playPlanned(tone(), 0, fadeOutAtMs = 20_000, fadeOverlapMs = 1_500)
+            p.awaitSound()
+            val from = p.state.value.positionMs
+            delay(1_500)
+            val moved = p.state.value.positionMs - from
+            assertTrue(abs(moved - expected) < 900, "$effects moved $moved ms, expected $expected")
+            assertNull(p.state.value.error)
+            p.stop()
+        }
+    }
+
+    @Test
+    @Timeout(45)
+    fun `a restart part-way through trims to the exact place and disarms a stale fade`() = runBlocking {
+        assumeTrue(ffplay != null && ffmpeg != null)
+        val p = player()
+        p.playPlanned(coarse("webm"), 0, fadeOutAtMs = 100_000, fadeOverlapMs = 2_000)
+        p.awaitSound()
+        delay(100)
+        p.seek(17_300)
+        p.awaitSound()
+        delay(150)
+        val at = p.state.value.positionMs
+        assertTrue(at in 17_200..18_000, "the seek landed at $at, not 17.3 s")
+        val before = ffplayPids().single()
+        // Removing the armed fade must reopen the stream without the stale fade-out filter.
+        p.setFadeOutPlan(null, 0)
+        assertNotNull(
+            withTimeoutOrNull(5_000) {
+                while (true) {
+                    val now = ffplayPids()
+                    if (now.isNotEmpty() && before !in now) break
+                    delay(25)
+                }
+                true
+            },
+            "the stale armed fade was not disarmed",
+        )
+        p.awaitSound()
+        delay(150)
+        val after = p.state.value.positionMs
+        assertTrue(after in 17_200..19_500, "the restart went back to $after")
+        assertEquals(1, ffplayPids().size)
+        assertNull(p.state.value.error)
+        p.stop()
     }
 
     private fun wavHeader(rate: Int, seconds: Int): ByteArray {

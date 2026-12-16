@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.host.desktop
 
+import app.valen.core.PlatformDirs
 import app.valen.core.ProviderId
 import app.valen.core.SessionState
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import java.nio.charset.StandardCharsets
@@ -83,6 +85,22 @@ class BrowserCookieReaderTest {
         assertEquals("AQ_v11_v24", BrowserCookieReader.decryptChromiumValue(v11, host, dbVersion = 24) { "keyring-secret" })
         assertNull(BrowserCookieReader.decryptChromiumValue(v11, host, dbVersion = 24) { "wrong-secret" })
         assertNull(BrowserCookieReader.decryptChromiumValue(v11, host, dbVersion = 24) { null })
+    }
+
+    @Test
+    fun `finds secret-tool in a Nix store when it is not on PATH`() {
+        assumeFalse(PlatformDirs.isWindows)
+        val root = Files.createTempDirectory("valen-nix-secret")
+        try {
+            val tool = root.resolve("abc123-libsecret-0.21.8/bin/secret-tool")
+            Files.createDirectories(tool.parent)
+            Files.writeString(tool, "#!/bin/sh\n")
+            assertTrue(tool.toFile().setExecutable(true))
+            assertEquals(tool, BrowserCookieReader.locateSecretTool(pathEnv = "", store = root))
+            assertNull(BrowserCookieReader.locateSecretTool(pathEnv = "/nonexistent", store = root.resolve("missing")))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
     }
 
     @Test

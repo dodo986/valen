@@ -208,29 +208,41 @@ class HiddenPageHost(
     /** Frees the page (signed out, data saver). [navigate] loads it again. */
     fun unload() = main.post { loaded = false; _view?.loadUrl("about:blank") }
 
-    /**
-     * A WebView of the service's official sign-in ([signInUrl]) on the same profile, for the user to
-     * sign in themself. [done] is told once the flow comes back to the service's site ([finished])
-     * with whether the session holds an account then ([signedIn], from the cookies of [origin]).
-     * The view uses the WebView's own user agent, as the sign-in apps of this kind do.
-     */
+    /** Sign-in windows share the service's cookie profile, without the hidden page's bridge. */
     @SuppressLint("SetJavaScriptEnabled")
-    fun signInView(activity: Context, signInUrl: String, finished: (String) -> Boolean, signedIn: (String?) -> Boolean, done: (Boolean) -> Unit): WebView =
-        AwakeWebView(activity).apply {
+    internal fun loginWindow(activity: Context): WebView =
+        (if (origin == AndroidSignIn.SC_ORIGIN) WebView(activity) else AwakeWebView(activity)).apply {
             useProfile(this)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             val web = this
             cookies().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(web, true) }
+        }
+
+    internal fun signInView(
+        activity: Context,
+        signInUrl: String,
+        finished: (String) -> Boolean,
+        signedIn: (String?) -> Boolean,
+        done: (Boolean) -> Unit,
+        popup: SoundCloudPopup?,
+    ): WebView = loginWindow(activity).apply {
+            if (popup != null) {
+                settings.setSupportMultipleWindows(true)
+                webChromeClient = popup
+            }
             var reported = false
             webViewClient = object : WebViewClient() {
                 override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                     if (reported || !finished(url)) return
-                    reported = true
                     val c = cookies()
-                    c.flush()
                     // Never logged: the cookies are the account's session.
-                    done(signedIn(c.getCookie(origin)))
+                    val connected = signedIn(c.getCookie(origin))
+                    // SoundCloud can visit its callback before the opener receives the result.
+                    if (popup != null && !connected) return
+                    reported = true
+                    c.flush()
+                    done(connected)
                 }
 
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {

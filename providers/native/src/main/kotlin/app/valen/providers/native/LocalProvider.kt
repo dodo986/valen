@@ -8,6 +8,7 @@ import app.valen.core.AudioQuality
 import app.valen.core.EffectSupport
 import app.valen.core.LocalPlaylistExtensions
 import app.valen.core.MusicProvider
+import app.valen.core.PlannedPlayback
 import app.valen.core.PlayerSnapshot
 import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLink
@@ -56,7 +57,7 @@ class LocalProvider(
     /** Where playlist files are looked for when the import screen asks ("~/Music"). */
     private val musicFolder: File?,
     private val home: String = System.getProperty("user.home"),
-) : MusicProvider, PlaylistCatalog {
+) : MusicProvider, PlaylistCatalog, PlannedPlayback {
 
     override val id: ProviderId = ProviderId.LOCAL
     override val provider: ProviderId get() = id
@@ -89,6 +90,19 @@ class LocalProvider(
 
     override suspend fun play(track: Track, startMs: Long) = playback.play(track, startMs)
     override suspend fun crossfadeTo(track: Track, durationMs: Int) = playback.crossfadeTo(track, durationMs)
+
+    override suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) =
+        playback.playPlanned(track, startMs, fadeOutAtMs, fadeOverlapMs)
+
+    override suspend fun crossfadeToPlanned(
+        track: Track,
+        durationMs: Int,
+        fadeOutAtMs: Long?,
+        fadeOverlapMs: Int,
+        alignToPlan: Boolean,
+    ) = playback.crossfadeToPlanned(track, durationMs, fadeOutAtMs, fadeOverlapMs, alignToPlan)
+
+    override suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int) = playback.setFadeOutPlan(atMs, overlapMs)
     override suspend fun pause() = playback.pause()
     override suspend fun resume() = playback.resume()
     override suspend fun stop() = playback.stop()

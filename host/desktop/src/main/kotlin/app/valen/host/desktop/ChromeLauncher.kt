@@ -11,15 +11,23 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 
 /**
@@ -110,6 +118,7 @@ class ChromeLauncher(
 
     private suspend fun launchLocked(visible: Boolean): Boolean {
         val wantHeadless = !visible
+        val known = binary ?: findBinary()?.also { binary = it }
         if (probe()) {
             // Keep every window the user is still using. Some Chrome builds remain alive after
             // the last window closes; creating a player tab there would reopen a visible window.
@@ -136,13 +145,23 @@ class ChromeLauncher(
                 return true
             }
         }
-        val exe = binary ?: findBinary()?.also { binary = it } ?: run {
+        val exe = known ?: run {
             lastError = "Chrome not found: install Chrome or Chromium, or set VALEN_CHROME_BIN"
             return false
         }
         if (!Programs.isExecutable(exe)) { lastError = "Chrome is not executable: $exe"; return false }
         runCatching { Files.createDirectories(profileDir) }
             .onFailure { lastError = "Could not create ${profileDir}: ${it.message}"; return false }
+        if (wantHeadless && profile == null && System.getenv("VALEN_CHROME_PROFILE") == null && isHeliumBinary(exe)) {
+            // Headless Helium cannot answer its own Widevine permission prompt; prepare Valen's
+            // private profile the way an allowed site in the user's Helium profile is set up.
+            runCatching { prepareHeliumProfile(profileDir, PlatformDirs.config.parent) }
+                .onFailure {
+                    if (System.getenv("VALEN_CHROME_LOG") != null) {
+                        System.err.println("valen: Helium Widevine setup failed: ${it.message}")
+                    }
+                }
+        }
         val log = profileDir.resolve("chrome.log")
         // The log is appended to by every launch; past a few megabytes it is started afresh.
         runCatching { if (Files.size(log) > MaxLogBytes) Files.delete(log) }
@@ -774,6 +793,191 @@ internal fun hasPageTargets(value: String): Boolean? = runCatching {
 
 /** Past this size the browser's log is started afresh at the next launch. */
 private const val MaxLogBytes = 4L * 1024 * 1024
+
+/** The DRM pattern Helium's own browser stores when a person allows Spotify protected playback. */
+private const val SPOTIFY_DRM_PATTERN = "https://open.spotify.com:443,*"
+
+/** The file Helium reads at startup to find its installed Widevine CDM under a profile. */
+private const val WIDEVINE_HINT = "latest-component-updated-widevine-cdm"
+
+private val ProfileJson = Json { prettyPrint = true }
+private val CompactJson = Json
+
+/** Whether [exe] is Helium (by its path, including a wrapper or Nix store symlink). */
+internal fun isHeliumBinary(exe: Path): Boolean {
+    if (exe.fileName?.toString().orEmpty().contains("helium", ignoreCase = true)) return true
+    val real = runCatching { exe.toRealPath().toString() }.getOrDefault("")
+    return real.contains("helium", ignoreCase = true)
+}
+
+/**
+ * Prepares Valen's private profile for Helium's Widevine, mirroring the consent, site permission
+ * and component files of the user's own Helium profile. Helium's headless browser cannot show its
+ * DRM prompt, so without this its page rejects EME ("No supported keysystem was found"), Spotify
+ * registers no device, and playback stalls. Returns whether anything on disk changed.
+ */
+internal fun prepareHeliumProfile(profileDir: Path, configHome: Path): Boolean {
+    if (Files.exists(profileDir.resolve("SingletonLock"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false
+    val source = heliumWidevineSource(configHome) ?: return false
+    val helium = readJsonObjectIfExists(source.parent.resolve("Local State"))?.obj("helium") ?: return false
+    if (helium.bool("widevine_consent") != true || helium.bool("protected_content_enabled") == false) return false
+    val permission = readJsonObjectIfExists(source.parent.resolve("Default/Preferences"))?.obj("profile")
+        ?.obj("content_settings")?.obj("exceptions")?.obj("helium_drm")?.obj(SPOTIFY_DRM_PATTERN)
+    if (permission?.int("setting") != 1) return false
+    val version = newestHeliumWidevine(source) ?: return false
+    val local = readJsonObjectIfExists(profileDir.resolve("Local State")) ?: return false
+    if (local.obj("helium")?.bool("protected_content_enabled") == false ||
+        local.obj("helium")?.bool("widevine_consent") == false) return false
+    var changed = ensureHeliumWidevine(profileDir, version)
+    if (ensureHeliumLocalState(profileDir.resolve("Local State"))) changed = true
+    if (ensureSpotifyDrmAllowed(profileDir.resolve("Default").resolve("Preferences"))) changed = true
+    return changed
+}
+
+private fun ensureHeliumLocalState(path: Path): Boolean {
+    val root = readJsonObjectIfExists(path) ?: return false
+    val helium = root["helium"] as? JsonObject ?: JsonObject(emptyMap())
+    if (helium.bool("widevine_consent") == true && helium.bool("protected_content_enabled") == true) return false
+    val updatedHelium = helium.toMutableMap()
+    updatedHelium["widevine_consent"] = JsonPrimitive(true)
+    updatedHelium["protected_content_enabled"] = JsonPrimitive(true)
+    val updatedRoot = root.toMutableMap()
+    updatedRoot["helium"] = JsonObject(updatedHelium)
+    writeJson(path, JsonObject(updatedRoot))
+    return true
+}
+
+private fun ensureSpotifyDrmAllowed(path: Path): Boolean {
+    val root = readJsonObjectIfExists(path) ?: return false
+    val profile = root.obj("profile") ?: JsonObject(emptyMap())
+    val contentSettings = profile.obj("content_settings") ?: JsonObject(emptyMap())
+    val exceptions = contentSettings.obj("exceptions") ?: JsonObject(emptyMap())
+    val drm = exceptions.obj("helium_drm") ?: JsonObject(emptyMap())
+    val existing = drm.obj(SPOTIFY_DRM_PATTERN)
+    if (existing?.int("setting") == 1) return false
+    val entry = (existing ?: JsonObject(emptyMap())).toMutableMap()
+    entry["setting"] = JsonPrimitive(1)
+    entry["last_modified"] = JsonPrimitive(chromeTimeMicros())
+    val updatedDrm = drm.toMutableMap().also { it[SPOTIFY_DRM_PATTERN] = JsonObject(entry) }
+    val updatedExceptions = exceptions.toMutableMap().also { it["helium_drm"] = JsonObject(updatedDrm) }
+    val updatedContentSettings = contentSettings.toMutableMap().also { it["exceptions"] = JsonObject(updatedExceptions) }
+    val updatedProfile = profile.toMutableMap().also { it["content_settings"] = JsonObject(updatedContentSettings) }
+    val updatedRoot = root.toMutableMap().also { it["profile"] = JsonObject(updatedProfile) }
+    writeJson(path, JsonObject(updatedRoot))
+    return true
+}
+
+private fun ensureHeliumWidevine(profileDir: Path, version: Path): Boolean {
+    val destRoot = profileDir.resolve("WidevineCdm")
+    val destVersion = destRoot.resolve(version.fileName.toString())
+    var changed = syncTree(version, destVersion)
+    val hintPath = destVersion.toAbsolutePath().normalize().toString()
+    val hint = destRoot.resolve(WIDEVINE_HINT)
+    if (readWidevineHint(hint) != hintPath) {
+        Files.createDirectories(destRoot)
+        writeTextAtomically(
+            hint,
+            CompactJson.encodeToString(JsonObject.serializer(), JsonObject(mapOf("Path" to JsonPrimitive(hintPath)))),
+        )
+        changed = true
+    }
+    return changed
+}
+
+private fun heliumWidevineSource(configHome: Path): Path? {
+    val direct = listOf(
+        configHome.resolve("net.imput.helium").resolve("WidevineCdm"),
+        configHome.resolve("helium").resolve("WidevineCdm"),
+    )
+    direct.firstOrNull { Files.isDirectory(it) }?.let { return it }
+    val home = configHome.parent ?: return null
+    return home.resolve(".var/app/net.imput.helium/config/net.imput.helium/WidevineCdm")
+        .takeIf { Files.isDirectory(it) }
+}
+
+private fun newestHeliumWidevine(root: Path): Path? = runCatching {
+    Files.list(root).use { stream ->
+        stream.filter { it.fileName.toString().matches(Regex("[0-9]+([.][0-9]+){3}")) &&
+            Files.isRegularFile(it.resolve("manifest.json")) &&
+            Files.isRegularFile(it.resolve("_platform_specific/linux_x64/libwidevinecdm.so")) }.toList()
+            .maxWithOrNull { a, b -> compareVersionNames(a.fileName.toString(), b.fileName.toString()) }
+    }
+}.getOrNull()
+
+private fun compareVersionNames(a: String, b: String): Int {
+    val pa = a.split('.')
+    val pb = b.split('.')
+    for (i in 0 until maxOf(pa.size, pb.size)) {
+        val va = pa.getOrNull(i)?.toIntOrNull()
+        val vb = pb.getOrNull(i)?.toIntOrNull()
+        val diff = if (va != null && vb != null) {
+            va.compareTo(vb)
+        } else {
+            (pa.getOrNull(i) ?: "").compareTo(pb.getOrNull(i) ?: "")
+        }
+        if (diff != 0) return diff
+    }
+    return 0
+}
+
+private fun syncTree(source: Path, destination: Path): Boolean {
+    if (runCatching { Files.isDirectory(destination) && Files.isSameFile(source, destination) }.getOrDefault(false)) {
+        return false
+    }
+    var changed = false
+    Files.walk(source).use { paths ->
+        paths.forEach { src ->
+            val rel = source.relativize(src)
+            val dst = destination.resolve(rel.toString())
+            if (Files.isDirectory(src)) {
+                if (!Files.isDirectory(dst)) {
+                    Files.createDirectories(dst)
+                    changed = true
+                }
+            } else if (Files.isRegularFile(src)) {
+                val current = runCatching { Files.size(dst) to Files.getLastModifiedTime(dst).toMillis() }.getOrNull()
+                val wanted = Files.size(src) to Files.getLastModifiedTime(src).toMillis()
+                if (current != wanted) {
+                    dst.parent?.let { Files.createDirectories(it) }
+                    Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
+                    changed = true
+                }
+            }
+        }
+    }
+    return changed
+}
+
+private fun readWidevineHint(path: Path): String? =
+    readJsonObjectIfExists(path)?.get("Path")?.let { (it as? JsonPrimitive)?.contentOrNull?.takeIf { p -> p.isNotBlank() } }
+
+private fun readJsonObjectIfExists(path: Path): JsonObject? {
+    if (!Files.exists(path)) return JsonObject(emptyMap())
+    return runCatching { Json.parseToJsonElement(Files.readString(path)).jsonObject }.getOrNull()
+}
+
+private fun writeJson(path: Path, value: JsonObject) {
+    writeTextAtomically(path, ProfileJson.encodeToString(JsonElement.serializer(), value))
+}
+
+private fun writeTextAtomically(path: Path, text: String) {
+    path.parent?.let { Files.createDirectories(it) }
+    val temp = Files.createTempFile(path.parent, "valen-", ".tmp")
+    Files.writeString(temp, text)
+    try {
+        Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    } catch (_: AtomicMoveNotSupportedException) {
+        Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
+private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+
+/** Chromium's base::Time::ToInternalValue(): microseconds since 1601-01-01. */
+private fun chromeTimeMicros(): String =
+    ((System.currentTimeMillis() + 11_644_473_600_000L) * 1_000L).toString()
 
 /**
  * [command] under a guardian that ends the browser when Valen ends, however it ends.

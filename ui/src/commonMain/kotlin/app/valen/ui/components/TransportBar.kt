@@ -21,9 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -74,8 +72,6 @@ fun TransportBar(
     modes: PlayModes? = null,
     /** Optional hold-to-scrub speed callback (`2f` on Next hold, `0.5f` on Prev hold, `null` on release). */
     onSpeedHold: ((Float?) -> Unit)? = null,
-    /** Renders a subtle circular tonal halo behind the Play/Pause button (used in the desktop dock). */
-    tonalPlayHalo: Boolean = false,
 ) {
     // With the modes, they stand at the two ends and the three keep their gap in the middle.
     Row(
@@ -107,20 +103,7 @@ fun TransportBar(
             onSpeedHold = onSpeedHold,
         )
         val target = max(Layout.hitTarget, playSize + 16.dp)
-        val haloModifier = if (tonalPlayHalo) {
-            Modifier
-                .size(target)
-                .clip(CircleShape)
-                .background(ValenColors.Primary.copy(alpha = if (isPlaying) 0.18f else 0.10f))
-                .border(
-                    width = 1.dp,
-                    color = ValenColors.Primary.copy(alpha = if (isPlaying) 0.34f else 0.16f),
-                    shape = CircleShape,
-                )
-        } else {
-            Modifier.size(target)
-        }
-        Box(contentAlignment = Alignment.Center, modifier = haloModifier) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(target)) {
             if (isBuffering) {
                 LiquidWait(modifier = Modifier.size(playSize * 0.66f))
             } else {

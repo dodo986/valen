@@ -133,10 +133,10 @@ class MainActivity : ComponentActivity() {
 
     }
 
-    /** Back while a service's sign-in page is up: it closes the page, nothing else. */
+    /** Back closes the sign-in popup first, then the service page. */
     private val signInBack = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
-            AndroidSignInHub.close()
+            AndroidSignInHub.request.value?.back()
         }
     }
 

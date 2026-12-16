@@ -9,6 +9,7 @@ import app.valen.core.AudioQuality
 import app.valen.core.ArtistCatalog
 import app.valen.core.ArtistFollows
 import app.valen.core.MusicProvider
+import app.valen.core.PlannedPlayback
 import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLink
 import app.valen.core.PlaylistRef
@@ -68,7 +69,7 @@ class YtmusicNativeProvider(
     cookies: (suspend () -> String?)? = null,
     /** Renews a session YouTube refuses; none where the session cannot be renewed from outside. */
     private val recovery: SessionRecovery? = null,
-) : MusicProvider, PlaylistCatalog, ArtistCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog {
+) : MusicProvider, PlaylistCatalog, ArtistCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog, PlannedPlayback {
 
     override val id: ProviderId = ProviderId.YOUTUBE_MUSIC
 
@@ -256,6 +257,19 @@ class YtmusicNativeProvider(
     override suspend fun play(track: Track, startMs: Long) = playback.play(track, startMs)
 
     override suspend fun crossfadeTo(track: Track, durationMs: Int) = playback.crossfadeTo(track, durationMs)
+
+    override suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) =
+        playback.playPlanned(track, startMs, fadeOutAtMs, fadeOverlapMs)
+
+    override suspend fun crossfadeToPlanned(
+        track: Track,
+        durationMs: Int,
+        fadeOutAtMs: Long?,
+        fadeOverlapMs: Int,
+        alignToPlan: Boolean,
+    ) = playback.crossfadeToPlanned(track, durationMs, fadeOutAtMs, fadeOverlapMs, alignToPlan)
+
+    override suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int) = playback.setFadeOutPlan(atMs, overlapMs)
 
     override suspend fun pause() = playback.pause()
 

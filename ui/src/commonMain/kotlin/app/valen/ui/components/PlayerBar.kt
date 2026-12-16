@@ -252,7 +252,6 @@ fun PlayerBar(
                 skipSize = 26.dp,
                 gap = 0.dp,
                 modes = modes.takeIf { showModes },
-                tonalPlayHalo = true,
             )
             if (showRail) {
                 Spacer(Modifier.width(Space.step3))

@@ -57,6 +57,15 @@ interface AudioPlayer {
     val canSeek: Boolean
 
     suspend fun play(stream: ResolvedStream, startMs: Long)
+
+    /**
+     * Starts [stream] with a planned fade-out for the overlap at its end: when the song reaches
+     * [fadeOutAtMs] it fades out over [fadeOverlapMs], sample-exact on the song's own timeline
+     * (a player that cannot pre-arm the fade simply plays the stream normally).
+     */
+    suspend fun playPlanned(stream: ResolvedStream, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) =
+        play(stream, startMs)
+
     suspend fun pause()
     suspend fun resume()
     suspend fun seek(positionMs: Long)
@@ -77,6 +86,22 @@ interface AudioPlayer {
     suspend fun crossfadeTo(stream: ResolvedStream, durationMs: Int) {
         play(stream, 0L)
     }
+
+    /**
+     * Transitions to [stream] with its own planned fade-out ([fadeOutAtMs]/[fadeOverlapMs]).
+     * [alignToPlan] true means the outgoing stream was pre-armed for that end-of-song fade and
+     * will fade itself on time; false means the person skipped now and the outgoing fades at once.
+     */
+    suspend fun crossfadeToPlanned(
+        stream: ResolvedStream,
+        durationMs: Int,
+        fadeOutAtMs: Long?,
+        fadeOverlapMs: Int,
+        alignToPlan: Boolean,
+    ) = crossfadeTo(stream, durationMs)
+
+    /** Updates the planned fade-out of the stream playing now (null disarms). */
+    suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int) {}
 
     /** Hints whether the UI is actively in the foreground so background polling can slow down. */
     fun setForeground(foreground: Boolean) {}
@@ -132,10 +157,37 @@ class SharedAudioPlayer(
             delegate.play(stream, startMs)
         }
 
+        override suspend fun playPlanned(
+            stream: ResolvedStream,
+            startMs: Long,
+            fadeOutAtMs: Long?,
+            fadeOverlapMs: Int,
+        ) {
+            val prev = owner.getAndSet(this)
+            if (prev !== this) prev?.reset(delegate.state.value.volume)
+            delegate.playPlanned(stream, startMs, fadeOutAtMs, fadeOverlapMs)
+        }
+
         override suspend fun crossfadeTo(stream: ResolvedStream, durationMs: Int) {
             val prev = owner.getAndSet(this)
             if (prev !== this) prev?.reset(delegate.state.value.volume)
             delegate.crossfadeTo(stream, durationMs)
+        }
+
+        override suspend fun crossfadeToPlanned(
+            stream: ResolvedStream,
+            durationMs: Int,
+            fadeOutAtMs: Long?,
+            fadeOverlapMs: Int,
+            alignToPlan: Boolean,
+        ) {
+            val prev = owner.getAndSet(this)
+            if (prev !== this) prev?.reset(delegate.state.value.volume)
+            delegate.crossfadeToPlanned(stream, durationMs, fadeOutAtMs, fadeOverlapMs, alignToPlan)
+        }
+
+        override suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int) {
+            if (isOwner()) delegate.setFadeOutPlan(atMs, overlapMs)
         }
 
         override suspend fun prepareNext(stream: ResolvedStream) {

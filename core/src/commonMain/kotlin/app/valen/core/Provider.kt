@@ -249,6 +249,36 @@ interface MusicProvider {
     suspend fun close()
 }
 
+/**
+ * An adapter whose player can fade a song out on its own clock, without seeking a second stream
+ * into place: the coordinator hands it the end fade with the song, so the fade starts where the
+ * song really is. Only adapters that play through NativePlayback (libs/audio) implement this;
+ * any other adapter is simply played through [MusicProvider.play] and [MusicProvider.crossfadeTo].
+ */
+interface PlannedPlayback {
+    /**
+     * Plays [track] with the fade-out the coordinator planned for its end ([fadeOutAtMs] in song
+     * time, [fadeOverlapMs] long; null when there is no fade).
+     */
+    suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int)
+
+    /**
+     * Starts [track] with an overlapping crossfade and its own planned end fade-out.
+     * [alignToPlan] true: the outgoing song was pre-armed and fades itself on time (the automatic
+     * end of a song). False: the person skipped now, so the outgoing fades immediately.
+     */
+    suspend fun crossfadeToPlanned(
+        track: Track,
+        durationMs: Int,
+        fadeOutAtMs: Long?,
+        fadeOverlapMs: Int,
+        alignToPlan: Boolean,
+    )
+
+    /** Updates the planned end fade-out of the song playing now (null disarms it). */
+    suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int)
+}
+
 enum class AudioQuality(val label: String) {
     AUTO("Auto"),
     STANDARD("Standard"),

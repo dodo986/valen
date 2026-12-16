@@ -17,6 +17,7 @@ import app.valen.core.AudioQuality
 import app.valen.core.ReleaseTracks
 import app.valen.core.ServiceArtist
 import app.valen.core.MusicProvider
+import app.valen.core.PlannedPlayback
 import app.valen.core.downloadableCopy
 import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLink
@@ -365,7 +366,7 @@ internal class RetryingProvider(
     private val onDisconnect: (suspend () -> Unit)? = null,
     private val externalSession: StateFlow<SessionState>? = null,
     private val hibernate: (suspend () -> Boolean)? = null,
-) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog {
+) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog, PlannedPlayback {
 
     override val provider: ProviderId get() = id
 
@@ -718,9 +719,36 @@ internal class RetryingProvider(
         provider.play(track, startMs)
     }
 
+    override suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) {
+        val provider = ready() ?: throw IllegalStateException(reasonNow())
+        val planned = provider as? PlannedPlayback
+        if (planned != null) planned.playPlanned(track, startMs, fadeOutAtMs, fadeOverlapMs)
+        else provider.play(track, startMs)
+    }
+
     override suspend fun crossfadeTo(track: Track, durationMs: Int) {
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         provider.crossfadeTo(track, durationMs)
+    }
+
+    override suspend fun crossfadeToPlanned(
+        track: Track,
+        durationMs: Int,
+        fadeOutAtMs: Long?,
+        fadeOverlapMs: Int,
+        alignToPlan: Boolean,
+    ) {
+        val provider = ready() ?: throw IllegalStateException(reasonNow())
+        val planned = provider as? PlannedPlayback
+        if (planned != null) {
+            planned.crossfadeToPlanned(track, durationMs, fadeOutAtMs, fadeOverlapMs, alignToPlan)
+        } else {
+            provider.crossfadeTo(track, durationMs)
+        }
+    }
+
+    override suspend fun setFadeOutPlan(atMs: Long?, overlapMs: Int) {
+        (current() as? PlannedPlayback)?.setFadeOutPlan(atMs, overlapMs)
     }
 
     override fun setCrossfadeMs(ms: Int) {

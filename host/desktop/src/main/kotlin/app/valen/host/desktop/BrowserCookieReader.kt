@@ -643,9 +643,38 @@ class BrowserCookieReader(
         internal fun hexToUtf8(hex: String): String =
             String(hexToBytes(hex), StandardCharsets.UTF_8)
 
+        /**
+         * `secret-tool` on `PATH`, or this NixOS store's libsecret copy when it is installed only
+         * as a dependency of another package (Nix keeps every build in `/nix/store`, but only
+         * packages in the user's profile are linked onto `PATH`). The keyring secret still goes
+         * through the same Secret Service D-Bus API; only the binary's location differs.
+         */
+        internal fun locateSecretTool(
+            pathEnv: String = System.getenv("PATH").orEmpty(),
+            store: Path = Paths.get("/nix/store"),
+        ): Path? {
+            findOnPath("secret-tool", pathEnv)?.let { return it }
+            if (PlatformDirs.isWindows || !Files.isDirectory(store)) return null
+            return runCatching {
+                Files.list(store).use { entries ->
+                    entries
+                        .filter { it.fileName?.toString()?.contains("-libsecret-") == true }
+                        .map { it.resolve("bin/secret-tool") }
+                        .filter { isExecutable(it) }
+                        .findFirst()
+                        .orElse(null)
+                }
+            }.getOrNull()
+        }
+
+        private fun isExecutable(path: Path): Boolean =
+            Files.isRegularFile(path) && Files.isExecutable(path)
+
+        private val secretToolPath: Path? by lazy { locateSecretTool() }
+
         internal fun lookupLinuxSecret(application: String): String? {
             if (application.isBlank()) return null
-            val secretTool = findOnPath("secret-tool", System.getenv("PATH").orEmpty()) ?: return null
+            val secretTool = secretToolPath ?: return null
             return runCatching {
                 val process = ProcessBuilder(secretTool.toString(), "lookup", "application", application)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
@@ -662,7 +691,7 @@ class BrowserCookieReader(
         }
 
         internal fun discoverChromiumSecretApps(): List<String> {
-            val secretTool = findOnPath("secret-tool", System.getenv("PATH").orEmpty()) ?: return emptyList()
+            val secretTool = secretToolPath ?: return emptyList()
             val found = LinkedHashSet<String>()
             for (schema in listOf("chrome_libsecret_os_crypt_password_v2", "chrome_libsecret_os_crypt_password")) {
                 runCatching {
