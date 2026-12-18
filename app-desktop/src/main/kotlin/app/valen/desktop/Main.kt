@@ -43,6 +43,7 @@ import app.valen.host.desktop.ChromeLauncher
 import app.valen.host.desktop.DesktopHosts
 import app.valen.host.desktop.DiscordPresence
 import app.valen.host.desktop.MprisService
+import app.valen.host.desktop.TrayCommand
 import app.valen.host.desktop.WindowsMediaControls
 import app.valen.ui.Route
 import app.valen.ui.ValenApp
@@ -121,7 +122,8 @@ private fun windowRun(cli: Cli) {
             },
         )
         val closed = remember { AtomicBoolean(false) }
-        var trayIcon: java.awt.TrayIcon? by remember { mutableStateOf(null) }
+        var tray: DesktopTray? by remember { mutableStateOf(null) }
+        var visible by remember { mutableStateOf(true) }
         // The window and tray carry the same icon the packages install (`valen.png`).
         val windowIcon = remember {
             appIconStream()
@@ -132,10 +134,8 @@ private fun windowRun(cli: Cli) {
         fun shutdown() {
             if (!closed.compareAndSet(false, true)) return
             saveWindowBounds(boundsFile, windowState)
-            trayIcon?.let { icon ->
-                runCatching { java.awt.SystemTray.getSystemTray().remove(icon) }
-            }
-            trayIcon = null
+            tray?.close()
+            tray = null
             // Stop the 250 ms playback ticker and OfflineList before flushing so nothing writes
             // concurrently as the process exits.
             scope.cancel()
@@ -223,7 +223,10 @@ private fun windowRun(cli: Cli) {
         val snap by (boot?.coordinator?.snapshot?.collectAsState() ?: remember { mutableStateOf(null) })
         val dynamicTitle = snap?.track?.let { t -> "${t.title} — ${t.artist} · Valen" } ?: "Valen"
         Window(
-            onCloseRequest = { shutdown(); exitApplication() },
+            onCloseRequest = {
+                if (tray?.available == true) visible = false else quit.get()()
+            },
+            visible = visible,
             state = windowState,
             title = dynamicTitle,
             icon = windowIcon,
@@ -273,27 +276,23 @@ private fun windowRun(cli: Cli) {
             val ready = boot
             LaunchedEffect(ready) {
                 val b = ready ?: return@LaunchedEffect
-                if (trayIcon == null && java.awt.SystemTray.isSupported() && !java.awt.GraphicsEnvironment.isHeadless()) {
-                    runCatching {
-                        val img = appIconStream()?.use { javax.imageio.ImageIO.read(it) }
-                        if (img != null) {
-                            val menu = java.awt.PopupMenu().apply {
-                                add(java.awt.MenuItem("Play / Pause").apply {
-                                    addActionListener { scope.launch { b.coordinator.toggle() } }
-                                })
-                                add(java.awt.MenuItem("Next").apply {
-                                    addActionListener { scope.launch { b.coordinator.next() } }
-                                })
-                                addSeparator()
-                                add(java.awt.MenuItem("Quit").apply {
-                                    addActionListener { javax.swing.SwingUtilities.invokeLater { quit.get()() } }
-                                })
-                            }
-                            val icon = java.awt.TrayIcon(img, "Valen", menu).apply { isImageAutoSize = true }
-                            java.awt.SystemTray.getSystemTray().add(icon)
-                            trayIcon = icon
+                fun showWindow() {
+                    visible = true
+                    windowState.isMinimized = false
+                    window.toFront()
+                    window.requestFocus()
+                }
+                val image = appIconStream()?.use { javax.imageio.ImageIO.read(it) }
+                if (image != null && tray == null) {
+                    tray = DesktopTray(image, command = { action ->
+                        when (action) {
+                            TrayCommand.Show -> showWindow()
+                            TrayCommand.Previous -> scope.launch { b.coordinator.previous() }
+                            TrayCommand.Toggle -> scope.launch { b.coordinator.toggle() }
+                            TrayCommand.Next -> scope.launch { b.coordinator.next() }
+                            TrayCommand.Quit -> quit.get()()
                         }
-                    }
+                    }, onUnavailable = { if (!visible) showWindow() }).also { it.start(scope) }
                 }
                 // Windows' media controls belong to a window, so they open once this one is up.
                 b.media?.let { media ->
