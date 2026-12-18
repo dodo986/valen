@@ -90,6 +90,7 @@ valen [--width N] [--height N] [--route home|search|playlists|import|now-playing
 | `VALEN_CAPTURE_FRAMES=DIR` | `--screenshot` only: save every frame drawn as `DIR/frame-NNN.png` (motion review) |
 | `VALEN_CAPTURE_STEP_MS=N` | `--screenshot` only: animation time per frame (default 80) |
 | `VALEN_CAPTURE_MENU=main\|playlist\|sleep` | `--screenshot` only: open the playing song's menu on that page halfway through the settle (`sleep` sets a 30 min timer first) |
+| `VALEN_CAPTURE_POSTER=video\|gif` | `--screenshot` only: open the poster studio on that format (with `VALEN_CAPTURE_MENU=poster`), so a video poster can be looked at without a hand at the mouse |
 | `VALEN_CAPTURE_PLAYLIST=ID\|new` | `--screenshot` with `--route playlists`: open that playlist, or put a blank "New playlist" sleeve on the shelf |
 | `VALEN_CAPTURE_TAB=0..4` | `--screenshot --route sound`: open that tab of the notebook's settings page |
 | `VALEN_CAPTURE_TURN=0..4` | `--screenshot --route sound`: turn to that tab halfway through the settle |
@@ -155,7 +156,9 @@ ui/              Compose Multiplatform design system + screens, shared by both p
   recap/         "Your week": RecapState (`LocalRecap`), WeekStory (the poster, its chrome, turning,
                  the lent player), WeekPages (the pages), WeekCard (Home's and the profile's way in)
   lyrics/        the stage's words: LyricsPane (states, follow-scroll), SungText (masked singing),
-                 Marks.kt (which words the pen marks), Scribbles.kt (the marks' strokes), LyricsClock
+                 Marks.kt (which words the pen marks), Scribbles.kt (the marks' strokes), LyricsClock,
+                 and the poster studio: LyricsShareSheet (PNG/GIF/video), PosterVideo (the song's
+                 window and the timed reveal), VideoEncoder (the desktop's FFmpeg command)
   ValenApp.kt    the shell: width switch, navigation state, floating chrome, `LocalAppScope`
   src/jvmTest    ShellSmokeTest: every screen at every width, then a click-through
 libs/api,web,engine,spotify,ytmusic   vendored Orpheon code (GPL-3.0, do not restructure)
