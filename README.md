@@ -66,7 +66,7 @@ Valen is made with Kotlin and Compose Multiplatform. Mix and match between diffe
 - **Offline downloads & smart cache** save tracks or playlists, plus automatic caching (3 GB desktop / 1.5 GB Android, skipping long podcasts) and an auto-maintained **Offline** list.
 - **Playlists & two-way cloud sync** paste any link or browse account lists; missing tracks match strictly across services, and cloud edits sync back using your permissions.
 - **Sound Notebook** 16 presets (*Slowed + reverb*, *Nightcore*, *8D*, *Lo-fi*, etc.), 10-band EQ (with an Astra-compatible parametric EQ engine), independent speed & pitch, reverb, echo, width, compressor, and limiter (`ffplay` on desktop, ExoPlayer DSP on Android; locked on DRM Spotify streams).
-- **Word synced lyrics** fetched from Lyprio (with LiriQo fallback), Spotify, and LRCLIB, complete with tap-to-seek and marker-pen highlights.
+- **Word synced lyrics** fetched from Lyprio (with LiriQo fallback), Spotify, and LRCLIB, complete with tap-to-seek and marker-pen highlights, and a **poster studio** that turns a verse into a PNG, a looping GIF, or a video over the song's own audio with the words timed to it (desktop).
 - **Discovery, profile & Discord** personalized Home mixes, Taste Tuner, Private Mode, unified artist pages, 3D CRT TV profile, *Your week* recaps, and customizable Discord Rich Presence.
 - **Native controls & verified updates** Linux MPRIS, Windows SMTC, Android media session with SHA-256 verified auto updates from GitHub Releases.
 

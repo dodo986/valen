@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -75,7 +76,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.valen.core.LyricLine
 import app.valen.core.LyricsState
+import app.valen.core.OfflineShelf
 import app.valen.core.PlaybackCoordinator
+import app.valen.core.ProviderId
 import app.valen.core.Track
 import app.valen.ui.artwork.ArtworkTones
 import app.valen.ui.artwork.rememberSettledTones
@@ -95,12 +98,14 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class PosterFormat(val label: String) {
     IMAGE("Image"),
     GIF("GIF"),
+    VIDEO("Video"),
 }
 
 private enum class PosterTheme(val label: String) {
@@ -257,7 +262,10 @@ fun LyricsShareSheet(
     ) {
         value = coordinator.lyrics.lyricsFor(track)
     }
-    val found = (lyricsState as? LyricsState.Found)?.lyrics
+    val rawFound = (lyricsState as? LyricsState.Found)?.lyrics
+    // Same estimated word intervals the stage uses: line-timed lyrics get words (and so pen
+    // marks) instead of falling through with no words to mark.
+    val found = remember(rawFound) { rawFound?.withAnimationTiming() }
     val indexedLines = remember(found) {
         found?.lines?.mapIndexedNotNull { idx, line ->
             if (line.text.isNotBlank()) idx to line else null
@@ -290,7 +298,7 @@ fun LyricsShareSheet(
         }
     }
 
-    var format by remember { mutableStateOf(PosterFormat.IMAGE) }
+    var format by remember { mutableStateOf(capturePosterFormat()) }
     var theme by remember { mutableStateOf(PosterTheme.WALL) }
     var aspect by remember { mutableStateOf(PosterAspect.CARD) }
     var inkPresetIndex by remember { mutableIntStateOf(0) }
@@ -321,24 +329,49 @@ fun LyricsShareSheet(
 
     var liveProgress by remember { mutableFloatStateOf(0f) }
     var captureProgress by remember { mutableStateOf<Float?>(null) }
+    var liveTimeMs by remember { mutableStateOf(0L) }
+    var captureTimeMs by remember { mutableStateOf<Long?>(null) }
 
-    LaunchedEffect(format, mergedLines.size) {
-        if (format != PosterFormat.GIF) {
-            liveProgress = 1f
-            return@LaunchedEffect
-        }
-        val cycleSec = 4.2f
-        var elapsed = 0f
-        var lastNanos = 0L
-        while (true) {
-            withFrameNanos { nanos ->
-                if (lastNanos != 0L) {
-                    val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    elapsed = (elapsed + dt) % cycleSec
-                    // Sweep across 3.0 s, hold finished poster for 1.2 s
-                    liveProgress = (elapsed / 3.0f).coerceIn(0f, 1f)
+    // The slice of the song a video covers: the chosen words, with a lead-in and a tail.
+    val videoWindow = remember(mergedLines) { PosterVideo.windowOf(mergedLines) }
+
+    LaunchedEffect(format, mergedLines.size, videoWindow) {
+        when (format) {
+            PosterFormat.IMAGE -> {
+                liveProgress = 1f
+                return@LaunchedEffect
+            }
+            PosterFormat.GIF -> {
+                val cycleMs = 4_200L
+                var elapsed = 0f
+                var lastNanos = 0L
+                while (true) {
+                    withFrameNanos { nanos ->
+                        if (lastNanos != 0L) {
+                            val dt = ((nanos - lastNanos) / 1_000_000f).coerceIn(0f, 50f)
+                            elapsed = (elapsed + dt) % cycleMs
+                            // Sweep across 3.0 s, hold finished poster for 1.2 s
+                            liveProgress = (elapsed / 3_000f).coerceIn(0f, 1f)
+                        }
+                        lastNanos = nanos
+                    }
                 }
-                lastNanos = nanos
+            }
+            PosterFormat.VIDEO -> {
+                // The preview runs at the song's own pace: the whole window, round and round.
+                val cycleMs = videoWindow.lengthMs
+                var elapsed = 0f
+                var lastNanos = 0L
+                while (true) {
+                    withFrameNanos { nanos ->
+                        if (lastNanos != 0L) {
+                            val dt = ((nanos - lastNanos) / 1_000_000f).coerceIn(0f, 50f)
+                            elapsed = (elapsed + dt) % cycleMs
+                            liveTimeMs = videoWindow.startMs + elapsed.toLong()
+                        }
+                        lastNanos = nanos
+                    }
+                }
             }
         }
     }
@@ -346,6 +379,14 @@ fun LyricsShareSheet(
     val effectiveAnimProgress: Float? = when {
         captureProgress != null -> captureProgress
         format == PosterFormat.GIF -> liveProgress
+        else -> null
+    }
+
+    // Where the words are drawn from: the song's clock for a video (live or captured), null for the
+    // image, and the GIF's own ordinal sweep when it is the GIF.
+    val timedAnim: TimedAnim? = when {
+        captureTimeMs != null -> TimedAnim(videoWindow, captureTimeMs!!)
+        format == PosterFormat.VIDEO -> TimedAnim(videoWindow, liveTimeMs)
         else -> null
     }
 
@@ -359,6 +400,15 @@ fun LyricsShareSheet(
     val accentColor = PosterInkPresets[inkPresetIndex] ?: ValenColors.Primary
     val fileBase = remember(track.key) { sanitizePosterFileName(track.title, track.artist) }
     val chrome = LocalChrome.current
+
+    // A machine without FFmpeg is never offered the video (the segment is hidden there anyway).
+    LaunchedEffect(format, exporter.canVideo) {
+        if (format == PosterFormat.VIDEO && !exporter.canVideo) format = PosterFormat.IMAGE
+    }
+
+    val formatOptions = remember(exporter.canVideo) {
+        if (exporter.canVideo) PosterFormat.entries else PosterFormat.entries.filter { it != PosterFormat.VIDEO }
+    }
 
     fun runExport(saveNotCopy: Boolean, shareMode: Boolean = false) {
         if (exportBusy) return
@@ -383,6 +433,60 @@ fun LyricsShareSheet(
                     else -> {
                         val ok = exporter.copyImage(bmp)
                         if (ok) "Image copied to clipboard" else "Could not copy image"
+                    }
+                }
+                exportBusy = false
+                exportStatus = msg
+                coordinator.confirm(msg)
+            } else if (format == PosterFormat.VIDEO) {
+                // A video poster: the same reveal, timed to the song, over the song's own audio.
+                val audioPath = when (track.provider) {
+                    ProviderId.LOCAL -> track.id
+                    else -> coordinator.offline?.let { shelf ->
+                        awaitSongAudio(shelf, track) { status -> exportStatus = status }
+                    }
+                }
+                if (audioPath == null) {
+                    exportBusy = false
+                    exportStatus = "Could not get the song's audio for the video"
+                    return@launch
+                }
+                val fps = PosterVideo.FPS
+                val totalFrames = PosterVideo.frameCount(videoWindow, fps)
+                val pngs = ArrayList<ByteArray>(totalFrames)
+                val captureOk = runCatching {
+                    for (i in 0 until totalFrames) {
+                        captureTimeMs = PosterVideo.frameTimeMs(videoWindow, i, fps)
+                        exportStatus = "Capturing frame ${i + 1}/$totalFrames…"
+                        // Wait two frames so Compose layout & GraphicsLayer record the new time
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        val bmp = posterLayer.toImageBitmap()
+                        pngs.add(exporter.pngBytes(bmp) ?: error("a frame could not be encoded"))
+                    }
+                    true
+                }.getOrDefault(false)
+                captureTimeMs = null
+                if (!captureOk || pngs.isEmpty()) {
+                    exportBusy = false
+                    exportStatus = "Could not capture video frames"
+                    return@launch
+                }
+                exportStatus = "Encoding video…"
+                val mp4 = exporter.encodeVideoPoster(pngs, fps, videoWindow, audioPath, track.title, track.artist)
+                val msg = when {
+                    mp4 == null -> "Could not encode the video"
+                    shareMode -> {
+                        val ok = exporter.shareVideo(mp4, "${track.title} · ${track.artist}", fileBase)
+                        if (ok) "Opened share sheet" else "Could not share video"
+                    }
+                    saveNotCopy -> {
+                        val saved = exporter.saveVideo(mp4, fileBase)
+                        if (saved != null) "Saved to $saved" else "Could not save video"
+                    }
+                    else -> {
+                        val ok = exporter.copyVideo(mp4, fileBase)
+                        if (ok) "Video copied to clipboard" else "Could not copy video"
                     }
                 }
                 exportBusy = false
@@ -500,6 +604,7 @@ fun LyricsShareSheet(
                             mergedLines = mergedLines,
                             translations = if (showTranslation) translations else null,
                             animProgress = effectiveAnimProgress,
+                            timed = timedAnim,
                             onWordTap = { wordKey ->
                                 showMarks = true
                                 val current = wordOverrides[wordKey]
@@ -513,7 +618,7 @@ fun LyricsShareSheet(
                         )
                         Spacer(Modifier.height(Space.step3))
                         Text(
-                            text = if (format == PosterFormat.GIF) "Looping preview · Tap any word to mark it" else "Tap any word to mark it",
+                            text = posterPreviewCaption(format),
                             style = MaterialTheme.typography.bodySmall,
                             color = ValenColors.Text3,
                         )
@@ -533,6 +638,7 @@ fun LyricsShareSheet(
                         ) {
                             StudioControls(
                                 format = format,
+                                formatOptions = formatOptions,
                                 onFormat = { format = it },
                                 theme = theme,
                                 onTheme = { theme = it },
@@ -609,6 +715,7 @@ fun LyricsShareSheet(
                             mergedLines = mergedLines,
                             translations = if (showTranslation) translations else null,
                             animProgress = effectiveAnimProgress,
+                            timed = timedAnim,
                             onWordTap = { wordKey ->
                                 showMarks = true
                                 val current = wordOverrides[wordKey]
@@ -622,12 +729,13 @@ fun LyricsShareSheet(
                             compact = true,
                         )
                         Text(
-                            text = if (format == PosterFormat.GIF) "Looping preview · Tap any word to mark it" else "Tap any word to mark it",
+                            text = posterPreviewCaption(format),
                             style = MaterialTheme.typography.bodySmall,
                             color = ValenColors.Text3,
                         )
                         StudioControls(
                             format = format,
+                            formatOptions = formatOptions,
                             onFormat = { format = it },
                             theme = theme,
                             onTheme = { theme = it },
@@ -698,6 +806,7 @@ private fun PosterPreviewStage(
     mergedLines: List<MergedPosterLine>,
     translations: List<String>?,
     animProgress: Float?,
+    timed: TimedAnim? = null,
     onWordTap: (String) -> Unit,
     posterLayer: GraphicsLayer,
     compact: Boolean = false,
@@ -890,6 +999,7 @@ private fun PosterPreviewStage(
                                 lineWordOffset = startOrdinal,
                                 totalWords = totalWords,
                                 animProgress = animProgress,
+                                timed = timed,
                                 style = lineStyle,
                                 textColor = cardTextColor,
                                 markColor = accentColor,
@@ -940,6 +1050,7 @@ private fun PosterTextLine(
     lineWordOffset: Int,
     totalWords: Int,
     animProgress: Float?,
+    timed: TimedAnim? = null,
     style: TextStyle,
     textColor: Color,
     markColor: Color,
@@ -993,12 +1104,14 @@ private fun PosterTextLine(
                         density = density,
                         drip = 0.65f,
                     )
-                    val markProg = if (animProgress == null) {
-                        1f
-                    } else {
-                        val wordAt = (lineWordOffset + idx).toFloat() / totalWords.toFloat()
-                        val wordEnd = (lineWordOffset + idx + 1).toFloat() / totalWords.toFloat()
-                        ((animProgress - wordEnd * 0.78f) / 0.18f).coerceIn(0f, 1f)
+                    val markProg = when {
+                        // The video: a mark is written just as its word is sung.
+                        timed != null -> PosterVideo.markInk(timed, word.endMs)
+                        animProgress == null -> 1f
+                        else -> {
+                            val wordEnd = (lineWordOffset + idx + 1).toFloat() / totalWords.toFloat()
+                            ((animProgress - wordEnd * 0.78f) / 0.18f).coerceIn(0f, 1f)
+                        }
                     }
                     if (markProg > 0f) {
                         inks.add(ink to markProg)
@@ -1009,39 +1122,71 @@ private fun PosterTextLine(
                     if (ink.kind.behind) ink.draw(this, prog, markColor.copy(alpha = 0.88f))
                 }
 
-                if (animProgress == null) {
-                    drawText(res, color = textColor)
-                } else {
-                    val lineStartFrac = (lineWordOffset.toFloat() / totalWords) * 0.78f
-                    val lineEndFrac = ((lineWordOffset + merged.words.size).toFloat() / totalWords) * 0.78f
-                    val lineProg = if (lineEndFrac > lineStartFrac) {
-                        ((animProgress - lineStartFrac) / (lineEndFrac - lineStartFrac)).coerceIn(0f, 1f)
-                    } else {
-                        1f
+                if (timed != null) {
+                    // The video is word-timed: each word rises into dim ink just before its own
+                    // turn, fills across its own sung span, and its pen mark writes as it lands —
+                    // the card moves with the words, not once per line.
+                    for (word in merged.words) {
+                        if (word.charStart >= word.charEnd || word.charEnd > merged.fullText.length) continue
+                        val appear = PosterVideo.wordAppear(timed, word.startMs)
+                        if (appear <= 0f) continue
+                        val prog = PosterVideo.wordReveal(timed, word.startMs, word.endMs)
+                        val firstBox = res.getBoundingBox(word.charStart)
+                        val lastBox = res.getBoundingBox(word.charEnd - 1)
+                        val firstLine = res.getLineForOffset(word.charStart)
+                        val lastLine = res.getLineForOffset(word.charEnd - 1)
+                        val left = minOf(firstBox.left, lastBox.left)
+                        val right = maxOf(firstBox.right, lastBox.right)
+                        val top = res.getLineTop(firstLine) - em * 0.2f
+                        val bottom = res.getLineBottom(lastLine) + em * 0.25f
+                        // The dim ink rises into place; by the time the fill starts, it is at rest.
+                        val dy = (1f - appear) * (1f - appear) * em * 0.3f
+                        translate(top = dy) {
+                            clipRect(left - 2f, top, right + 2f, bottom) {
+                                drawText(res, color = textColor.copy(alpha = 0.34f * appear))
+                            }
+                        }
+                        if (prog > 0f) {
+                            val span = (right - left).coerceAtLeast(1f)
+                            val edgeX = left + span * prog
+                            clipRect(left - 2f, top, (edgeX + 2f).coerceAtMost(right + 4f), bottom) {
+                                drawText(res, color = textColor)
+                            }
+                        }
                     }
-                    drawText(res, color = textColor.copy(alpha = 0.34f))
-                    if (lineProg > 0f) {
-                        val feather = em * 0.9f
-                        for (row in 0 until res.lineCount) {
-                            val rLeft = res.getLineLeft(row)
-                            val rRight = res.getLineRight(row)
-                            val rTop = res.getLineTop(row) - em * 0.15f
-                            val rBot = res.getLineBottom(row) + em * 0.2f
-                            val rowSpan = (rRight - rLeft).coerceAtLeast(1f)
-                            val rowStart = row.toFloat() / res.lineCount
-                            val rowEnd = (row + 1).toFloat() / res.lineCount
-                            val rowProg = ((lineProg - rowStart) / (rowEnd - rowStart)).coerceIn(0f, 1f)
-                            if (rowProg <= 0f) continue
-                            val edgeX = rLeft + (rowSpan + feather) * rowProg
-                            val brush = Brush.horizontalGradient(
-                                0f to textColor,
-                                0.82f to textColor,
-                                1f to textColor.copy(alpha = 0.34f),
-                                startX = (rLeft - 2f),
-                                endX = edgeX.coerceAtLeast(rLeft + 1f),
-                            )
-                            clipRect(rLeft - 2f, rTop, (edgeX + 2f).coerceAtMost(rRight + 4f), rBot) {
-                                drawText(res, brush = brush)
+                } else {
+                    // The image is drawn whole; the GIF sweeps across the line's own loop.
+                    val lineProg = if (animProgress != null) {
+                        val lineStartFrac = (lineWordOffset.toFloat() / totalWords) * 0.78f
+                        val lineEndFrac = ((lineWordOffset + merged.words.size).toFloat() / totalWords) * 0.78f
+                        if (lineEndFrac > lineStartFrac) {
+                            ((animProgress - lineStartFrac) / (lineEndFrac - lineStartFrac)).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+                    } else {
+                        null
+                    }
+
+                    if (lineProg == null) {
+                        drawText(res, color = textColor)
+                    } else {
+                        drawText(res, color = textColor.copy(alpha = 0.34f))
+                        if (lineProg > 0f) {
+                            for (row in 0 until res.lineCount) {
+                                val rLeft = res.getLineLeft(row)
+                                val rRight = res.getLineRight(row)
+                                val rTop = res.getLineTop(row) - em * 0.15f
+                                val rBot = res.getLineBottom(row) + em * 0.2f
+                                val rowSpan = (rRight - rLeft).coerceAtLeast(1f)
+                                val rowStart = row.toFloat() / res.lineCount
+                                val rowEnd = (row + 1).toFloat() / res.lineCount
+                                val rowProg = ((lineProg - rowStart) / (rowEnd - rowStart)).coerceIn(0f, 1f)
+                                if (rowProg <= 0f) continue
+                                val edgeX = rLeft + rowSpan * rowProg
+                                clipRect(rLeft - 2f, rTop, (edgeX + 2f).coerceAtMost(rRight + 4f), rBot) {
+                                    drawText(res, color = textColor)
+                                }
                             }
                         }
                     }
@@ -1058,6 +1203,7 @@ private fun PosterTextLine(
 @Composable
 private fun StudioControls(
     format: PosterFormat,
+    formatOptions: List<PosterFormat>,
     onFormat: (PosterFormat) -> Unit,
     theme: PosterTheme,
     onTheme: (PosterTheme) -> Unit,
@@ -1083,7 +1229,7 @@ private fun StudioControls(
         Column(verticalArrangement = Arrangement.spacedBy(Space.step1), modifier = Modifier.weight(1f)) {
             Text("Format", style = MaterialTheme.typography.labelMedium, color = ValenColors.Text2)
             SegmentedFilter(
-                options = PosterFormat.entries,
+                options = formatOptions,
                 selected = format,
                 onSelect = onFormat,
                 label = { it.label },
@@ -1302,13 +1448,23 @@ private fun ExportActionBar(
             modifier = Modifier.fillMaxWidth(),
         ) {
             QuietButton(
-                label = if (busy) "Working…" else if (format == PosterFormat.GIF) "Copy GIF" else "Copy image",
+                label = when {
+                    busy -> "Working…"
+                    format == PosterFormat.GIF -> "Copy GIF"
+                    format == PosterFormat.VIDEO -> "Copy video"
+                    else -> "Copy image"
+                },
                 icon = Icons.Rounded.ContentCopy,
                 onClick = onCopy,
                 modifier = Modifier.weight(1f),
             )
             PrimaryButton(
-                label = if (busy) "Saving…" else if (format == PosterFormat.GIF) "Save GIF" else "Save PNG",
+                label = when {
+                    busy -> "Saving…"
+                    format == PosterFormat.GIF -> "Save GIF"
+                    format == PosterFormat.VIDEO -> "Save video"
+                    else -> "Save PNG"
+                },
                 icon = Icons.Rounded.Download,
                 onClick = onDownload,
                 modifier = Modifier.weight(1f),
@@ -1322,4 +1478,52 @@ private fun ExportActionBar(
             }
         }
     }
+}
+
+private fun posterPreviewCaption(format: PosterFormat): String = when (format) {
+    PosterFormat.GIF -> "Looping preview · Tap any word to mark it"
+    PosterFormat.VIDEO -> "Looping preview, timed to the song · Tap any word to mark it"
+    PosterFormat.IMAGE -> "Tap any word to mark it"
+}
+
+/**
+ * The format the studio opens on. Only the desktop's `--screenshot` pass asks: `VALEN_CAPTURE_POSTER`
+ * as `video` or `gif` opens the studio on that format, so a video poster can be looked at without a
+ * hand at the mouse. Unset, the studio opens on the image, as it always did.
+ */
+private fun capturePosterFormat(): PosterFormat = when (System.getenv("VALEN_CAPTURE_POSTER")?.lowercase()) {
+    "video" -> PosterFormat.VIDEO
+    "gif" -> PosterFormat.GIF
+    else -> PosterFormat.IMAGE
+}
+
+/**
+ * The song's audio for a video poster: the file this device keeps for it, fetched by itself when it
+ * is not kept yet (the song menu's Download, by another door). Null when nothing can be kept of it
+ * — no downloadable copy, a refusal, or a wait that never ends.
+ */
+private suspend fun awaitSongAudio(
+    shelf: OfflineShelf,
+    track: Track,
+    onStatus: (String) -> Unit,
+): String? {
+    shelf.fileFor(track)?.let { return it }
+    onStatus("Fetching the song's audio…")
+    shelf.keepSong(track)
+    var seenWorking = false
+    val deadline = System.currentTimeMillis() + 180_000L
+    while (System.currentTimeMillis() < deadline) {
+        delay(400)
+        shelf.fileFor(track)?.let { return it }
+        val state = shelf.state.value
+        if (track.key in state.unavailable) return null
+        val working = track.key in state.fetching || track.key in state.waiting || track.key in state.singles
+        if (working) {
+            seenWorking = true
+        } else if (seenWorking) {
+            // It was being fetched and is no longer, with no file to show for it.
+            return null
+        }
+    }
+    return null
 }

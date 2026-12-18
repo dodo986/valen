@@ -149,4 +149,15 @@ class AnimationTimingTest {
         assertEquals(marks.map { it.kind to it.startMs }, markWords(animated, seed).flatten().filterNotNull().map { it.kind to it.startMs })
         assertTrue(markWords(source, seed).flatten().isEmpty())
     }
+
+    @Test
+    fun `line-timed lyrics reach the poster merge with their words and pen marks`() {
+        val source = Lyrics(listOf(LyricLine(1_000, 4_000, "lanterns shimmer softly")), LyricsTiming.Lines, "test")
+        val animated = source.withAnimationTiming()
+        val seed = (0..100).first { markWords(animated, it).flatten().any { mark -> mark != null } }
+        val lineMarks = markWords(animated, seed).first()
+        val merged = mergeLyricWords(0, animated.lines.single(), lineMarks, emptyMap(), showMarks = true)
+        assertTrue(merged.words.isNotEmpty(), "the estimated words should reach the poster")
+        assertTrue(merged.words.any { it.scribble != null }, "the poster should get the pen marks")
+    }
 }

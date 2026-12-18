@@ -10,9 +10,13 @@
 - [ ] Better UI/UX and animations.
 - [ ] Ad blocker for Spotify.
 - [ ] Look for bugs in the backend.
+- [ ] Video lyric posters on Android: a phone has no FFmpeg and no encoder of its own yet, so the
+      studio offers no Video format there (the desktop's is pinned by `VideoEncoderTest`).
 - [x] Windows media keys / lock-screen controls (SMTC).
 
 ## Done
+- [x] Video lyric posters: the poster studio's Video format renders the timed reveal over the
+      song's own audio (kept file, fetched if need be) into one MP4 with FFmpeg.
 - [x] Prepare headless Helium for Spotify when Widevine is installed and Spotify is allowed in Helium.
 - [x] Browser sign-in finds `secret-tool` in the Nix store when it is not on PATH.
 - [x] Crossfade no longer rewinds at the end of a song (pre-armed outgoing fade, exact-trim fallback).

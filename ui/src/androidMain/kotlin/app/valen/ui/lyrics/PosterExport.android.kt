@@ -30,6 +30,9 @@ actual fun rememberPosterExporter(): PosterExporter {
 private class AndroidPosterExporter(private val context: Context) : PosterExporter {
     override val canNativeShare: Boolean = true
 
+    // A phone has no FFmpeg and no video encoder of its own yet: the studio offers no Video format.
+    override val canVideo: Boolean = false
+
     override suspend fun extractArgbPixels(bitmap: ImageBitmap): IntArray = withContext(Dispatchers.Default) {
         val androidBmp = bitmap.asAndroidBitmap()
         val software = if (androidBmp.config == Bitmap.Config.HARDWARE) {
@@ -74,6 +77,26 @@ private class AndroidPosterExporter(private val context: Context) : PosterExport
         withContext(Dispatchers.IO) {
             shareBytesUri(gifBytes, subject, fileNameBase, "gif", "image/gif")
         }
+
+    override suspend fun pngBytes(bitmap: ImageBitmap): ByteArray? = withContext(Dispatchers.IO) {
+        encodePng(bitmap)
+    }
+
+    // Never asked: `canVideo` is false, so the studio offers no video to encode here.
+    override suspend fun encodeVideoPoster(
+        frames: List<ByteArray>,
+        fps: Int,
+        window: PosterWindow,
+        audioPath: String,
+        title: String,
+        artist: String,
+    ): ByteArray? = null
+
+    override suspend fun saveVideo(videoBytes: ByteArray, fileNameBase: String): String? = null
+
+    override suspend fun copyVideo(videoBytes: ByteArray, fileNameBase: String): Boolean = false
+
+    override suspend fun shareVideo(videoBytes: ByteArray, subject: String, fileNameBase: String): Boolean = false
 
     private suspend fun copyBytesUri(bytes: ByteArray, fileNameBase: String, ext: String): Boolean {
         val uri = writeCachePosterUri(bytes, fileNameBase, ext) ?: return false

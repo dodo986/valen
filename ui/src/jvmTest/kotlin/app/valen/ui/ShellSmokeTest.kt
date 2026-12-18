@@ -2,6 +2,10 @@
 package app.valen.ui
 
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import app.valen.core.SleepTimer
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextClearance
@@ -691,6 +695,151 @@ class ShellSmokeTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(120)
+    fun `the poster studio offers a video timed to the song where FFmpeg is`() {
+        // The video format follows the machine's FFmpeg: the desktop's encoder, or nothing.
+        val hasFfmpeg = app.valen.core.Programs.findString("ffmpeg", "VALEN_FFMPEG_BIN") != null
+        val out = java.io.File("build/screens").also { it.mkdirs() }
+        for ((width, height) in listOf(1600 to 900, 390 to 844)) {
+            inApp(width, height, lyrics = wordsForEverySong) { coordinator, _ ->
+                val track = runBlocking { coordinator.unifiedSearch("warm up").tracks.first() }
+                // The studio on its own: how the song menu reaches it is an older test's, and the
+                // glass over the whole playing stage turns every frame of it into a software render.
+                // On Valen's black page, as it is there.
+                setContent {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(app.valen.ui.theme.ValenColors.Background),
+                    ) {
+                        app.valen.ui.lyrics.LyricsShareSheet(track, coordinator, onClose = {})
+                    }
+                }
+                settle(700)
+                onNodeWithText("Poster").assertExists()
+                val videoOn = onAllNodesWithText("Video").fetchSemanticsNodes().isNotEmpty()
+                assertEquals(hasFfmpeg, videoOn, "the Video segment follows the machine's FFmpeg")
+                if (videoOn) {
+                    onNodeWithText("Video").performClick()
+                    // The preview runs on the song's clock: a few frames are all the assert needs.
+                    repeat(3) { mainClock.advanceTimeByFrame() }
+                    onNodeWithText("timed to the song", substring = true).assertExists()
+                    onNodeWithText("Save video").assertExists()
+                    // Into the window a step at a time (the loop clamps each frame's song time,
+                    // and the test clock's frames are sparse), so the shot has words landing.
+                    repeat(30) { mainClock.advanceTimeByFrame() }
+                    javax.imageio.ImageIO.write(onRoot().captureToImage().toAwtImage(), "png",
+                        java.io.File(out, "poster-video-${width}x$height.png"))
+                }
+                // Back to the image: the plain caption and the plain button.
+                onNodeWithText("Image").performClick()
+                repeat(3) { mainClock.advanceTimeByFrame() }
+                onNodeWithText("Tap any word to mark it").assertExists()
+                onNodeWithText("Save PNG").assertExists()
+            }
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(180)
+    fun `the poster studio saves a video with the song's own audio`() {
+        val ffmpeg = app.valen.core.Programs.findString("ffmpeg", "VALEN_FFMPEG_BIN")
+        org.junit.jupiter.api.Assumptions.assumeTrue(ffmpeg != null, "needs FFmpeg")
+        val ffprobe = app.valen.core.Programs.findString("ffprobe", "VALEN_FFPROBE_BIN")
+        val dir = java.io.File("build/poster-video-export").apply { deleteRecursively(); mkdirs() }
+        val home = java.io.File(dir, "home").apply { mkdirs() }
+        // The song's kept audio: a short tone as a plain WAV, cut by FFmpeg like any song.
+        val audio = java.io.File(dir, "song.wav").also { writeToneWav(it, seconds = 3) }
+        val shelf = FakeShelf().apply { keptFile = audio.absolutePath }
+        // One short line: a 0 → 2.1 s window (32 frames), so the export is real but quick.
+        val shortLyrics = app.valen.core.LyricsBook(
+            listOf(
+                object : app.valen.core.LyricsSource {
+                    override val name = "test"
+                    override suspend fun find(query: app.valen.core.LyricsQuery) =
+                        app.valen.core.LyricsFormats.parse(
+                            "[00:00.20]<00:00.20>chalk <00:00.50>on <00:00.70>wall<00:00.90>",
+                            "lrc", "test",
+                        )
+                },
+            ),
+        )
+        // The save goes to the user's Pictures; point it at a scratch home for the test.
+        val oldHome = System.getProperty("user.home")
+        System.setProperty("user.home", home.absolutePath)
+        try {
+            inApp(1600, 900, lyrics = shortLyrics, offline = shelf) { coordinator, _ ->
+                val track = runBlocking { coordinator.unifiedSearch("warm up").tracks.first() }
+                setContent {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(app.valen.ui.theme.ValenColors.Background),
+                    ) {
+                        app.valen.ui.lyrics.LyricsShareSheet(track, coordinator, onClose = {})
+                    }
+                }
+                settle(700)
+                onNodeWithText("Video").performClick()
+                repeat(3) { mainClock.advanceTimeByFrame() }
+                onNodeWithText("Save video").performClick()
+                val savedDir = java.io.File(home, "Pictures/Valen")
+                var saved: java.io.File? = null
+                val deadline = System.nanoTime() + 90_000_000_000L
+                while (System.nanoTime() < deadline && saved == null) {
+                    mainClock.advanceTimeBy(50)
+                    Thread.sleep(15)
+                    saved = savedDir.listFiles()?.firstOrNull { it.extension == "mp4" && it.length() > 0 }
+                }
+                assertTrue(saved != null, "the studio did not save a video in 90 s")
+                val file = saved!!
+                assertTrue(file.length() > 4 * 1024, "the saved video is implausibly small: ${file.length()} bytes")
+                if (ffprobe != null) {
+                    val probe = ProcessBuilder(
+                        ffprobe, "-v", "error",
+                        "-show_entries", "format=duration:format_tags=title,artist:stream=codec_type,codec_name",
+                        "-of", "default=nw=1", file.absolutePath,
+                    ).start()
+                    val text = probe.inputStream.bufferedReader().readText()
+                    probe.errorStream.bufferedReader().readText()
+                    probe.waitFor()
+                    assertTrue("codec_name=h264" in text, text)
+                    assertTrue("codec_name=aac" in text, text)
+                    assertTrue("title=" in text, text)
+                    val duration = Regex("duration=([0-9.]+)").find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+                    assertTrue(duration != null && duration in 1.8..2.4, "the video ran ${duration}s, wanted ~2.1 s")
+                }
+            }
+        } finally {
+            System.setProperty("user.home", oldHome)
+        }
+    }
+
+    /** A mono 16-bit PCM WAV of a quiet tone, enough for FFmpeg to cut and encode. */
+    private fun writeToneWav(file: java.io.File, seconds: Int, rate: Int = 44_100) {
+        val samples = rate * seconds
+        val pcm = ByteArray(samples * 2)
+        for (i in 0 until samples) {
+            val v = (Math.sin(2.0 * Math.PI * 330.0 * i / rate) * 8_000).toInt()
+            pcm[i * 2] = (v and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        java.io.DataOutputStream(file.outputStream().buffered()).use { out ->
+            fun le32(v: Int) {
+                out.write(v and 0xFF); out.write((v shr 8) and 0xFF)
+                out.write((v shr 16) and 0xFF); out.write((v shr 24) and 0xFF)
+            }
+            fun le16(v: Int) {
+                out.write(v and 0xFF); out.write((v shr 8) and 0xFF)
+            }
+            out.writeBytes("RIFF"); le32(36 + pcm.size); out.writeBytes("WAVE")
+            out.writeBytes("fmt "); le32(16); le16(1); le16(1); le32(rate)
+            le32(rate * 2); le16(2); le16(16)
+            out.writeBytes("data"); le32(pcm.size); out.write(pcm)
+        }
+    }
+
+    @Test
     @org.junit.jupiter.api.Timeout(240)
     fun `your week is put on home from settings, told with its songs, and gives the player back`() {
         val out = java.io.File("build/screens").also { it.mkdirs() }
@@ -742,8 +891,10 @@ class ShellSmokeTest {
     /** A shelf that only remembers what it was asked to keep. */
     private class FakeShelf : app.valen.core.OfflineShelf {
         val keptLists = mutableListOf<String>()
+        /** The file a kept song resolves to, for the tests that need real bytes behind it. */
+        var keptFile: String? = null
         override val state = MutableStateFlow(app.valen.core.OfflineState())
-        override fun fileFor(track: Track): String? = null
+        override fun fileFor(track: Track): String? = keptFile
         override fun keep(playlist: app.valen.core.Playlist) {
             keptLists += playlist.id
             state.value = app.valen.core.OfflineState(

@@ -27,6 +27,9 @@ actual fun rememberPosterExporter(): PosterExporter = remember { JvmPosterExport
 private class JvmPosterExporter : PosterExporter {
     override val canNativeShare: Boolean = false
 
+    /** A video poster is FFmpeg's: this machine's, or the one bundled beside a Windows install. */
+    override val canVideo: Boolean by lazy { VideoEncoder.ffmpeg() != null }
+
     override suspend fun extractArgbPixels(bitmap: ImageBitmap): IntArray =
         IntArray(bitmap.width * bitmap.height).also { bitmap.readPixels(it) }
 
@@ -52,29 +55,91 @@ private class JvmPosterExporter : PosterExporter {
 
     override suspend fun shareImage(bitmap: ImageBitmap, subject: String, fileNameBase: String): Boolean = false
 
-    override suspend fun copyGif(gifBytes: ByteArray, fileNameBase: String): Boolean = withContext(Dispatchers.IO) {
-        val dir = clipboardCacheDir()
-        val cachedFile = File(dir, "$fileNameBase-${System.currentTimeMillis()}.gif")
-        val written = runCatching { cachedFile.writeBytes(gifBytes); true }.getOrDefault(false)
-        if (!written) return@withContext false
-        val uriList = "${cachedFile.toURI().toASCIIString()}\r\n".toByteArray(Charsets.UTF_8)
-        if (copyViaLinuxClipboard(uriList, "text/uri-list")) return@withContext true
-        runCatching {
-            Toolkit.getDefaultToolkit().systemClipboard.setContents(FileListTransferable(listOf(cachedFile)), null)
-            true
-        }.getOrDefault(false)
-    }
+    override suspend fun copyGif(gifBytes: ByteArray, fileNameBase: String): Boolean =
+        copyCachedFile(gifBytes, fileNameBase, "gif")
 
-    override suspend fun saveGif(gifBytes: ByteArray, fileNameBase: String): String? = withContext(Dispatchers.IO) {
-        val dir = posterDir()
-        val file = uniqueFile(dir, fileNameBase, "gif")
+    override suspend fun saveGif(gifBytes: ByteArray, fileNameBase: String): String? =
+        saveCachedFile(gifBytes, fileNameBase, "gif")
+
+    override suspend fun shareGif(gifBytes: ByteArray, subject: String, fileNameBase: String): Boolean = false
+
+    override suspend fun pngBytes(bitmap: ImageBitmap): ByteArray? = withContext(Dispatchers.IO) {
         runCatching {
-            file.writeBytes(gifBytes)
-            shortFolder(file.absolutePath)
+            Image.makeFromBitmap(bitmap.asSkiaBitmap()).encodeToData(EncodedImageFormat.PNG)?.bytes
         }.getOrNull()
     }
 
-    override suspend fun shareGif(gifBytes: ByteArray, subject: String, fileNameBase: String): Boolean = false
+    override suspend fun encodeVideoPoster(
+        frames: List<ByteArray>,
+        fps: Int,
+        window: PosterWindow,
+        audioPath: String,
+        title: String,
+        artist: String,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val ffmpeg = VideoEncoder.ffmpeg() ?: return@withContext null
+        val audio = File(audioPath).takeIf { it.isFile } ?: return@withContext null
+        if (frames.isEmpty()) return@withContext null
+        val dir = runCatching { java.nio.file.Files.createTempDirectory("valen-video").toFile() }.getOrNull()
+            ?: return@withContext null
+        try {
+            frames.forEachIndexed { i, png ->
+                File(dir, String.format(java.util.Locale.ROOT, "frame-%04d.png", i)).writeBytes(png)
+            }
+            val out = File(dir, "poster.mp4")
+            val ok = VideoEncoder.run(
+                VideoEncoder.command(
+                    ffmpeg = ffmpeg,
+                    framePattern = File(dir, "frame-%04d.png").absolutePath,
+                    fps = fps,
+                    audio = audio.absolutePath,
+                    window = window,
+                    title = title,
+                    artist = artist,
+                    out = out.absolutePath,
+                ),
+                out,
+            ) { log -> System.err.println("valen: video poster encoder said: $log") }
+            if (!ok) null else out.readBytes()
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    override suspend fun saveVideo(videoBytes: ByteArray, fileNameBase: String): String? =
+        saveCachedFile(videoBytes, fileNameBase, "mp4")
+
+    override suspend fun copyVideo(videoBytes: ByteArray, fileNameBase: String): Boolean =
+        copyCachedFile(videoBytes, fileNameBase, "mp4")
+
+    override suspend fun shareVideo(videoBytes: ByteArray, subject: String, fileNameBase: String): Boolean = false
+
+    /** The file on the clipboard: its address as a URI list, or the file itself where that fails. */
+    private suspend fun copyCachedFile(bytes: ByteArray, fileNameBase: String, ext: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val dir = clipboardCacheDir()
+            val cachedFile = File(dir, "$fileNameBase-${System.currentTimeMillis()}.$ext")
+            val written = runCatching { cachedFile.writeBytes(bytes); true }.getOrDefault(false)
+            if (!written) return@withContext false
+            val uriList = "${cachedFile.toURI().toASCIIString()}\r\n".toByteArray(Charsets.UTF_8)
+            if (copyViaLinuxClipboard(uriList, "text/uri-list")) return@withContext true
+            runCatching {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(FileListTransferable(listOf(cachedFile)), null)
+                true
+            }.getOrDefault(false)
+        }
+
+    private suspend fun saveCachedFile(bytes: ByteArray, fileNameBase: String, ext: String): String? =
+        withContext(Dispatchers.IO) {
+            val dir = posterDir()
+            val file = uniqueFile(dir, fileNameBase, ext)
+            runCatching {
+                file.writeBytes(bytes)
+                shortFolder(file.absolutePath)
+            }.getOrNull()
+        }
 
     private fun clipboardCacheDir(): File {
         val home = System.getProperty("user.home").orEmpty().ifBlank { "." }
