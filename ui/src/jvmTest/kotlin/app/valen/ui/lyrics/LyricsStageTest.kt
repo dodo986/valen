@@ -107,6 +107,21 @@ class LyricsStageTest {
     }
 
     @Test
+    fun `a paused stage dies to a flat muted tone and comes back without moving`() {
+        assertEquals(1f, LyricsUnlit.live(0f))
+        assertEquals(1f, LyricsUnlit.alpha(0f), 0.0001f, "playing keeps the words' full tone")
+        assertEquals(0f, LyricsUnlit.tint(0f, 0f), 0.0001f)
+        assertTrue(LyricsUnlit.alpha(0.5f) in Motion.LyricPausedDim..1f)
+        assertTrue(LyricsUnlit.alpha(0.5f) > LyricsUnlit.alpha(1f))
+
+        assertEquals(0f, LyricsUnlit.live(1f), 0.0001f, "the light, glint, ink and marks all go out")
+        assertEquals(Motion.LyricPausedDim, LyricsUnlit.alpha(1f), 0.0001f)
+        val tinted = LyricsUnlit.tint(1f, 0f)
+        assertEquals(Motion.LyricPausedTint, tinted, 0.0001f)
+        assertTrue(LyricsUnlit.tint(1f, 0.2f) > 0.2f, "depth tint stays and deepens")
+    }
+
+    @Test
     fun `without a blur the recede leans on opacity and tone, and blur is only spent near the song`() {
         val focus = LyricsDepth.focus(4)
         assertTrue(LyricsDepth.alpha(focus, blur = false) < LyricsDepth.alpha(focus, blur = true), "no blur, deeper recede")

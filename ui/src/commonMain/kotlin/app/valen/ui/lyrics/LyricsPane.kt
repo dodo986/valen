@@ -3,6 +3,7 @@ package app.valen.ui.lyrics
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -252,6 +253,17 @@ private fun TimedLyrics(
 
     val style = if (compact) LyricType.lineCompact else LyricType.line
     val backingStyle = if (compact) LyricType.backingCompact else LyricType.backing
+    // While the song is paused the whole stage dies down together: the words keep their place
+    // and their clock, and their life goes out over the lights-down time.
+    val unlit = animateFloatAsState(
+        targetValue = if (playing) 0f else 1f,
+        animationSpec = when {
+            soft -> Motion.soft()
+            playing -> tween(Motion.LightsUpMs, easing = Motion.Enter)
+            else -> tween(Motion.LightsDownMs, easing = Motion.Standard)
+        },
+        label = "lyricsUnlit",
+    )
     val voices = lyrics.voices
     val gap = if (compact) Space.step4 else Space.step5
     val density = LocalDensity.current
@@ -372,10 +384,11 @@ private fun TimedLyrics(
                                     soft = soft,
                                     depth = level,
                                     blur = blurOn,
+                                    unlit = unlit,
                                     onTap = onLineTap,
                                 )
                             }
-                            is Row.Gap -> Breaths(row, phase, clock, style, soft, level, blurOn)
+                            is Row.Gap -> Breaths(row, phase, clock, style, soft, level, blurOn, unlit)
                             is Row.Credit -> LyricsCredit(
                                 source = row.source,
                                 url = row.url,
@@ -442,6 +455,8 @@ private fun LineRow(
     depth: State<Float>,
     /** Whether the platform blurs a line's layer at all (see [LyricsDepth.alpha]). */
     blur: Boolean,
+    /** How far the stage's lights are down while paused; read in the draw. */
+    unlit: State<Float>,
     onTap: (Long) -> Unit,
 ) {
     // A line comes forward as it is sung and sits back once it is over; softened settings take the
@@ -504,6 +519,7 @@ private fun LineRow(
                     field = true,
                     depth = depth,
                     blur = blur,
+                    unlit = unlit,
                 )
             }
             val backing = line.backingText
@@ -523,6 +539,7 @@ private fun LineRow(
                     depth = depth,
                     blur = blur,
                     modifier = Modifier.padding(top = Space.step1),
+                    unlit = unlit,
                 )
             }
             if (!translation.isNullOrBlank() && translation != line.text) {
@@ -531,7 +548,9 @@ private fun LineRow(
                     style = MaterialTheme.typography.bodyMedium,
                     color = ValenColors.Text2.copy(alpha = if (phase == LinePhase.Sung) 0.92f else 0.58f),
                     textAlign = align,
-                    modifier = Modifier.padding(top = 3.dp),
+                    modifier = Modifier
+                        .padding(top = 3.dp)
+                        .graphicsLayer { alpha = LyricsUnlit.alpha(unlit.value) },
                 )
             }
         }
@@ -555,6 +574,8 @@ private fun Breaths(
     /** How near the song this pause stands; read in the draw. */
     depth: State<Float>,
     blur: Boolean,
+    /** How far the stage's lights are down while paused; read in the draw. */
+    unlit: State<Float>,
 ) {
     val shown = phase == LinePhase.Sung
     val open = remember { Animatable(if (shown) 1f else 0f) }
@@ -587,7 +608,10 @@ private fun Breaths(
             },
     ) {
         if (open.value <= 0.01f) return@Canvas
-        val alpha = LyricsDepth.alpha(depth.value, blur) * open.value
+        val paused = unlit.value
+        val live = LyricsUnlit.live(paused)
+        if (live <= 0.01f) return@Canvas
+        val alpha = LyricsDepth.alpha(depth.value, blur) * open.value * LyricsUnlit.alpha(paused) * live
         val t = if (shown) clock.longValue else gap.endMs
         val g = ((t - gap.startMs).toFloat() / (gap.endMs - gap.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
         val leaving = ((t - (gap.endMs - BREATH_OUT_MS)).toFloat() / BREATH_OUT_MS).coerceIn(0f, 1f)

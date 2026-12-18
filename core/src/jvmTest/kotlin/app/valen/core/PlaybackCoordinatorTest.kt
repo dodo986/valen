@@ -99,6 +99,26 @@ class PlaybackCoordinatorTest {
     }
 
     @Test
+    fun `previous back from a stage swipe moves on even when this song has barely started`() = runTest {
+        val spotify = FakeProvider(ProviderId.SPOTIFY)
+        val coordinator = PlaybackCoordinator(listOf(spotify), backgroundScope, settings())
+        val a = track(ProviderId.SPOTIFY, "a")
+        val b = track(ProviderId.SPOTIFY, "b")
+        coordinator.play(b, listOf(a, b))
+        spotify.player.value = spotify.player.value?.copy(positionMs = 20_000L)
+        testScheduler.advanceTimeBy(300)
+
+        // The transport's back, well into a song, restarts it.
+        coordinator.previous()
+        assertEquals(1, coordinator.index.value)
+
+        // The stage's sideways swipe asks for the previous song itself, wherever this one is.
+        coordinator.previous(force = true)
+        assertEquals(0, coordinator.index.value)
+        assertEquals(a, spotify.played)
+    }
+
+    @Test
     fun `with keep playing off, the last track pauses instead of wrapping when it ends`() = runTest {
         val spotify = FakeProvider(ProviderId.SPOTIFY)
         val coordinator = PlaybackCoordinator(listOf(spotify), backgroundScope, settings())

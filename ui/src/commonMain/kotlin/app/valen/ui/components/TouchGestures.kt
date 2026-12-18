@@ -73,7 +73,6 @@ data class StageGestureFeedback(
 
 @Stable
 class StageGestureState {
-    val offsetX = Animatable(0f)
     val offsetY = Animatable(0f)
     var feedback by mutableStateOf<StageGestureFeedback?>(null)
         private set
@@ -101,24 +100,19 @@ fun rememberStageGestureState(): StageGestureState {
     return state
 }
 
-private enum class DragAxis { NONE, HORIZONTAL, VERTICAL }
-
 /**
  * Poweramp-inspired stage gestures for Now Playing:
- * - Directional-locked swipe left/right: Next / Previous track with live drag follow
  * - Swipe down: Dismiss Now Playing (when [canDismiss])
  * - Swipe up: Open Queue (when [canOpenQueue])
  * - 3-zone double-tap: left third `-10s`, center `Play/Pause`, right third `+10s`
+ *
+ * Horizontal drags are left to the stage's pager ([StageSlide]), which slides the songs sideways.
  */
 fun Modifier.powerampStageGestures(
     state: StageGestureState,
-    canNext: Boolean,
-    canPrevious: Boolean,
     canDismiss: Boolean,
     canOpenQueue: Boolean,
     isPlaying: Boolean,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
     onDismiss: () -> Unit,
     onOpenQueue: () -> Unit,
     onSeekBy: (Long) -> Unit,
@@ -132,13 +126,9 @@ fun Modifier.powerampStageGestures(
     val queueThresholdPx = with(density) { 64.dp.toPx() }
     val maxUpPullPx = with(density) { 48.dp.toPx() }
 
-    val cCanNext by rememberUpdatedState(canNext)
-    val cCanPrev by rememberUpdatedState(canPrevious)
     val cCanDismiss by rememberUpdatedState(canDismiss)
     val cCanQueue by rememberUpdatedState(canOpenQueue)
     val cPlaying by rememberUpdatedState(isPlaying)
-    val cOnNext by rememberUpdatedState(onNext)
-    val cOnPrev by rememberUpdatedState(onPrevious)
     val cOnDismiss by rememberUpdatedState(onDismiss)
     val cOnQueue by rememberUpdatedState(onOpenQueue)
     val cOnSeekBy by rememberUpdatedState(onSeekBy)
@@ -182,7 +172,7 @@ fun Modifier.powerampStageGestures(
 
                 val tracker = VelocityTracker()
                 tracker.addPosition(down.uptimeMillis, down.position)
-                var axis = DragAxis.NONE
+                var vertical = false
                 var totalX = 0f
                 var totalY = 0f
                 var lastPos = down.position
@@ -191,7 +181,7 @@ fun Modifier.powerampStageGestures(
                     val event = awaitPointerEvent(PointerEventPass.Main)
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) break
-                    if (change.isConsumed && axis == DragAxis.NONE) break
+                    if (change.isConsumed && !vertical) break
 
                     val dx = change.position.x - lastPos.x
                     val dy = change.position.y - lastPos.y
@@ -200,22 +190,15 @@ fun Modifier.powerampStageGestures(
                     totalY += dy
                     tracker.addPosition(change.uptimeMillis, change.position)
 
-                    if (axis == DragAxis.NONE) {
+                    if (!vertical) {
                         val ax = abs(totalX)
                         val ay = abs(totalY)
-                        if (ax > slop && ax > ay * 1.15f) {
-                            axis = DragAxis.HORIZONTAL
-                        } else if (ay > slop && ay > ax * 1.15f) {
-                            axis = DragAxis.VERTICAL
-                        }
+                        // A sideways pull belongs to the stage pager, not to dismiss or queue.
+                        if (ax > slop && ax > ay * 1.15f) break
+                        if (ay > slop && ay > ax * 1.15f) vertical = true
                     }
 
-                    if (axis == DragAxis.HORIZONTAL) {
-                        change.consume()
-                        val allowed = (totalX < 0f && cCanNext) || (totalX > 0f && cCanPrev)
-                        val scaled = if (allowed) totalX * 0.85f else totalX * 0.2f
-                        scope.launch { state.offsetX.snapTo(scaled) }
-                    } else if (axis == DragAxis.VERTICAL) {
+                    if (vertical) {
                         val wantsDown = totalY > 0f && cCanDismiss
                         val wantsUp = totalY < 0f && cCanQueue
                         if (wantsDown || wantsUp) {
@@ -230,83 +213,37 @@ fun Modifier.powerampStageGestures(
                     }
                 }
 
+                if (!vertical) return@awaitEachGesture
                 val v = tracker.calculateVelocity()
-                when (axis) {
-                    DragAxis.HORIZONTAL -> {
-                        val width = size.width.toFloat().coerceAtLeast(1f)
-                        val x = state.offsetX.value
-                        val goNext = cCanNext && (x < -width * 0.24f || v.x < -750f)
-                        val goPrev = cCanPrev && (x > width * 0.24f || v.x > 750f)
-                        if (goNext) {
-                            cOnNext()
-                            state.emit(StageFeedbackKind.NEXT, "Next")
-                        } else if (goPrev) {
-                            cOnPrev()
-                            state.emit(StageFeedbackKind.PREVIOUS, "Previous")
-                        }
-                        scope.launch { state.offsetX.animateTo(0f, Motion.standard()) }
-                    }
-                    DragAxis.VERTICAL -> {
-                        val y = state.offsetY.value
-                        val dismiss = cCanDismiss && (y > dismissThresholdPx || v.y > 850f)
-                        val openQueue = cCanQueue && (y < -queueThresholdPx * 0.55f || v.y < -800f)
-                        if (dismiss) {
-                            scope.launch { state.offsetY.snapTo(0f) }
-                            cOnDismiss()
-                        } else if (openQueue) {
-                            cOnQueue()
-                            scope.launch { state.offsetY.animateTo(0f, Motion.standard()) }
-                        } else {
-                            scope.launch { state.offsetY.animateTo(0f, Motion.standard()) }
-                        }
-                    }
-                    DragAxis.NONE -> Unit
+                val y = state.offsetY.value
+                val dismiss = cCanDismiss && (y > dismissThresholdPx || v.y > 850f)
+                val openQueue = cCanQueue && (y < -queueThresholdPx * 0.55f || v.y < -800f)
+                if (dismiss) {
+                    scope.launch { state.offsetY.snapTo(0f) }
+                    cOnDismiss()
+                } else if (openQueue) {
+                    cOnQueue()
+                    scope.launch { state.offsetY.animateTo(0f, Motion.standard()) }
+                } else {
+                    scope.launch { state.offsetY.animateTo(0f, Motion.standard()) }
                 }
             }
         }
 }
 
 /**
- * Renders subtle liquid-glass directional peek indicators and transient double-tap badges over the
- * Now Playing stage.
+ * Renders the queue peek and transient double-tap badges over the Now Playing stage. The sideways
+ * slide is the stage's own cover pager (`StageSlide`).
  */
 @Composable
 fun StageGestureOverlay(
     state: StageGestureState,
     modifier: Modifier = Modifier,
 ) {
-    val ox = state.offsetX.value
     val oy = state.offsetY.value
     val feedback = state.feedback
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Horizontal skip peek (left / right edge)
-        if (abs(ox) > 12f) {
-            val isNext = ox < 0f
-            val progress = (abs(ox) / 140f).coerceIn(0f, 1f)
-            Box(
-                modifier = Modifier
-                    .align(if (isNext) Alignment.CenterEnd else Alignment.CenterStart)
-                    .padding(horizontal = Space.step4)
-                    .graphicsLayer {
-                        alpha = progress
-                        scaleX = 0.85f + 0.15f * progress
-                        scaleY = 0.85f + 0.15f * progress
-                    }
-                    .clip(Radii.pillShape)
-                    .background(Color.Black.copy(alpha = 0.52f))
-                    .border(1.dp, Color.White.copy(alpha = 0.20f), Radii.pillShape)
-                    .padding(horizontal = Space.step3, vertical = Space.step2),
-            ) {
-                Icon(
-                    imageVector = if (isNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
-                    contentDescription = null,
-                    tint = ValenColors.Text,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-
         // Upward queue peek
         if (oy < -12f) {
             val progress = (abs(oy) / 56f).coerceIn(0f, 1f)

@@ -130,10 +130,11 @@ import app.valen.ui.components.pasted
 import app.valen.ui.components.rememberInteraction
 import androidx.compose.foundation.hoverable
 import app.valen.ui.components.tilt
-import app.valen.ui.components.Posters
+import app.valen.ui.components.StageSlideCover
+import app.valen.ui.components.StageSlideState
 import app.valen.ui.components.repaintFrom
-import app.valen.ui.components.PosterEntry
-import app.valen.ui.components.rememberWentBack
+import app.valen.ui.components.rememberStageSlide
+import app.valen.ui.components.stageSlideGestures
 import app.valen.ui.components.QuietButton
 import app.valen.ui.components.SeekBar
 import app.valen.ui.components.TransportBar
@@ -202,8 +203,6 @@ fun NowPlayingScreen(
     val tones = app.valen.ui.artwork.rememberSettledTones(track?.artworkUrl)
     val spot = remember { app.valen.ui.components.RepaintSpot() }
     val next = if (index >= 0) queue.getOrNull(index + 1) else null
-    // Whether the song on show was reached by going back: the old poster then lifts off it.
-    val back = rememberWentBack(track?.key, index, queue)
     val library = playlists?.library
     val kept by remember(library) { library?.playlists ?: MutableStateFlow(emptyList<Playlist>()) }.collectAsState()
     val liked = track != null && kept.firstOrNull { it.isLiked }?.tracks?.any { it.key == track.key } == true
@@ -211,6 +210,7 @@ fun NowPlayingScreen(
     KeepScreenOn(settings.keepScreenOn)
 
     val stageGestures = rememberStageGestureState()
+    val canSkip = snapshot?.canSkip != false
     val controls = StageControls(
         onSeek = { pos -> scope.launch { coordinator.seek(pos) } },
         onSeekBy = { delta ->
@@ -222,8 +222,8 @@ fun NowPlayingScreen(
         onToggle = { scope.launch { coordinator.toggle() } },
         onNext = { scope.launch { coordinator.next() } },
         onVolume = { value -> scope.launch { coordinator.setVolume(value) } },
-        canPrevious = snapshot?.canSkip != false,
-        canNext = snapshot?.canSkip != false,
+        canPrevious = canSkip,
+        canNext = canSkip,
         canDismiss = onClose != null,
         onDismiss = { onClose?.invoke() },
         onOpenQueue = onOpenQueue,
@@ -378,9 +378,11 @@ fun NowPlayingScreen(
                     }
                 },
         ) {
-            val side = maxWidth >= 820.dp && maxWidth >= maxHeight
-            when {
-                track == null -> Box(
+            val stageWidth = maxWidth
+            val stageHeight = maxHeight
+            val side = stageWidth >= 820.dp && stageWidth >= stageHeight
+            if (track == null) {
+                Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize().padding(horizontal = chrome.gutter),
                 ) {
@@ -392,68 +394,90 @@ fun NowPlayingScreen(
                         centered = true,
                     )
                 }
-
-                side && settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE -> ImmersiveSideStage(
-                    coordinator = coordinator,
+            } else {
+                val slide: StageSlideState = rememberStageSlide(
                     track = track,
-                    snapshot = snapshot,
-                    position = position,
-                    volume = settings.volume,
-                    next = next,
-                    controls = controls,
-                    onOpenQueue = onOpenQueue,
-                    videoStream = videoStream,
-                    preferCover = preferCover,
-                    onPreferCoverChange = { preferCover = it },
-                    topInset = Space.step12,
-                    rightGutter = chrome.gutter,
+                    index = index,
+                    queue = queue,
+                    repeat = settings.repeat,
+                    canNext = canSkip,
+                    canPrevious = canSkip,
+                    playable = { coordinator.canPlayNow(it) },
+                    onNext = { scope.launch { coordinator.next() } },
+                    onPrevious = { scope.launch { coordinator.previous(force = true) } },
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .stageSlideGestures(slide),
+                ) {
+                    when {
+                        side && settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE -> ImmersiveSideStage(
+                            coordinator = coordinator,
+                            track = track,
+                            snapshot = snapshot,
+                            position = position,
+                            volume = settings.volume,
+                            next = next,
+                            controls = controls,
+                            onOpenQueue = onOpenQueue,
+                            videoStream = videoStream,
+                            preferCover = preferCover,
+                            onPreferCoverChange = { preferCover = it },
+                            topInset = Space.step12,
+                            rightGutter = chrome.gutter,
+                            slide = slide,
+                        )
 
-                side -> SideStage(
-                    coordinator = coordinator,
-                    track = track,
-                    snapshot = snapshot,
-                    position = position,
-                    volume = settings.volume,
-                    next = next,
-                    controls = controls,
-                    onOpenQueue = onOpenQueue,
-                    stageWidth = maxWidth,
-                    stageHeight = maxHeight,
-                    back = back,
-                )
+                        side -> SideStage(
+                            coordinator = coordinator,
+                            track = track,
+                            snapshot = snapshot,
+                            position = position,
+                            volume = settings.volume,
+                            next = next,
+                            controls = controls,
+                            onOpenQueue = onOpenQueue,
+                            stageWidth = stageWidth,
+                            stageHeight = stageHeight,
+                            slide = slide,
+                        )
 
-                settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE -> ImmersiveTallStage(
-                    coordinator = coordinator,
-                    track = track,
-                    snapshot = snapshot,
-                    position = position,
-                    volume = settings.volume,
-                    next = next,
-                    controls = controls,
-                    onOpenQueue = onOpenQueue,
-                    videoStream = videoStream,
-                    preferCover = preferCover,
-                    onPreferCoverChange = { preferCover = it },
-                    showVolume = !chrome.compact,
-                    topInset = if (onClose != null) Space.step12 else Space.step6,
-                )
+                        settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE -> ImmersiveTallStage(
+                            coordinator = coordinator,
+                            track = track,
+                            snapshot = snapshot,
+                            position = position,
+                            volume = settings.volume,
+                            next = next,
+                            controls = controls,
+                            onOpenQueue = onOpenQueue,
+                            videoStream = videoStream,
+                            preferCover = preferCover,
+                            onPreferCoverChange = { preferCover = it },
+                            showVolume = !chrome.compact,
+                            topInset = if (onClose != null) Space.step12 else Space.step6,
+                            slide = slide,
+                        )
 
-                else -> TallStage(
-                    coordinator = coordinator,
-                    track = track,
-                    snapshot = snapshot,
-                    position = position,
-                    volume = settings.volume,
-                    next = next,
-                    controls = controls,
-                    onOpenQueue = onOpenQueue,
-                    stageWidth = maxWidth,
-                    stageHeight = maxHeight,
-                    showVolume = !chrome.compact,
-                    topInset = if (onClose != null) Space.step12 else Space.step6,
-                    back = back,
-                )
+                        else -> TallStage(
+                            coordinator = coordinator,
+                            track = track,
+                            snapshot = snapshot,
+                            position = position,
+                            volume = settings.volume,
+                            next = next,
+                            controls = controls,
+                            onOpenQueue = onOpenQueue,
+                            stageWidth = stageWidth,
+                            stageHeight = stageHeight,
+                            showVolume = !chrome.compact,
+                            topInset = if (onClose != null) Space.step12 else Space.step6,
+                            slide = slide,
+                        )
+                    }
+                    StageGestureOverlay(state = stageGestures, modifier = Modifier.fillMaxSize())
+                }
             }
             if (track != null) {
                 val sound by coordinator.sound.collectAsState()
@@ -614,7 +638,7 @@ private fun SideStage(
     onOpenQueue: () -> Unit,
     stageWidth: Dp,
     stageHeight: Dp,
-    back: Boolean,
+    slide: StageSlideState,
 ) {
     val gutter = LocalChrome.current.gutter
     val reduced = LocalReducedMotion.current
@@ -640,14 +664,16 @@ private fun SideStage(
             .fillMaxSize()
             .padding(horizontal = gutter, vertical = Space.step8),
     ) {
-        StagePoster(
-            track = track,
-            back = back,
-            playing = snapshot?.isPlaying == true,
-            iconSize = 64.dp,
-            controls = controls,
-            modifier = Modifier.size(cover),
-        )
+        StageSlideCover(state = slide, modifier = Modifier.size(cover)) { pageTrack, active ->
+            StagePoster(
+                track = pageTrack,
+                playing = snapshot?.isPlaying == true,
+                iconSize = 64.dp,
+                controls = controls,
+                active = active,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Spacer(Modifier.width(gap))
         AnimatedContent(
             targetState = controls.lyrics,
@@ -721,7 +747,7 @@ private fun TallStage(
     stageHeight: Dp,
     showVolume: Boolean,
     topInset: Dp,
-    back: Boolean,
+    slide: StageSlideState,
 ) {
     val gutter = LocalChrome.current.gutter
     val reduced = LocalReducedMotion.current
@@ -744,7 +770,9 @@ private fun TallStage(
                         .padding(top = topInset + Space.step2, bottom = Space.step6),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        ArtworkSquare(url = track.artworkUrl, size = 56.dp, contentDescription = track.title)
+                        StageSlideCover(state = slide, modifier = Modifier.size(56.dp)) { pageTrack, _ ->
+                            ArtworkSquare(url = pageTrack.artworkUrl, size = 56.dp, contentDescription = pageTrack.title)
+                        }
                         Spacer(Modifier.width(Space.step3))
                         Column(Modifier.weight(1f)) {
                             KineticText(text = track.title, style = MaterialTheme.typography.titleLarge, color = ValenColors.Text, maxLines = 1)
@@ -789,16 +817,21 @@ private fun TallStage(
                         .heightIn(min = stageHeight)
                         .padding(top = topInset, bottom = Space.step6),
                 ) {
-                    StagePoster(
-                        track = track,
-                        back = back,
-                        playing = snapshot?.isPlaying == true,
-                        iconSize = 56.dp,
-                        controls = controls,
+                    StageSlideCover(
+                        state = slide,
                         modifier = Modifier
                             .size(cover)
                             .align(Alignment.CenterHorizontally),
-                    )
+                    ) { pageTrack, active ->
+                        StagePoster(
+                            track = pageTrack,
+                            playing = snapshot?.isPlaying == true,
+                            iconSize = 56.dp,
+                            controls = controls,
+                            active = active,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                     Spacer(Modifier.height(Space.step8))
                     StageWords(coordinator = coordinator, track = track, isPlaying = snapshot?.isPlaying == true, large = false, heart = controls.heart)
                     Spacer(Modifier.height(Space.step5))
@@ -825,16 +858,16 @@ private fun TallStage(
 
 /**
  * The stage's cover: pasted to the wall and taped, leaning toward the pointer, sitting back while
- * paused. A new song's cover is slapped on over the last one; going back lifts it off again.
+ * paused. Only this cover moves when the song changes; the rest of the stage stays put.
  */
 @Composable
 private fun StagePoster(
     track: Track,
-    back: Boolean,
     playing: Boolean,
     iconSize: Dp,
     controls: StageControls,
     modifier: Modifier = Modifier,
+    active: Boolean = true,
 ) {
     val coverSource = rememberInteraction()
     val spot = app.valen.ui.components.LocalRepaintSpot.current
@@ -846,64 +879,55 @@ private fun StagePoster(
     )
     val saturationState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (playing || reduced) 1f else 0.80f,
-        animationSpec = Motion.fade(),
+        animationSpec = when {
+            reduced -> Motion.fade()
+            playing -> tween(Motion.LightsUpMs, easing = Motion.Enter)
+            else -> tween(Motion.LightsDownMs, easing = Motion.Standard)
+        },
         label = "pausedPosterSat",
     )
     Box(
         modifier = modifier
             .graphicsLayer {
-                translationX = controls.gestureState.offsetX.value
                 scaleX = pausedScaleState.value
                 scaleY = pausedScaleState.value
             }
-            .powerampStageGestures(
-                state = controls.gestureState,
-                canNext = controls.canNext,
-                canPrevious = controls.canPrevious,
-                canDismiss = controls.canDismiss,
-                canOpenQueue = true,
-                isPlaying = playing,
-                onNext = controls.onNext,
-                onPrevious = controls.onPrevious,
-                onDismiss = controls.onDismiss,
-                onOpenQueue = controls.onOpenQueue,
-                onSeekBy = controls.onSeekBy,
-                onTogglePlay = controls.onToggle,
+            .then(
+                if (active) {
+                    Modifier.powerampStageGestures(
+                        state = controls.gestureState,
+                        canDismiss = controls.canDismiss,
+                        canOpenQueue = true,
+                        isPlaying = playing,
+                        onDismiss = controls.onDismiss,
+                        onOpenQueue = controls.onOpenQueue,
+                        onSeekBy = controls.onSeekBy,
+                        onTogglePlay = controls.onToggle,
+                    )
+                } else {
+                    Modifier
+                },
             ),
     ) {
-    Posters(
-        item = track,
-        key = { it.key },
-        // A song with the same cover (an album played through) keeps the poster up and only
-        // re-tapes it: an identical sheet is never torn down.
-        same = { a, b -> a.artworkUrl != null && a.artworkUrl == b.artworkUrl },
-        back = back,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (spot != null) Modifier.repaintFrom(spot) else Modifier)
-            .hoverable(coverSource)
-            .breathe(playing)
-            .tilt(),
-    ) { shown, entry, onReady ->
         Artwork(
-            url = shown.artworkUrl,
+            url = track.artworkUrl,
             shape = Radii.artworkShape,
-            contentDescription = shown.title,
-            // Only the song that plays tints the room; the poster under it is on its way out.
-            measure = shown.key == track.key,
-            animate = entry == PosterEntry.First,
-            onReady = onReady,
+            contentDescription = track.title,
+            measure = active,
+            animate = true,
             iconSize = iconSize,
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (spot != null && active) Modifier.repaintFrom(spot) else Modifier)
+                .hoverable(coverSource)
+                .breathe(playing && active)
+                .tilt()
                 .graphicsLayer {
-                    alpha = if (saturationState.value < 0.99f) 0.92f else 1f
+                    alpha = if (active && saturationState.value < 0.99f) 0.92f else 1f
                 }
-                .pasted(seed = shown.key.hashCode(), source = coverSource)
-                .taped(shown.key, already = entry == PosterEntry.Returned),
+                .pasted(seed = track.key.hashCode(), source = coverSource)
+                .taped(track.key),
         )
-    }
-    StageGestureOverlay(state = controls.gestureState)
     }
 }
 
@@ -1207,11 +1231,16 @@ private fun ImmersiveBlurredBackdrop(
 ) {
     val reduced = LocalReducedMotion.current
     val blurOn = LyricsBlur.supported && LocalElementBlur.current
-    val blurPx = with(LocalDensity.current) { 22.dp.toPx() }.coerceAtMost(24f)
+    // Hand-tune the immersive backdrop blur here: radius in dp, capped in pixels.
+    val blurPx = with(LocalDensity.current) { 32.dp.toPx() }.coerceAtMost(48f)
     val blurEffect = remember(blurOn, blurPx) { if (blurOn) LyricsBlur.effect(blurPx) else null }
     val alphaState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (lit) 0.82f else 0.52f,
-        animationSpec = Motion.fade(),
+        animationSpec = when {
+            reduced -> Motion.fade()
+            lit -> tween(Motion.LightsUpMs, easing = Motion.Enter)
+            else -> tween(Motion.LightsDownMs, easing = Motion.Standard)
+        },
         label = "immersiveBackdropAlpha",
     )
     val scrim = remember {
@@ -1347,6 +1376,7 @@ private fun ImmersiveStageMedia(
     preferCover: Boolean,
     controls: StageControls,
     horizontalFade: Boolean,
+    active: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val reduced = LocalReducedMotion.current
@@ -1360,20 +1390,21 @@ private fun ImmersiveStageMedia(
 
     Box(
         modifier = modifier
-            .graphicsLayer { translationX = controls.gestureState.offsetX.value }
-            .powerampStageGestures(
-                state = controls.gestureState,
-                canNext = controls.canNext,
-                canPrevious = controls.canPrevious,
-                canDismiss = controls.canDismiss,
-                canOpenQueue = true,
-                isPlaying = playing,
-                onNext = controls.onNext,
-                onPrevious = controls.onPrevious,
-                onDismiss = controls.onDismiss,
-                onOpenQueue = controls.onOpenQueue,
-                onSeekBy = controls.onSeekBy,
-                onTogglePlay = controls.onToggle,
+            .then(
+                if (active) {
+                    Modifier.powerampStageGestures(
+                        state = controls.gestureState,
+                        canDismiss = controls.canDismiss,
+                        canOpenQueue = true,
+                        isPlaying = playing,
+                        onDismiss = controls.onDismiss,
+                        onOpenQueue = controls.onOpenQueue,
+                        onSeekBy = controls.onSeekBy,
+                        onTogglePlay = controls.onToggle,
+                    )
+                } else {
+                    Modifier
+                },
             ),
     ) {
         Box(
@@ -1398,7 +1429,7 @@ private fun ImmersiveStageMedia(
                     url = shown.artworkUrl,
                     shape = RectangleShape,
                     contentDescription = shown.title,
-                    measure = shown.key == track.key,
+                    measure = active && shown.key == track.key,
                     animate = true,
                     decodeSize = 480.dp,
                     iconSize = 72.dp,
@@ -1418,7 +1449,6 @@ private fun ImmersiveStageMedia(
                 )
             }
         }
-        StageGestureOverlay(state = controls.gestureState)
     }
 }
 
@@ -1483,21 +1513,28 @@ private fun ImmersiveSideStage(
     onPreferCoverChange: (Boolean) -> Unit,
     topInset: Dp,
     rightGutter: Dp,
+    slide: StageSlideState,
 ) {
     val reduced = LocalReducedMotion.current
     Row(modifier = Modifier.fillMaxSize()) {
-        ImmersiveStageMedia(
-            track = track,
-            playing = snapshot?.isPlaying == true,
-            position = position,
-            videoStream = videoStream,
-            preferCover = preferCover,
-            controls = controls,
-            horizontalFade = true,
+        StageSlideCover(
+            state = slide,
             modifier = Modifier
                 .weight(0.48f)
                 .fillMaxHeight(),
-        )
+        ) { pageTrack, active ->
+            ImmersiveStageMedia(
+                track = pageTrack,
+                playing = snapshot?.isPlaying == true,
+                position = position,
+                videoStream = if (active) videoStream else null,
+                preferCover = preferCover,
+                controls = controls,
+                horizontalFade = true,
+                active = active,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         AnimatedContent(
             targetState = controls.lyrics,
             contentKey = { it != null },
@@ -1607,6 +1644,7 @@ private fun ImmersiveTallStage(
     onPreferCoverChange: (Boolean) -> Unit,
     showVolume: Boolean,
     topInset: Dp,
+    slide: StageSlideState,
 ) {
     val gutter = LocalChrome.current.gutter
     val reduced = LocalReducedMotion.current
@@ -1616,20 +1654,26 @@ private fun ImmersiveTallStage(
         label = "tallMediaAlpha",
     )
     Box(modifier = Modifier.fillMaxSize()) {
-        ImmersiveStageMedia(
-            track = track,
-            playing = snapshot?.isPlaying == true,
-            position = position,
-            videoStream = videoStream,
-            preferCover = preferCover,
-            controls = controls,
-            horizontalFade = false,
+        StageSlideCover(
+            state = slide,
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.46f)
                 .align(Alignment.TopCenter)
                 .graphicsLayer { alpha = mediaAlphaState.value },
-        )
+        ) { pageTrack, active ->
+            ImmersiveStageMedia(
+                track = pageTrack,
+                playing = snapshot?.isPlaying == true,
+                position = position,
+                videoStream = if (active) videoStream else null,
+                preferCover = preferCover,
+                controls = controls,
+                horizontalFade = false,
+                active = active,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         AnimatedContent(
             targetState = controls.lyrics,
             contentKey = { it != null },

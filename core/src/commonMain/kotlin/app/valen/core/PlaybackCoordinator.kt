@@ -2175,14 +2175,19 @@ class PlaybackCoordinator(
     @Volatile private var failedGen = -1L
     @Volatile private var failuresInARow = 0
 
-    suspend fun previous() {
+    /**
+     * Back to the song before this one. [force] is the stage's sideways swipe: the song whose cover
+     * was pulled in plays even when this one has only just started, where the transport's button
+     * restarts it instead.
+     */
+    suspend fun previous(force: Boolean = false) {
         var shouldRestart = false
         val job = commands.withLock {
             synchronized(queueLock) {
                 val snap = _snapshot.value
                 val blendMs = shouldBlendSkip()
                 when {
-                    snap != null && snap.positionMs > 3_000 -> null
+                    !force && snap != null && snap.positionMs > 3_000 -> null
                     _index.value > 0 -> {
                         val prevIdx = _index.value - 1
                         if (blendMs > 0 && canBlendTo(_queue.value.getOrNull(prevIdx))) {

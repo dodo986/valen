@@ -43,15 +43,23 @@ internal fun rememberLyricsClock(coordinator: PlaybackCoordinator, playing: Bool
     val frames = smooth && playing && !buffering
     LaunchedEffect(coordinator, playing, frames, rate) {
         val since = TimeSource.Monotonic.markNow()
-        val initial = coordinator.snapshot.value?.positionMs ?: clock.longValue
+        // Carry on from what is on screen, not from the player's last (older) report: a pause
+        // freezes the words exactly where they are, and a resume picks up from the same place
+        // while the next reports ease the clock back onto the player's own time.
+        val initial = clock.longValue
         val timebase = LyricsTimebase(initial, 0, rate)
-        if (!frames) clock.longValue = initial
         launch {
             coordinator.snapshot.collect { snapshot ->
                 val reported = snapshot?.positionMs ?: 0L
                 val now = since.elapsedNow().inWholeMilliseconds
-                if (!frames) clock.longValue = reported
-                else timebase.report(reported, now)
+                when {
+                    frames -> timebase.report(reported, now)
+                    // Untimed timing reads each report as it comes.
+                    !smooth -> clock.longValue = reported
+                    // Paused or buffering with a carried clock: keep the shown time across the
+                    // player's slightly stale report, and follow only a real seek.
+                    else -> clock.longValue = pausedLyricPosition(clock.longValue, reported)
+                }
             }
         }
         if (!frames) return@LaunchedEffect
@@ -63,6 +71,13 @@ internal fun rememberLyricsClock(coordinator: PlaybackCoordinator, playing: Bool
     }
     return clock
 }
+
+/** A report this far from the paused display is a seek, not the player's rounding at pause. */
+internal const val LYRIC_JUMP_MS = 400L
+
+/** The time the words keep while the clock is stopped: the shown time unless the song jumped. */
+internal fun pausedLyricPosition(heldMs: Long, reportedMs: Long): Long =
+    if (abs(reportedMs - heldMs) > LYRIC_JUMP_MS) reportedMs else heldMs
 
 /** A continuous display clock between player reports. Adding even a third of an error at the
  * report's arrival is still an instantaneous jump (or a freeze when backwards steps are held).
@@ -87,7 +102,7 @@ internal class LyricsTimebase(positionMs: Long, atMs: Long, private val rate: Fl
         val predicted = carried(atMs)
         val error = positionMs - predicted
         anchorAt = atMs
-        if (abs(error) > JUMP_MS) {
+        if (abs(error) > LYRIC_JUMP_MS) {
             anchorPos = positionMs.toDouble()
             correction = 0.0
         } else {
@@ -100,7 +115,6 @@ internal class LyricsTimebase(positionMs: Long, atMs: Long, private val rate: Fl
     }
 
     private companion object {
-        const val JUMP_MS = 400L
         const val CORRECTION_MS = 500.0
         const val MAX_RATE_CORRECTION = 0.2
     }

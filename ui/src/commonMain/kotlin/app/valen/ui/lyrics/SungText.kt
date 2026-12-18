@@ -53,6 +53,9 @@ internal enum class LinePhase {
 /** A line at the song's own plane, for a text whose depth is not known (a credit, a fallback). */
 private val SongPlane: State<Float> = mutableStateOf(1f)
 
+/** A stage that is not paused (a poster, a share sheet, a fallback). */
+private val NotUnlit: State<Float> = mutableStateOf(0f)
+
 /**
  * Words being sung. The paragraph is drawn once in white and masked: what has been sung is full
  * white, what has not is at [dim], and the edge between them is soft and moves through each word
@@ -100,6 +103,8 @@ internal fun SungText(
     depth: State<Float> = SongPlane,
     /** Whether this platform blurs the lines around the song (see [LyricsBlur]). */
     blur: Boolean = false,
+    /** How far the stage's lights are down while paused; read in the draw. */
+    unlit: State<Float> = NotUnlit,
     modifier: Modifier = Modifier,
 ) {
     val focus = phase == LinePhase.Sung
@@ -146,11 +151,15 @@ internal fun SungText(
                     LinePhase.Upcoming -> FAR_PAST
                 }
                 val b = bright.value
+                // While paused the stage's life goes out: effects stop, the sung edge flattens and
+                // the words keep a muted, grayer tone. Read in the draw, so no recomposition.
+                val live = LyricsUnlit.live(unlit.value)
+                val litBright = b * live
                 // The depth of field: opacity, and a touch of the page's own tone where the
                 // platform cannot blur the layer itself.
                 val level = depth.value.coerceIn(0f, 1f)
-                val alpha = LyricsDepth.alpha(level, blur)
-                val tint = LyricsDepth.tint(level, blur)
+                val alpha = LyricsDepth.alpha(level, blur) * LyricsUnlit.alpha(unlit.value)
+                val tint = LyricsUnlit.tint(unlit.value, LyricsDepth.tint(level, blur))
                 fun shade(color: Color): Color = if (tint > 0f) lerp(color, page, tint) else color
                 if (geometry == null) {
                     // Not laid out yet (its first frame): the Text's own drawing, unmasked.
@@ -160,12 +169,12 @@ internal fun SungText(
                 val em = geometry.em
                 // The light the line stands in, behind everything else it draws.
                 if (field) {
-                    val glow = LyricEffects.field(t, startMs, endMs) * alpha
+                    val glow = LyricEffects.field(t, startMs, endMs) * alpha * live
                     if (glow > 0.01f) lightField(geometry, primary, glow)
                 }
                 for (i in marks.indices) {
                     val ink = geometry.inks[i] ?: continue
-                    if (ink.kind.behind) ink.draw(this, marks[i]!!.progress(t), shade(primary).copy(alpha = 0.9f * alpha))
+                    if (ink.kind.behind) ink.draw(this, marks[i]!!.progress(t), shade(primary).copy(alpha = 0.9f * alpha * live))
                 }
                 // The words are drawn from the paragraph with their tone in the paint, never by
                 // dimming a layer: an offscreen layer for every line on show was most of what a
@@ -176,14 +185,15 @@ internal fun SungText(
                     drawText(layoutResult, color = shade(Color.White).copy(alpha = dim * alpha))
                 } else if (words.isEmpty()) {
                     // Timed by line: it comes up as a whole.
-                    translate(0f, -LIFT * em * b) {
-                        drawText(layoutResult, color = shade(Color.White).copy(alpha = (dim + (1f - dim) * b) * alpha))
+                    translate(0f, -LIFT * em * litBright) {
+                        drawText(layoutResult, color = shade(Color.White).copy(alpha = (dim + (1f - dim) * litBright) * alpha))
                     }
                 } else {
                     sung(
                         g = geometry,
                         t = t,
-                        bright = b,
+                        bright = litBright,
+                        live = live,
                         dim = dim,
                         alpha = alpha,
                         tint = tint,
@@ -191,7 +201,7 @@ internal fun SungText(
                         page = page,
                     )
                 }
-                val markAlpha = (0.72f + 0.28f * b) * LyricEffects.markTrail(t, endMs) * alpha
+                val markAlpha = (0.72f + 0.28f * b) * LyricEffects.markTrail(t, endMs) * alpha * live
                 for (i in marks.indices) {
                     val ink = geometry.inks[i] ?: continue
                     if (!ink.kind.behind) ink.draw(this, marks[i]!!.progress(t), shade(primary).copy(alpha = markAlpha))
@@ -211,6 +221,8 @@ private fun DrawScope.sung(
     g: Geometry,
     t: Long,
     bright: Float,
+    /** 1 while playing, 0 once the stage is dark: light, ink, glint and crest go out with it. */
+    live: Float,
     dim: Float,
     alpha: Float,
     tint: Float,
@@ -238,9 +250,9 @@ private fun DrawScope.sung(
         if (at >= 0) {
             val word = g.words[at]
             val through = ((t - word.startMs).toFloat() / (word.endMs - word.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
-            glint(edge, top, bottom, em, primary, LyricEffects.glint(through) * alpha)
+            glint(edge, top, bottom, em, primary, LyricEffects.glint(through) * alpha * live)
         }
-        wordInk(g, row, t, top, bottom, em, primary, alpha)
+        wordInk(g, row, t, top, bottom, em, primary, alpha * live)
         val pieces = g.piecesOn(row)
         if (lift <= 0f || pieces.isEmpty()) {
             clipRect(-pad, top, size.width + pad, bottom) { drawText(g.layout, rowBrush) }
@@ -266,7 +278,7 @@ private fun DrawScope.sung(
                     val strength = LyricEffects.crestGlow(local)
                     if (strength > 0.04f) {
                         val box = g.letterBox(piece.global + c)
-                        crestGlow(box.left, box.right, top, bottom, em, primary, strength * alpha)
+                        crestGlow(box.left, box.right, top, bottom, em, primary, strength * alpha * live)
                     }
                 }
                 for (c in 0 until piece.count) {

@@ -319,11 +319,16 @@ object Motion {
 
     /**
      * The lights go down while the song is paused: the wash dims to [PausedLight] over
-     * [LightsDownMs] and comes back up quicker ([LightsUpMs]) when it plays.
+     * [LightsDownMs] and comes back up quicker ([LightsUpMs]) when it plays, and the stage's
+     * backdrop and words take the same two times. The words die down to a flat, muted tone:
+     * their light, glint, ink, crest and marks go out, their sung edge flattens, and what is left
+     * keeps [LyricPausedDim] of its tone leaning [LyricPausedTint] toward the page.
      */
     const val PausedLight = 0.42f
     const val LightsDownMs = 900
     const val LightsUpMs = 520
+    const val LyricPausedDim = 0.78f
+    const val LyricPausedTint = 0.16f
 
     /**
      * Added to the queue: the song's cover leaves its row as a drop and arcs into the queue's door
@@ -410,6 +415,15 @@ object Motion {
 
     /** Vertical squash share while pulling the taller unified island sideways. */
     const val IslandSwipeSquash = 0.32f
+
+    /**
+     * The stage pulled sideways: the song follows the finger one-to-one up to [SwipeCommit],
+     * gives back [StageSwipeResistance] past it and only [StageSwipeNoWay] where the queue
+     * cannot go (or when there is no song that way). Let go past the mark or flung, and the
+     * song slides off while the next one slides in from the other side.
+     */
+    const val StageSwipeResistance = 0.55f
+    const val StageSwipeNoWay = 0.12f
 
     /** Subtle lift and tilt on the desktop dock cover while hovering the song block. */
     const val DockCoverHoverScale = 1.05f

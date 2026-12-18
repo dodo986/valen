@@ -61,6 +61,30 @@ class LyricsClockTest {
     }
 
     @Test
+    fun `pause holds the shown time and follows only a real seek while stopped`() {
+        assertEquals(4_230, pausedLyricPosition(4_230, 4_180), "an older report does not pull it back")
+        assertEquals(4_230, pausedLyricPosition(4_230, 4_280), "a slightly late one does not push it on")
+        assertEquals(4_230, pausedLyricPosition(4_230, 4_230 + 399))
+        assertEquals(4_700, pausedLyricPosition(4_230, 4_700), "a seek jumps it")
+        assertEquals(3_500, pausedLyricPosition(4_230, 3_500))
+        // Resuming carries on from the held time and eases onto the player's report.
+        val clock = LyricsTimebase(4_230, 0)
+        clock.report(4_180, 0)
+        assertEquals(4_230, clock.positionAt(0), "a stale report never moves the first frame")
+    }
+
+    @Test
+    fun `a delayed report after resume is eased in from the paused place`() {
+        val clock = LyricsTimebase(4_230, 0)
+        // Playing again: frames carry from 4,230, then the player reports where it resumed.
+        val predicted = clock.positionAt(250)
+        clock.report(4_480, 250)
+        assertEquals(predicted, clock.positionAt(250))
+        val steps = (250L..1_000L step 10L).map(clock::positionAt).zipWithNext().map { (a, b) -> b - a }
+        assertTrue(steps.all { it in 7L..13L }, "the resume report eases, never jumps: $steps")
+    }
+
+    @Test
     fun `repeated reads at the same time hold the drawing and normal reports accumulate no drift`() {
         val clock = LyricsTimebase(0, 0)
         for (at in 0L..60_000L step 250L) {
