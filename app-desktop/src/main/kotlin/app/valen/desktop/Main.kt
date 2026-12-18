@@ -16,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.decodeToImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -81,6 +83,11 @@ fun main(args: Array<String>) {
     if (cli.screenshot != null) screenshotRun(cli) else windowRun(cli)
 }
 
+/** The packaged app icon (`valen.png`, at the app-desktop resources root). */
+private fun appIconStream(): java.io.InputStream? =
+    (Thread.currentThread().contextClassLoader ?: ClassLoader.getSystemClassLoader())
+        .getResourceAsStream("valen.png")
+
 /** The normal app: a window, the services, MPRIS. */
 private fun windowRun(cli: Cli) {
     X11WindowSizing.prepareBeforeWindow()
@@ -115,6 +122,12 @@ private fun windowRun(cli: Cli) {
         )
         val closed = remember { AtomicBoolean(false) }
         var trayIcon: java.awt.TrayIcon? by remember { mutableStateOf(null) }
+        // The window and tray carry the same icon the packages install (`valen.png`).
+        val windowIcon = remember {
+            appIconStream()
+                ?.use { it.readBytes().decodeToImageBitmap() }
+                ?.let(::BitmapPainter)
+        }
 
         fun shutdown() {
             if (!closed.compareAndSet(false, true)) return
@@ -213,6 +226,7 @@ private fun windowRun(cli: Cli) {
             onCloseRequest = { shutdown(); exitApplication() },
             state = windowState,
             title = dynamicTitle,
+            icon = windowIcon,
             onKeyEvent = keys::handle,
         ) {
             DisposableEffect(window) {
@@ -261,26 +275,24 @@ private fun windowRun(cli: Cli) {
                 val b = ready ?: return@LaunchedEffect
                 if (trayIcon == null && java.awt.SystemTray.isSupported() && !java.awt.GraphicsEnvironment.isHeadless()) {
                     runCatching {
-                        val img = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
-                        val g = img.createGraphics()
-                        g.color = java.awt.Color(0xE8, 0x4A, 0x7A)
-                        g.fillOval(1, 1, 14, 14)
-                        g.dispose()
-                        val menu = java.awt.PopupMenu().apply {
-                            add(java.awt.MenuItem("Play / Pause").apply {
-                                addActionListener { scope.launch { b.coordinator.toggle() } }
-                            })
-                            add(java.awt.MenuItem("Next").apply {
-                                addActionListener { scope.launch { b.coordinator.next() } }
-                            })
-                            addSeparator()
-                            add(java.awt.MenuItem("Quit").apply {
-                                addActionListener { javax.swing.SwingUtilities.invokeLater { quit.get()() } }
-                            })
+                        val img = appIconStream()?.use { javax.imageio.ImageIO.read(it) }
+                        if (img != null) {
+                            val menu = java.awt.PopupMenu().apply {
+                                add(java.awt.MenuItem("Play / Pause").apply {
+                                    addActionListener { scope.launch { b.coordinator.toggle() } }
+                                })
+                                add(java.awt.MenuItem("Next").apply {
+                                    addActionListener { scope.launch { b.coordinator.next() } }
+                                })
+                                addSeparator()
+                                add(java.awt.MenuItem("Quit").apply {
+                                    addActionListener { javax.swing.SwingUtilities.invokeLater { quit.get()() } }
+                                })
+                            }
+                            val icon = java.awt.TrayIcon(img, "Valen", menu).apply { isImageAutoSize = true }
+                            java.awt.SystemTray.getSystemTray().add(icon)
+                            trayIcon = icon
                         }
-                        val icon = java.awt.TrayIcon(img, "Valen", menu).apply { isImageAutoSize = true }
-                        java.awt.SystemTray.getSystemTray().add(icon)
-                        trayIcon = icon
                     }
                 }
                 // Windows' media controls belong to a window, so they open once this one is up.
