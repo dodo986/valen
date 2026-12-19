@@ -197,7 +197,6 @@ fun SearchScreen(
 
     val answer = state.answer
     val hits = answer?.hits.orEmpty()
-    val playContext = remember(hits) { hits.map { it.track } }
     val folded = !allSongs && hits.size > SongsAtFirst + 2
     val shownHits = remember(hits, folded) { if (folded) hits.take(SongsAtFirst) else hits }
 
@@ -305,7 +304,7 @@ fun SearchScreen(
                                         playing = key == playingKey && isCurrentlyPlaying,
                                         queued = key in queued,
                                         accent = accent,
-                                        onPlay = { scope.launch { coordinator.play(hit.track, playContext) } },
+                                        onPlay = { scope.launch { coordinator.startRadio(hit.track) } },
                                         onEnqueue = { coordinator.enqueue(hit.track) },
                                         menu = MenuOrigin.Song,
                                     )

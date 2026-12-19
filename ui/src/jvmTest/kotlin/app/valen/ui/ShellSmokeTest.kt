@@ -223,7 +223,7 @@ class ShellSmokeTest {
                 provider = id,
                 id = "$query-$n",
                 title = "${id.short} song $n",
-                artist = "Artist $n",
+                artist = "Night Drive",
                 durationMs = 180_000L + n * 1_000L,
             )
         }
@@ -1095,7 +1095,11 @@ class ShellSmokeTest {
         settleUntil { coordinator.snapshot.value?.track?.title == "Spotify song 0" }
         settle()
         assertEquals("Spotify song 0", coordinator.snapshot.value?.track?.title)
-        assertEquals(12, coordinator.queue.value.size)
+        settleUntil(5_000) { coordinator.queue.value.size > 1 }
+        assertEquals("Spotify song 0", coordinator.queue.value.first().title)
+        val similar = coordinator.queue.value.drop(1)
+        assertTrue(similar.isNotEmpty(), "the radio brought songs to follow")
+        assertTrue(similar.all { it.title.startsWith("Night song") }, "similar songs, not the other results: ${similar.map { it.title }}")
 
         // The dock arrived with the song; its transport drives the same coordinator.
         onNodeWithContentDescription("Pause").performClick()
@@ -1103,6 +1107,7 @@ class ShellSmokeTest {
         settle()
         assertEquals(false, coordinator.snapshot.value?.isPlaying)
         onNodeWithContentDescription("Next").performClick()
+        settleUntil(5_000) { coordinator.index.value == 1 }
         settle()
         assertEquals(1, coordinator.index.value)
 
@@ -1465,7 +1470,7 @@ class ShellSmokeTest {
         val playing = coordinator.snapshot.value!!.track!!
 
         // A row's ⋯ (the rows come before the dock's): "Play next" puts its song straight after.
-        val fourth = coordinator.queue.value[3]
+        val fourth = runBlocking { coordinator.unifiedSearch("anything").tracks[3] }
         onAllNodesWithContentDescription("More")[3].performClick()
         settle()
         onNodeWithText("Play next").performClick()
