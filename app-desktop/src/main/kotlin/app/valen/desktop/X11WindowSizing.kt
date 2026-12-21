@@ -253,6 +253,7 @@ internal object X11Reflect {
     class Bindings(
         val xwmClass: Class<*>,
         val awtWMNonReparenting: Field,
+        val awtAppClassName: Field,
         val getWMID: Method,
         val getWM: Method,
         val isNonReparentingWM: Method,
@@ -328,6 +329,7 @@ internal object X11Reflect {
         return Bindings(
             xwmClass = xwmClass,
             awtWMNonReparenting = field(xwmClass, "awtWMNonReparenting"),
+            awtAppClassName = field(xToolkitClass, "awtAppClassName"),
             getWMID = method(xwmClass, "getWMID"),
             getWM = method(xwmClass, "getWM"),
             isNonReparentingWM = method(xwmClass, "isNonReparentingWM"),
@@ -392,11 +394,29 @@ object X11WindowSizing {
     }
 
     /**
+     * AWT names the X11 window class after the main class (`app-valen-desktop-MainKt`), which
+     * is what the compositor shows in its overview, groups windows by, and looks the dock icon
+     * up with. Name it [LinuxDesktop.APP_ID] before the first window exists so the compositor
+     * sees Valen (and its installed desktop entry and icon).
+     */
+    internal fun nameApplication() {
+        if (PlatformDirs.isWindows || GraphicsEnvironment.isHeadless()) return
+        runCatching {
+            // Constructs XToolkit first, which writes the main-class name we replace.
+            if (!isXToolkitActive()) return
+            X11Reflect.bindings().awtAppClassName.set(null, LinuxDesktop.APP_ID)
+        }.onFailure {
+            System.err.println("valen: could not set the X11 window class: ${it.message}")
+        }
+    }
+
+    /**
      * Layer 1: detects non-reparenting compositors/WMs before the first window is created, sets
      * `XWM.awtWMNonReparenting = 1`, and seeds zero insets for `XFramePeer` so `XContentWindow`
      * starts at full size instead of `width-10 × height-30`.
      */
     fun prepareBeforeWindow() {
+        nameApplication()
         if (System.getenv("_JAVA_AWT_WM_NONREPARENTING") != null) return
         runCatching {
             if (!isXToolkitActive()) return

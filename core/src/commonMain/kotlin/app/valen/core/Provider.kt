@@ -296,7 +296,22 @@ enum class PenFrequency { SPARSE, STANDARD, FREQUENT }
 enum class CrossfadeMode { OFF, AUTO, MANUAL, CROSSMIX }
 
 @kotlinx.serialization.Serializable
-enum class NowPlayingStyle { IMMERSIVE, CLASSIC }
+enum class NowPlayingStyle { IMMERSIVE, CLASSIC, ROOM }
+
+@kotlinx.serialization.Serializable
+enum class NavigationStyle(val label: String) {
+    SIDEBAR("Sidebar"),
+    TOP_BAR("Top bar"),
+    STUDIO_FRAME("Studio frame"),
+    UNIFIED_DOCK("Unified dock"),
+}
+
+@kotlinx.serialization.Serializable
+enum class StageChromeMode(val label: String) {
+    ALWAYS("Always visible"),
+    PEEK("Peek on hover"),
+    MINIMAL("Minimal pill"),
+}
 
 @kotlinx.serialization.Serializable
 enum class ColorPreset(val label: String, val seedHex: Long) {
@@ -382,19 +397,27 @@ data class AppSettings(
     /** Per-recording speed/pitch/preset overrides ("This song only"), keyed by [recordingKey]. */
     val songTunings: Map<String, SongTuning> = emptyMap(),
     /** Opt-in crossfade duration in milliseconds (0 = gapless/off). */
-    val crossfadeMs: Int = 0,
+    val crossfadeMs: Int = 6_000,
     /** Opt-in DJ Crossmix mode (energy/duration-aware overlap windows). */
-    val crossmix: Boolean = false,
+    val crossmix: Boolean = true,
     /** Selected crossfade mode (Off, Auto, Manual, Crossmix). */
-    val crossfadeMode: CrossfadeMode = CrossfadeMode.OFF,
+    val crossfadeMode: CrossfadeMode = CrossfadeMode.CROSSMIX,
     /** When true, consecutive tracks from the same album stay gapless even when crossfade is on. */
     val crossfadeGaplessAlbums: Boolean = false,
     /** Selected accent color preset when [coverColour] is false. */
     val colorPreset: ColorPreset = ColorPreset.VALEN_PINK,
-    /** Now Playing screen layout style (Immersive default or Classic). */
+    /** Now Playing screen layout style (Immersive default, Classic, or Room CRT scene). */
     val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.IMMERSIVE,
     /** Whether lightweight music videos play on the Immersive Now Playing stage when available. */
     val nowPlayingMusicVideo: Boolean = true,
+    /** Wide-window navigation layout (Sidebar default, Top bar, Studio frame, or Unified dock). */
+    val navigationStyle: NavigationStyle = NavigationStyle.SIDEBAR,
+    /** How navigation behaves while on the Now Playing stage. */
+    val stageChromeMode: StageChromeMode = StageChromeMode.ALWAYS,
+    /** Whether Top bar and Studio frame show the inline quick-search pill. */
+    val navShowQuickSearch: Boolean = true,
+    /** Whether navigation surfaces quick playlist access (sidebar shelf, rail, or crate). */
+    val navShowPlaylists: Boolean = true,
     /** The sound effects, for every song a player can apply them to. */
     val sound: SoundEffects = SoundEffects(),
     val parametricEqLibrary: ParametricEqLibrary = ParametricEqLibrary(),

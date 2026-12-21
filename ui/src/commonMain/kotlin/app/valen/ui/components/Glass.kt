@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshotFlow
@@ -325,16 +326,216 @@ fun GlassSurface(
 }
 
 
+/**
+ * A self-contained piece of liquid glass for cards living inside a screen's `backdropSource`
+ * (like the Home hero). Instead of reading `LocalBackdrop` — which would see the card itself —
+ * it blurs and refracts its own [backdropContent] (for example zoomed artwork and a soft wash)
+ * through the same [GlassBlur] + [LensShader] chain and [drawGlassLight] rim, sheen, pointer
+ * glint, and song-change sweep used by the floating chrome.
+ *
+ * Where the platform cannot blur (Android < 12, software Skia, Element Blur off, or reduced
+ * motion), it renders [fallback] behind [veil] and keeps the quiet hairline and specular rim.
+ */
+@Composable
+fun GlassBackdropCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = Radii.cardShape,
+    corner: Dp = Radii.card * 0.62f,
+    blur: Dp = Glass.blur,
+    veil: Color = ValenColors.GlassVeil,
+    sweepKey: Any? = null,
+    onHoverChanged: ((Boolean) -> Unit)? = null,
+    fallback: @Composable BoxScope.() -> Unit = {},
+    backdropContent: @Composable BoxScope.() -> Unit,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val reduced = LocalReducedMotion.current
+    val compact = LocalChrome.current.compact
+    val elementBlur = LocalElementBlur.current
+    val clear = GlassBlur.supported && !reduced && elementBlur
+    val density = LocalDensity.current
+
+    var hovered by remember { mutableStateOf(false) }
+    val pointerPos = remember { mutableStateOf(Offset.Zero) }
+    val onHoverRef = rememberUpdatedState(onHoverChanged)
+    DisposableEffect(Unit) {
+        onDispose {
+            if (hovered) {
+                hovered = false
+                onHoverRef.value?.invoke(false)
+            }
+        }
+    }
+    val glintState = if (compact || reduced) {
+        null
+    } else {
+        animateFloatAsState(
+            targetValue = if (hovered) 1f else 0f,
+            animationSpec = Motion.standard(),
+            label = "glassCardGlint",
+        )
+    }
+
+    val sweep = remember { Animatable(1f) }
+    var sweepSeen by remember { mutableStateOf<Any?>(null) }
+    LaunchedEffect(sweepKey) {
+        val first = sweepSeen == null
+        sweepSeen = sweepKey ?: Unit
+        if (first || sweepKey == null || reduced) return@LaunchedEffect
+        sweep.snapTo(0f)
+        sweep.animateTo(1f, tween(Motion.SweepMs, easing = Motion.Standard))
+    }
+
+    val blurPx = with(density) { blur.toPx() }
+    val bendPx = with(density) { Glass.refraction.toPx() }
+    val depthPx = with(density) { Glass.rimDepth.toPx() }
+    val cornerPx = with(density) { corner.toPx() }
+    val bleed = (blurPx * 1.25f + bendPx).roundToInt()
+    val downscale = GlassBlur.downscale.coerceAtLeast(1f)
+    val cache = remember { EffectCache() }
+
+    Box(
+        modifier = modifier
+            .then(
+                if (compact && onHoverChanged == null) {
+                    Modifier
+                } else {
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull() ?: continue
+                                if (change.type != PointerType.Mouse) continue
+                                val inside = change.position.x in 0f..size.width.toFloat() &&
+                                    change.position.y in 0f..size.height.toFloat()
+                                when (event.type) {
+                                    PointerEventType.Exit -> {
+                                        if (hovered) {
+                                            hovered = false
+                                            onHoverRef.value?.invoke(false)
+                                        }
+                                    }
+                                    PointerEventType.Scroll -> {
+                                        if (inside) {
+                                            pointerPos.value = change.position
+                                            if (!hovered) {
+                                                hovered = true
+                                                onHoverRef.value?.invoke(true)
+                                            }
+                                        } else if (hovered) {
+                                            hovered = false
+                                            onHoverRef.value?.invoke(false)
+                                        }
+                                    }
+                                    PointerEventType.Enter,
+                                    PointerEventType.Move,
+                                    PointerEventType.Press,
+                                    PointerEventType.Release,
+                                    -> {
+                                        if (inside) {
+                                            pointerPos.value = change.position
+                                            if (!hovered) {
+                                                hovered = true
+                                                onHoverRef.value?.invoke(true)
+                                            }
+                                        } else if (hovered && event.type == PointerEventType.Move) {
+                                            hovered = false
+                                            onHoverRef.value?.invoke(false)
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+            .clip(shape)
+            .background(ValenColors.GlassFill),
+    ) {
+        if (clear) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .layout { measurable, constraints ->
+                        val fullW = constraints.maxWidth + bleed * 2
+                        val fullH = constraints.maxHeight + bleed * 2
+                        val scaledW = (fullW / downscale).roundToInt().coerceAtLeast(1)
+                        val scaledH = (fullH / downscale).roundToInt().coerceAtLeast(1)
+                        val placeable = measurable.measure(Constraints.fixed(scaledW, scaledH))
+                        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-bleed, -bleed) }
+                    }
+                    .graphicsLayer {
+                        scaleX = downscale
+                        scaleY = downscale
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        val innerW = (size.width * downscale) - bleed * 2f
+                        val innerH = (size.height * downscale) - bleed * 2f
+                        val radius = cornerPx.coerceAtMost(minOf(innerW, innerH) / 2f)
+                        renderEffect = cache.get(
+                            size = size,
+                            inset = bleed / downscale,
+                            radius = radius / downscale,
+                            blur = blurPx / downscale,
+                            depth = depthPx / downscale,
+                            bend = bendPx / downscale,
+                        )
+                    },
+                content = backdropContent,
+            )
+        } else {
+            Box(Modifier.matchParentSize(), content = fallback)
+        }
+        Spacer(Modifier.matchParentSize().drawBehind { drawRect(veil) })
+        content()
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer()
+                .drawWithCache {
+                    val outline = shape.createOutline(size, layoutDirection, this)
+                    val h = size.height
+                    val reach = (64.dp.toPx() / h).coerceIn(0.08f, 0.5f)
+                    val rim = Brush.verticalGradient(
+                        0f to ValenColors.GlassSpecular,
+                        reach to Color.Transparent,
+                        1f - reach to Color.Transparent,
+                        1f to ValenColors.GlassSpecular.copy(alpha = 0.32f),
+                    )
+                    val sheenDepth = minOf(h * 0.55f, 120.dp.toPx())
+                    val sheen = Brush.verticalGradient(
+                        0f to ValenColors.GlassSheen,
+                        1f to Color.Transparent,
+                        startY = 0f,
+                        endY = sheenDepth,
+                    )
+                    onDrawBehind {
+                        val g = glintState?.value ?: 0f
+                        drawGlassLight(
+                            outline,
+                            glint = if (g > 0f) pointerPos.value else null,
+                            glintStrength = g,
+                            sweep = sweep.value,
+                            cachedRim = rim,
+                            cachedSheen = sheen,
+                        )
+                    }
+                },
+        )
+    }
+}
+
 /** How many times the light goes round when a song starts before it rests. */
 private const val OrbitLaps = 2
 
 /** The blurred, bent page under one glass shape, laid out past the shape so the blur has room. */
 @Composable
-private fun BoxScope.GlassBackdrop(
+internal fun BoxScope.GlassBackdrop(
     backdrop: Backdrop,
     position: () -> Offset,
     corner: Dp?,
     veil: Color,
+    refract: Boolean = true,
 ) {
     val density = LocalDensity.current
     val blur = with(density) { Glass.blur.toPx() }
@@ -387,8 +588,8 @@ private fun BoxScope.GlassBackdrop(
                     inset = bleed / downscale,
                     radius = radius / downscale,
                     blur = blur / downscale,
-                    depth = depth / downscale,
-                    bend = bend / downscale,
+                    depth = if (refract) depth / downscale else 0f,
+                    bend = if (refract) bend / downscale else 0f,
                 )
             }
             .drawBehind {
@@ -405,7 +606,11 @@ private fun BoxScope.GlassBackdrop(
     )
     // The veil is a flat colour over the blurred page, drawn plain: through the lens it cost an
     // offscreen pass per frame (a saveLayer for the vibrancy) that the effect chain now carries.
-    Spacer(Modifier.matchParentSize().drawBehind { drawRect(veil) })
+    // A caller combining multiple blur strips inside one clipped shape can pass Color.Transparent
+    // and draw a single unified veil over all of them.
+    if (veil != Color.Transparent) {
+        Spacer(Modifier.matchParentSize().drawBehind { drawRect(veil) })
+    }
 }
 
 /** The last glass effect, kept while the shape's size and rounding stay the same. */
@@ -610,7 +815,11 @@ internal fun DrawScope.drawDroplet(
     val bias = leadBias.coerceIn(-1f, 1f)
     val liftAmount = lift.coerceIn(0f, 1f)
     val glowAlpha = ((0.16f + 0.14f * kotlin.math.abs(bias) + 0.08f * liftAmount) * clampedAlpha).coerceAtMost(1f)
-    val glowCenter = Offset(r.center.x, r.center.y + bias * (r.height * 0.32f))
+    val glowCenter = if (vertical) {
+        Offset(r.center.x, r.center.y + bias * (r.height * 0.32f))
+    } else {
+        Offset(r.center.x + bias * (r.width * 0.32f), r.center.y)
+    }
     val glowRadius = maxOf(r.width, r.height) * 0.62f
     val glowBrush = Brush.radialGradient(
         0f to ValenColors.Primary.copy(alpha = glowAlpha),
@@ -640,8 +849,8 @@ internal fun DrawScope.drawDroplet(
     )
     val hair = 1.15.dp.toPx()
 
-    // Simple unpinched pills (BottomNav and resting/hovered pills) avoid Path allocation and clipPath.
-    if (!vertical || pinch < 0.005f) {
+    // Simple unpinched pills (resting/hovered pills) avoid Path allocation and clipPath.
+    if (pinch < 0.005f) {
         val radius = minOf(r.width, r.height) / 2f
         val cr = CornerRadius(radius, radius)
         drawRoundRect(fillBrush, r.topLeft, r.size, cr)
@@ -692,11 +901,54 @@ internal fun DrawScope.drawDroplet(
 
 private fun DrawScope.liquidCapsulePath(r: Rect, vertical: Boolean, pinch: Float): Path {
     val p = pinch.coerceIn(0f, Motion.DropletPinchMax)
-    if (!vertical || p < 0.005f) {
+    if (p < 0.005f) {
         val radius = minOf(r.width, r.height) / 2f
         return Path().apply { addRoundRect(RoundRect(r, CornerRadius(radius, radius))) }
     }
     val t = (p / Motion.DropletPinchMax).coerceIn(0f, 1f)
+    if (!vertical) {
+        val capR = minOf(r.height * 0.5f, lerp(r.width * 0.5f, minOf(r.width * 0.34f, 24.dp.toPx()), t))
+        val xLeft = r.left + capR
+        val xRight = r.right - capR
+        val halfWall = (xRight - xLeft) * 0.5f
+        val inset = minOf(r.height * 0.5f * p, 10.dp.toPx())
+        if (halfWall <= 0.5f || inset <= 0.25f) {
+            val radius = minOf(r.width, r.height) / 2f
+            return Path().apply { addRoundRect(RoundRect(r, CornerRadius(radius, radius))) }
+        }
+        val cx = r.center.x
+        val d = capR * 2f
+        return Path().apply {
+            moveTo(xLeft, r.top)
+            cubicTo(
+                xLeft + halfWall * 0.45f, r.top,
+                cx - halfWall * 0.45f, r.top + inset,
+                cx, r.top + inset,
+            )
+            cubicTo(
+                cx + halfWall * 0.45f, r.top + inset,
+                xRight - halfWall * 0.45f, r.top,
+                xRight, r.top,
+            )
+            arcTo(Rect(r.right - d, r.top, r.right, r.top + d), -90f, 90f, false)
+            lineTo(r.right, r.bottom - capR)
+            arcTo(Rect(r.right - d, r.bottom - d, r.right, r.bottom), 0f, 90f, false)
+            cubicTo(
+                xRight - halfWall * 0.45f, r.bottom,
+                cx + halfWall * 0.45f, r.bottom - inset,
+                cx, r.bottom - inset,
+            )
+            cubicTo(
+                cx - halfWall * 0.45f, r.bottom - inset,
+                xLeft + halfWall * 0.45f, r.bottom,
+                xLeft, r.bottom,
+            )
+            arcTo(Rect(r.left, r.bottom - d, r.left + d, r.bottom), 90f, 90f, false)
+            lineTo(r.left, r.top + capR)
+            arcTo(Rect(r.left, r.top, r.left + d, r.top + d), 180f, 90f, false)
+            close()
+        }
+    }
     val capR = minOf(r.width * 0.5f, lerp(r.height * 0.5f, minOf(r.height * 0.34f, 24.dp.toPx()), t))
     val yTop = r.top + capR
     val yBot = r.bottom - capR

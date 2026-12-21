@@ -333,4 +333,18 @@ class X11WindowSizingTest {
         val result = X11Reflect.verifyBindings()
         assertTrue(result.isSuccess) { "X11 reflection bindings failed: ${result.exceptionOrNull()}" }
     }
+
+    @Test
+    fun `the X11 window class names Valen`() {
+        assumeTrue(!java.awt.GraphicsEnvironment.isHeadless())
+        assumeTrue(java.awt.Toolkit.getDefaultToolkit().javaClass.name == "sun.awt.X11.XToolkit")
+        val bindings = X11Reflect.bindings()
+        val previous = bindings.awtAppClassName.get(null)
+        try {
+            X11WindowSizing.nameApplication()
+            assertEquals("valen", bindings.awtAppClassName.get(null))
+        } finally {
+            bindings.awtAppClassName.set(null, previous)
+        }
+    }
 }

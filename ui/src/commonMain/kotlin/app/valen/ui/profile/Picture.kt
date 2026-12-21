@@ -3,9 +3,13 @@ package app.valen.ui.profile
 
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import app.valen.ui.theme.LocalReducedMotion
+import valen.ui.generated.resources.Res
 
 /**
  * A profile picture or banner, as something to draw. A GIF moves — every frame, at its own
@@ -14,6 +18,33 @@ import androidx.compose.ui.layout.ContentScale
  */
 @Composable
 expect fun rememberPicturePainter(uri: String?): Painter?
+
+/** Decodes an animated GIF already held in memory and plays it when [animate] is true. */
+@Composable
+internal expect fun rememberGifBytesPainter(
+    key: Any,
+    bytes: ByteArray?,
+    maxEdge: Int = 560,
+    animate: Boolean = true,
+): Painter?
+
+/** Loads a bundled Compose Resource GIF (e.g. `files/nav_preview_sidebar.gif`) and plays it. */
+@Composable
+internal fun rememberResourceGifPainter(
+    resourcePath: String,
+    maxEdge: Int = 560,
+): Painter? {
+    val reduced = LocalReducedMotion.current
+    val bytes by produceState<ByteArray?>(null, resourcePath) {
+        value = runCatching { Res.readBytes(resourcePath) }.getOrNull()
+    }
+    return rememberGifBytesPainter(
+        key = resourcePath,
+        bytes = bytes,
+        maxEdge = maxEdge,
+        animate = !reduced,
+    )
+}
 
 /** A profile picture filling [modifier]'s bounds, cropped to fill, moving if it is a GIF. */
 @Composable

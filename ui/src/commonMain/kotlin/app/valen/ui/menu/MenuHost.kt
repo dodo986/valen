@@ -418,6 +418,7 @@ internal fun PouredPanel(
     val revealPath = remember { Path() }
     LaunchedEffect(key) { runCatching { focus.requestFocus() } }
 
+    val chromeTop = app.valen.ui.theme.LocalChrome.current.top
     Box(modifier = Modifier.fillMaxSize().onGloballyPositioned { host = it.positionInRoot() }) {
         if (scrim) {
             Box(
@@ -544,7 +545,7 @@ internal fun PouredPanel(
             val gap = Space.step2.roundToPx()
             val minX = max(margin, start.roundToPx() + Space.step2.roundToPx())
             val maxX = constraints.maxWidth - margin
-            val minY = margin
+            val minY = max(margin, chromeTop.roundToPx() + Space.step2.roundToPx())
             val maxY = constraints.maxHeight - bottom.roundToPx() - margin
             val width = min(width.roundToPx(), maxX - minX).coerceAtLeast(0)
             val spot = anchor?.translate(-host)

@@ -323,7 +323,7 @@ private fun ArtistHero(
             }
         }
         ContentColumn {
-            Spacer(Modifier.height(if (compact) Space.step4 else Space.step6))
+            Spacer(Modifier.height(chrome.top + if (compact) Space.step4 else Space.step6))
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -968,7 +968,7 @@ private fun TrackListPage(
             Box(modifier = Modifier.fillMaxWidth()) {
                 AmbientWash(tones = tones, strength = 0.7f, modifier = Modifier.matchParentSize())
                 ContentColumn {
-                    Spacer(Modifier.height(if (compact) Space.step4 else Space.step6))
+                    Spacer(Modifier.height(chrome.top + if (compact) Space.step4 else Space.step6))
                     IconTap(icon = Icons.AutoMirrored.Rounded.ArrowBack, label = "Back", onClick = { browser.back() }, tint = ValenColors.Text)
                     Spacer(Modifier.height(Space.step4))
                     val cover = if (compact) 132.dp else 220.dp

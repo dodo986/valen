@@ -263,7 +263,7 @@ fun HorizontalShelf(
 }
 
 @Composable
-private fun ShelfArrowButton(
+internal fun ShelfArrowButton(
     direction: Int,
     arrowSize: Dp,
     shelfHovered: Boolean,

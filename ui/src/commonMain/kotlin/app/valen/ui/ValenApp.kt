@@ -7,6 +7,13 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,10 +59,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.core.EffectSupport
+import app.valen.core.ImportResult
+import app.valen.core.NavigationStyle
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistRef
 import app.valen.core.ProviderId
 import app.valen.core.SessionState
+import app.valen.core.StageChromeMode
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -103,6 +113,13 @@ import app.valen.ui.sound.SoundScreen
 import app.valen.ui.menu.SongMenuState
 import app.valen.ui.components.LocalPageMemory
 import app.valen.ui.components.Sidebar
+import app.valen.ui.nav.CrateState
+import app.valen.ui.nav.MinimalStagePill
+import app.valen.ui.nav.QuickListsPopout
+import app.valen.ui.nav.StudioFrameChrome
+import app.valen.ui.nav.TopBarChrome
+import app.valen.ui.nav.UnifiedDockChrome
+import app.valen.ui.nav.WideNavModel
 import app.valen.ui.screens.HomeScreen
 import app.valen.ui.screens.NowPlayingScreen
 import app.valen.ui.screens.PlaylistImportScreen
@@ -150,6 +167,8 @@ val LocalWallVisible = androidx.compose.runtime.compositionLocalOf { true }
  *
  * It lives above the width switch, so resizing a window across a breakpoint keeps you where you were.
  */
+private data class NavSnapshot(val base: Route, val over: List<Route>)
+
 @Stable
 private class Nav(start: Route) {
     var base by mutableStateOf(if (start in Places) start else Route.Home)
@@ -157,9 +176,22 @@ private class Nav(start: Route) {
     var over by mutableStateOf(if (start in Places) emptyList() else listOf(start))
         private set
 
+    private var backStack by mutableStateOf<List<NavSnapshot>>(emptyList())
+    private var forwardStack by mutableStateOf<List<NavSnapshot>>(emptyList())
+
     val top: Route get() = over.lastOrNull() ?: base
+    val canGoBack: Boolean get() = backStack.isNotEmpty()
+    val canGoForward: Boolean get() = forwardStack.isNotEmpty()
+
+    private fun pushHistory() {
+        val current = NavSnapshot(base, over)
+        backStack = (backStack + current).takeLast(MaxHistory)
+        forwardStack = emptyList()
+    }
 
     fun open(route: Route) {
+        if (route == top && (route !in Places || over.isEmpty())) return
+        pushHistory()
         if (route in Places) {
             base = route
             over = emptyList()
@@ -169,10 +201,31 @@ private class Nav(start: Route) {
     }
 
     fun close(route: Route) {
+        if (route !in over) return
+        pushHistory()
         over = over - route
     }
 
+    fun goBack(): Boolean {
+        val prev = backStack.lastOrNull() ?: return false
+        forwardStack = (forwardStack + NavSnapshot(base, over)).takeLast(MaxHistory)
+        backStack = backStack.dropLast(1)
+        base = prev.base
+        over = prev.over
+        return true
+    }
+
+    fun goForward(): Boolean {
+        val next = forwardStack.lastOrNull() ?: return false
+        backStack = (backStack + NavSnapshot(base, over)).takeLast(MaxHistory)
+        forwardStack = forwardStack.dropLast(1)
+        base = next.base
+        over = next.over
+        return true
+    }
+
     companion object {
+        private const val MaxHistory = 40
         val Places = setOf(Route.Home, Route.Search, Route.Playlists, Route.Settings, Route.Profile, Route.About)
     }
 }
@@ -254,6 +307,7 @@ fun ValenApp(
         LaunchedEffect(nav.over) { if (Route.Artist !in nav.over) browser.forget() }
         // The keys page (`?`), and what every key does.
         val keysShown = remember { mutableStateOf(false) }
+        val dismissNavOverlay = remember { mutableStateOf<(() -> Boolean)?>(null) }
         val lastSeenVersionFlow = remember(coordinator) {
             coordinator.settings.map { it.lastSeenVersion }.distinctUntilChanged()
         }
@@ -265,7 +319,12 @@ fun ValenApp(
         }
 
         // Before the app scope is provided below: it is handed in rather than read.
-        if (keys != null) KeyCommands(keys, coordinator, playlists, nav, search, browser, keysShown, scope)
+        val spotifyKillSheet = remember { app.valen.ui.components.SpotifyKillSheetState() }
+        val openKillOnStart = pageMemory.value("spotify.killSheetOpen", false).value
+        LaunchedEffect(openKillOnStart) {
+            if (openKillOnStart) spotifyKillSheet.show()
+        }
+        if (keys != null) KeyCommands(keys, coordinator, playlists, nav, search, browser, keysShown, dismissNavOverlay, spotifyKillSheet, scope)
         val focusManager = LocalFocusManager.current
         // Where every page was left (above the width switch, so a resize keeps it too): [pageMemory].
         CompositionLocalProvider(
@@ -281,11 +340,18 @@ fun ValenApp(
             LocalBrowser provides browser,
             LocalRecap provides recap,
             app.valen.ui.update.LocalUpdateSheet provides remember { app.valen.ui.update.UpdateSheetState() },
+            app.valen.ui.components.LocalSpotifyKillSheet provides spotifyKillSheet,
             app.valen.ui.update.LocalWhatsNew provides whatsNew,
             app.valen.ui.components.LocalWarm provides remember(coordinator) { { t: app.valen.core.Track -> coordinator.warm(t) } },
             app.valen.ui.components.LocalFlights provides remember { app.valen.ui.components.Flights() },
         ) {
-            if (onboarded) app.valen.ui.screens.SyncHomeFeed(coordinator)
+            if (onboarded) {
+                app.valen.ui.screens.SyncHomeFeed(coordinator)
+                LaunchedEffect(coordinator) {
+                    kotlinx.coroutines.delay(1_200L)
+                    search.hydrateCategoryArt(coordinator)
+                }
+            }
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -295,8 +361,8 @@ fun ValenApp(
             ) {
                 if (onboarded) {
                     when {
-                        maxWidth >= Layout.wideFrom -> WideApp(coordinator, playlists, nav, search, rail = false)
-                        maxWidth >= Layout.railFrom -> WideApp(coordinator, playlists, nav, search, rail = true)
+                        maxWidth >= Layout.wideFrom -> WideApp(coordinator, playlists, nav, search, rail = false, dismissNavOverlay = dismissNavOverlay)
+                        maxWidth >= Layout.railFrom -> WideApp(coordinator, playlists, nav, search, rail = true, dismissNavOverlay = dismissNavOverlay)
                         else -> PhoneApp(coordinator, playlists, nav, search)
                     }
                 }
@@ -312,8 +378,14 @@ fun ValenApp(
                 ) {
                     val welcomeBackdrop = remember { Backdrop() }
                     Box(Modifier.fillMaxSize()) {
+                        val welcomeChrome = Chrome(
+                            compact = compactWelcome,
+                            gutter = if (compactWelcome) Layout.phoneGutter else Layout.desktopGutter,
+                        )
                         Box(Modifier.fillMaxSize().backdropSource(welcomeBackdrop)) {
-                            WelcomeFlow(coordinator)
+                            CompositionLocalProvider(LocalChrome provides welcomeChrome) {
+                                WelcomeFlow(coordinator)
+                            }
                         }
                         CompositionLocalProvider(LocalBackdrop provides welcomeBackdrop) {
                             app.valen.ui.signin.SignInSheetHost(
@@ -344,11 +416,13 @@ private fun KeyCommands(
     search: SearchState,
     browser: Browser,
     keysShown: MutableState<Boolean>,
+    dismissNavOverlay: MutableState<(() -> Boolean)?>,
+    spotifyKillSheet: app.valen.ui.components.SpotifyKillSheetState,
     scope: CoroutineScope,
 ) {
     val focus = LocalFocusManager.current
     val steps = remember(coordinator, scope) { KeySteps(coordinator, scope) }
-    DisposableEffect(keys, coordinator, nav, search, browser, steps, focus) {
+    DisposableEffect(keys, coordinator, nav, search, browser, steps, focus, dismissNavOverlay, spotifyKillSheet) {
         keys.perform = perform@{ shortcut ->
             val settings = coordinator.settings.value
             // The welcome has the keyboard to itself: it asks for a name.
@@ -358,7 +432,12 @@ private fun KeyCommands(
                 Shortcut.Back -> when {
                     // Esc in a field lets go of it, so the next key plays rather than types.
                     Typing.active -> focus.clearFocus()
+                    spotifyKillSheet.open -> spotifyKillSheet.close()
+                    dismissNavOverlay.value?.invoke() == true -> Unit
                     keysShown.value -> keysShown.value = false
+                    nav.over.isEmpty() && nav.base == Route.Search && search.selectedCategory != null -> {
+                        search.selectedCategory = null
+                    }
                     else -> when (val top = nav.over.lastOrNull()) {
                         null -> return@perform false
                         // The catalogue's pages go back one page at a time before they close.
@@ -443,6 +522,27 @@ private fun app.valen.core.AppSettings.wideSlice() = WideSettings(
     repeat = repeat,
 )
 
+private data class WideChromeSettings(
+    val profileName: String,
+    val avatar: String?,
+    val privateMode: Boolean,
+    val navigationStyle: NavigationStyle,
+    val stageChromeMode: StageChromeMode,
+    val navShowQuickSearch: Boolean,
+    val navShowPlaylists: Boolean,
+)
+
+private fun app.valen.core.AppSettings.wideChromeSlice() = WideChromeSettings(
+    profileName = profileName,
+    avatar = avatar,
+    privateMode = privateMode,
+    navigationStyle = navigationStyle,
+    stageChromeMode = stageChromeMode,
+    navShowQuickSearch = navShowQuickSearch,
+    navShowPlaylists = navShowPlaylists,
+)
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun WideApp(
     coordinator: PlaybackCoordinator,
@@ -450,26 +550,184 @@ private fun WideApp(
     nav: Nav,
     search: SearchState,
     rail: Boolean,
+    dismissNavOverlay: MutableState<(() -> Boolean)?>,
 ) {
+    val scope = LocalAppScope.current
+    val browser = LocalBrowser.current
     val hasTrack by remember(coordinator) {
         coordinator.nowPlaying.map { it?.track != null }.distinctUntilChanged()
     }.collectAsState(coordinator.nowPlaying.value?.track != null)
-    val sidebarSettingsFlow = remember(coordinator) {
-        coordinator.settings.map { Triple(it.profileName, it.avatar, it.privateMode) }.distinctUntilChanged()
+    val chromeSettingsFlow = remember(coordinator) {
+        coordinator.settings.map { it.wideChromeSlice() }.distinctUntilChanged()
     }
-    val sidebarSettings by sidebarSettingsFlow.collectAsState(
-        coordinator.settings.value.let { Triple(it.profileName, it.avatar, it.privateMode) },
-    )
+    val chromeSettings by chromeSettingsFlow.collectAsState(coordinator.settings.value.wideChromeSlice())
     val route = nav.top
+    val style = chromeSettings.navigationStyle
+    val stageChromeMode = chromeSettings.stageChromeMode
+    val onStage = route == Route.NowPlaying
 
-    // The stage carries its own transport; a dock under it would only repeat it.
-    val docked = hasTrack && route != Route.NowPlaying
+    // Hoisted navigation overlay states (always siblings under LocalBackdrop, never nested glass).
+    val crate = remember { CrateState() }
+    val openQuickListsOnStart by rememberPageValue("nav.quickListsOpen", false)
+    var stagePeekRevealed by remember { mutableStateOf(false) }
+
+    // Dismiss popovers cleanly whenever switching styles or entering Now Playing.
+    LaunchedEffect(style, onStage, openQuickListsOnStart) {
+        stagePeekRevealed = false
+        if (openQuickListsOnStart && style == NavigationStyle.UNIFIED_DOCK && !onStage) {
+            crate.open = true
+        } else {
+            crate.dismiss()
+        }
+    }
+
+    DisposableEffect(dismissNavOverlay, crate) {
+        dismissNavOverlay.value = {
+            if (crate.open) {
+                crate.dismiss()
+                true
+            } else {
+                false
+            }
+        }
+        onDispose { dismissNavOverlay.value = null }
+    }
+
+    // Playlist collection hoisted once so every navigation variation shares the same live list.
+    val saved by playlists.library.playlists.collectAsState()
+    val sessions by coordinator.sessions.collectAsState()
+    val accounts by playlists.accounts.collectAsState()
+    val reviveTick by coordinator.reviveTick.collectAsState()
+    val connected = remember(sessions) {
+        sessions.filterValues { it is SessionState.Connected }.keys
+    }
+    LaunchedEffect(connected) {
+        scope.launch { playlists.loadAccounts(connected) }
+    }
+    LaunchedEffect(reviveTick) {
+        if (reviveTick > 0) scope.launch { playlists.loadAccounts(connected, force = true) }
+    }
+    val savedKeys = remember(saved) { saved.mapNotNullTo(HashSet()) { it.source?.key } }
+    val accountRefs = remember(accounts, connected, savedKeys) {
+        ProviderId.services
+            .filter { it in connected }
+            .flatMap { accounts[it]?.playlists.orEmpty() }
+            .filterNot { it.sourceKey in savedKeys }
+    }
+    val navPlaylists = remember(saved, accountRefs) {
+        saved.map { SidebarPlaylist.Saved(it) } + accountRefs.map { SidebarPlaylist.Account(it) }
+    }
+    var openId by rememberPageValue<String?>("playlists.open", null)
+    var openRef by rememberPageValue<PlaylistRef?>("playlists.openRef", null)
+    var creatingPlaylist by rememberPageValue("playlists.creating", false)
+    val activePlaylistKey = if (route == Route.Playlists) {
+        openId?.let { "saved:$it" } ?: openRef?.let { ref ->
+            saved.firstOrNull { it.source?.key == ref.sourceKey }?.let { "saved:${it.id}" }
+                ?: "account:${ref.sourceKey}"
+        }
+    } else {
+        null
+    }
+
+    val navModel = WideNavModel(
+        current = route,
+        playlists = navPlaylists,
+        activePlaylistKey = activePlaylistKey,
+        profileName = chromeSettings.profileName,
+        avatar = chromeSettings.avatar,
+        privateMode = chromeSettings.privateMode,
+        canGoBack = (route == Route.Artist && browser.stack.size > 1) || nav.canGoBack,
+        canGoForward = nav.canGoForward,
+        showQuickSearch = chromeSettings.navShowQuickSearch,
+        showPlaylists = true,
+        compactWidth = rail,
+        onNavigate = { target ->
+            crate.dismiss()
+            if (target == Route.Playlists && route == Route.Playlists) {
+                openId = null
+                openRef = null
+            } else {
+                nav.open(target)
+            }
+        },
+        onOpenPlaylist = { item ->
+            crate.dismiss()
+            when (item) {
+                is SidebarPlaylist.Saved -> {
+                    openId = item.playlist.id
+                    openRef = null
+                    nav.open(Route.Playlists)
+                }
+                is SidebarPlaylist.Account -> {
+                    openId = null
+                    openRef = item.ref
+                    nav.open(Route.Playlists)
+                }
+            }
+        },
+        onPlayPlaylist = { item ->
+            scope.launch {
+                val tracks = when (item) {
+                    is SidebarPlaylist.Saved -> item.playlist.tracks
+                    is SidebarPlaylist.Account -> (playlists.openAccountPlaylist(item.ref) as? ImportResult.Imported)?.playlist?.tracks.orEmpty()
+                }
+                val playable = tracks.filter { playlists.canPlay(it) }.ifEmpty { tracks }
+                val first = playable.firstOrNull() ?: return@launch
+                coordinator.play(first, playable, from = item.title)
+            }
+        },
+        onCreatePlaylist = {
+            openId = null
+            openRef = null
+            creatingPlaylist = true
+            nav.open(Route.Playlists)
+        },
+        onBack = {
+            if (route == Route.Artist && browser.stack.size > 1) browser.back()
+            else nav.goBack()
+        },
+        onForward = { nav.goForward() },
+        onPrivateMode = coordinator::setPrivateMode,
+        onOpenSearchWithQuery = { q ->
+            search.query = q
+            nav.open(Route.Search)
+        },
+    )
+
+    // The stage carries its own transport; a player dock under it would only repeat it.
+    // Unified Dock keeps its compact nav capsule mounted on Now Playing so it glides smoothly to center.
+    val docked = hasTrack && !onStage
+    val stageHidden = onStage && stageChromeMode != StageChromeMode.ALWAYS
+    val stageMinimal = onStage && stageChromeMode == StageChromeMode.MINIMAL
+    val stagePeek = onStage && stageChromeMode == StageChromeMode.PEEK
+    val topBarExpanded = style == NavigationStyle.TOP_BAR && onStage && !stageHidden
+
     val gutter = if (rail) Layout.railGutter else Layout.desktopGutter
+    val effectiveStart = when {
+        stageHidden -> 0.dp
+        style == NavigationStyle.SIDEBAR -> Layout.chromeInset + (if (rail) Layout.railWidth else Layout.sidebarWidth)
+        style == NavigationStyle.STUDIO_FRAME -> Layout.chromeInset + Layout.railWidth
+        else -> 0.dp
+    }
+    val effectiveTop = when {
+        stageHidden -> 0.dp
+        topBarExpanded -> Layout.topBarHeight
+        style == NavigationStyle.TOP_BAR -> Layout.chromeInset + Layout.topBarHeight
+        style == NavigationStyle.STUDIO_FRAME -> Layout.chromeInset + Layout.studioRibbonHeight
+        else -> 0.dp
+    }
+    val effectiveBottom = when {
+        style == NavigationStyle.UNIFIED_DOCK && !stageHidden -> Layout.dockHeight + Space.step4
+        docked -> Layout.dockHeight + Space.step4
+        else -> 0.dp
+    }
     val chrome = Chrome(
-        start = Layout.chromeInset + (if (rail) Layout.railWidth else Layout.sidebarWidth),
-        bottom = if (docked) Layout.dockHeight + Space.step4 else 0.dp,
+        start = effectiveStart,
+        top = effectiveTop,
+        bottom = effectiveBottom,
         gutter = gutter,
         compact = false,
+        rail = rail,
     )
 
     val backdrop = remember { Backdrop() }
@@ -483,9 +741,9 @@ private fun WideApp(
                     playlists = playlists,
                     search = search,
                     onRoute = nav::open,
-                    // The stage and the import close back to where you were. The queue has no close
-                    // here: the side panel is right beside it.
-                    onClose = if (shown == Route.NowPlaying || shown == Route.Import || shown == Route.Mix || shown == Route.Sound) {
+                    // The stage and the import close back to where you were. When Top Bar expands across
+                    // Now Playing it carries the close chevron itself so there is never a duplicate.
+                    onClose = if ((shown == Route.NowPlaying && !topBarExpanded) || shown == Route.Import || shown == Route.Mix || shown == Route.Sound) {
                         ({ nav.close(shown) })
                     } else {
                         null
@@ -494,36 +752,205 @@ private fun WideApp(
                 )
             }
 
-        Lowlight(visible = docked, height = Layout.dockHeight + Space.step24)
+            Lowlight(
+                visible = effectiveBottom > 0.dp,
+                height = if (docked) Layout.dockHeight + Space.step12 else Layout.dockHeight + Space.step4,
+            )
         }
 
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
-        WideSidebar(
-            current = route,
-            onNavigate = nav::open,
-            coordinator = coordinator,
-            playlists = playlists,
-            profileName = sidebarSettings.first,
-            avatar = sidebarSettings.second,
-            privateMode = sidebarSettings.third,
-            onPrivateMode = coordinator::setPrivateMode,
-            condensed = rail,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = Layout.chromeInset, top = Layout.chromeInset, bottom = Layout.chromeInset),
-        )
+        // Stage Peek hover zones (only when on NowPlaying with StageChromeMode.PEEK).
+        if (stagePeek) {
+            if (style == NavigationStyle.SIDEBAR || style == NavigationStyle.STUDIO_FRAME) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .width(18.dp)
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (e.type == PointerEventType.Enter) stagePeekRevealed = true
+                                }
+                            }
+                        },
+                )
+            }
+            if (style == NavigationStyle.TOP_BAR || style == NavigationStyle.STUDIO_FRAME) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (e.type == PointerEventType.Enter) stagePeekRevealed = true
+                                }
+                            }
+                        },
+                )
+            }
+        }
 
-        Rising(
-            visible = docked,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(start = chrome.start + gutter, end = gutter, bottom = Space.step4),
-        ) {
-            WidePlayerDock(
-                coordinator = coordinator,
-                playlists = playlists,
-                route = route,
-                nav = nav,
+        val showMainNav = !stageMinimal && (!stagePeek || stagePeekRevealed)
+        val peekWrapModifier = if (stagePeek) {
+            Modifier.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        if (e.type == PointerEventType.Exit) stagePeekRevealed = false
+                    }
+                }
+            }
+        } else {
+            Modifier
+        }
+
+        when (style) {
+            NavigationStyle.SIDEBAR -> {
+                AnimatedVisibility(
+                    visible = showMainNav,
+                    enter = fadeIn(Motion.fade()) + slideInHorizontally(Motion.liquid()) { -it },
+                    exit = fadeOut(Motion.fade()) + slideOutHorizontally(Motion.standard()) { -it },
+                    modifier = Modifier.align(Alignment.CenterStart).then(peekWrapModifier),
+                ) {
+                    Sidebar(
+                        current = route,
+                        onNavigate = navModel.onNavigate,
+                        profileName = chromeSettings.profileName,
+                        avatar = chromeSettings.avatar,
+                        privateMode = chromeSettings.privateMode,
+                        onPrivateMode = coordinator::setPrivateMode,
+                        playlists = navPlaylists,
+                        activePlaylistKey = activePlaylistKey,
+                        onOpenPlaylist = navModel.onOpenPlaylist,
+                        condensed = rail,
+                        modifier = Modifier.padding(
+                            start = Layout.chromeInset,
+                            top = Layout.chromeInset,
+                            bottom = Layout.chromeInset,
+                        ),
+                    )
+                }
+
+                Rising(
+                    visible = docked,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = chrome.start + gutter, end = gutter, bottom = Space.step4),
+                ) {
+                    WidePlayerDock(
+                        coordinator = coordinator,
+                        playlists = playlists,
+                        route = route,
+                        nav = nav,
+                    )
+                }
+            }
+
+            NavigationStyle.TOP_BAR -> {
+                AnimatedVisibility(
+                    visible = showMainNav,
+                    enter = fadeIn(Motion.fade()) + slideInVertically(Motion.liquid()) { -it },
+                    exit = fadeOut(Motion.fade()) + slideOutVertically(Motion.standard()) { -it },
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().then(peekWrapModifier),
+                ) {
+                    TopBarChrome(
+                        model = navModel,
+                        expanded = topBarExpanded,
+                        onCloseStage = { nav.close(Route.NowPlaying) },
+                    )
+                }
+
+                Rising(
+                    visible = docked,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = gutter, vertical = Space.step4),
+                ) {
+                    WidePlayerDock(
+                        coordinator = coordinator,
+                        playlists = playlists,
+                        route = route,
+                        nav = nav,
+                    )
+                }
+            }
+
+            NavigationStyle.STUDIO_FRAME -> {
+                AnimatedVisibility(
+                    visible = showMainNav,
+                    enter = fadeIn(Motion.fade()),
+                    exit = fadeOut(Motion.fade()),
+                    modifier = Modifier.fillMaxSize().then(peekWrapModifier),
+                ) {
+                    StudioFrameChrome(
+                        model = navModel,
+                    )
+                }
+
+                Rising(
+                    visible = docked,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = chrome.start + gutter, end = gutter, bottom = Space.step4),
+                ) {
+                    WidePlayerDock(
+                        coordinator = coordinator,
+                        playlists = playlists,
+                        route = route,
+                        nav = nav,
+                    )
+                }
+            }
+
+            NavigationStyle.UNIFIED_DOCK -> {
+                AnimatedVisibility(
+                    visible = showMainNav,
+                    enter = fadeIn(Motion.fade()) + slideInVertically(Motion.liquid()) { it },
+                    exit = fadeOut(Motion.fade()) + slideOutVertically(Motion.standard()) { it },
+                    modifier = Modifier.align(Alignment.BottomCenter).then(peekWrapModifier),
+                ) {
+                    UnifiedDockChrome(
+                        model = navModel,
+                        crate = crate,
+                        docked = docked,
+                        onStage = onStage,
+                        playerContent = {
+                            WidePlayerDock(
+                                coordinator = coordinator,
+                                playlists = playlists,
+                                route = route,
+                                nav = nav,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        if (stageMinimal) {
+            MinimalStagePill(
+                model = navModel,
+                onOpenCrate = if (style == NavigationStyle.UNIFIED_DOCK) {
+                    { crate.toggle() }
+                } else {
+                    null
+                },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = chrome.gutter + Space.step10, top = Space.step2),
+            )
+        }
+
+        // Sibling overlays under LocalBackdrop so glass never stacks inside glass.
+        if (style == NavigationStyle.UNIFIED_DOCK) {
+            QuickListsPopout(
+                state = crate,
+                model = navModel,
             )
         }
 
@@ -573,12 +1000,19 @@ private fun WideApp(
             bottom = chrome.bottom,
             modifier = Modifier.fillMaxSize(),
         )
+        app.valen.ui.components.SpotifyKillSheetHost(
+            coordinator = coordinator,
+            compact = false,
+            start = chrome.start,
+            bottom = chrome.bottom,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         NoticeBanner(
             coordinator = coordinator,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(start = chrome.start + gutter, end = gutter, top = Space.step4),
+                .padding(start = chrome.start + gutter, end = gutter, top = chrome.top + Space.step4),
         )
         // Songs added to the queue, flying into the dock.
         app.valen.ui.components.FlightHost(app.valen.ui.components.LocalFlights.current)
@@ -803,6 +1237,7 @@ private fun PhoneApp(
         app.valen.ui.update.UpdateSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.update.WhatsNewHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.signin.SignInSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
+        app.valen.ui.components.SpotifyKillSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
     }
 }
 
@@ -881,7 +1316,7 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
                             return@drawWithContent
                         }
                         // The page's own spot is about where its title is, at the top of its column.
-                        val origin = Offset(chrome.start.toPx() + chrome.gutter.toPx() + 60.dp.toPx(), 90.dp.toPx())
+                        val origin = Offset(chrome.start.toPx() + chrome.gutter.toPx() + 60.dp.toPx(), chrome.top.toPx() + 90.dp.toPx())
                         drawArrival(
                             arrival = arrival,
                             progress = p,
@@ -1052,12 +1487,16 @@ private fun WideSidebar(
     val saved by playlists.library.playlists.collectAsState()
     val sessions by coordinator.sessions.collectAsState()
     val accounts by playlists.accounts.collectAsState()
+    val reviveTick by coordinator.reviveTick.collectAsState()
     val connected = remember(sessions) {
         sessions.filterValues { it is SessionState.Connected }.keys
     }
     val appScope = LocalAppScope.current
     LaunchedEffect(connected) {
         appScope.launch { playlists.loadAccounts(connected) }
+    }
+    LaunchedEffect(reviveTick) {
+        if (reviveTick > 0) appScope.launch { playlists.loadAccounts(connected, force = true) }
     }
     val savedKeys = remember(saved) { saved.mapNotNullTo(HashSet()) { it.source?.key } }
     val accountRefs = remember(accounts, connected, savedKeys) {

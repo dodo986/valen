@@ -69,6 +69,7 @@ Valen is made with Kotlin and Compose Multiplatform. Mix and match between diffe
 - **Word synced lyrics** fetched from Lyprio (with LiriQo fallback), Spotify, and LRCLIB, complete with tap-to-seek and marker-pen highlights, and a **poster studio** that turns a verse into a PNG, a looping GIF, or a video over the song's own audio with the words timed to it (desktop).
 - **Discovery, profile & Discord** personalized Home mixes, Taste Tuner, Private Mode, unified artist pages, 3D CRT TV profile, *Your week* recaps, and customizable Discord Rich Presence.
 - **Native controls & verified updates** Linux MPRIS, Windows SMTC, Android media session with SHA-256 verified auto updates from GitHub Releases.
+- **One desktop instance at a time** Linux and Windows allow one running Valen per user; a second launch brings the running window to the front (including from the system tray) so two copies never fight over the Chrome profile, DevTools port, media session, or settings.
 
 ## Install
 

@@ -11,6 +11,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -281,6 +282,15 @@ class PlaybackCoordinator(
      */
     @Volatile private var asked: Track? = null
 
+    private val _killedProviders = MutableStateFlow<Set<ProviderId>>(emptySet())
+    val killedProviders: StateFlow<Set<ProviderId>> = _killedProviders.asStateFlow()
+
+    private val _busyProviders = MutableStateFlow<Set<ProviderId>>(emptySet())
+    val busyProviders: StateFlow<Set<ProviderId>> = _busyProviders.asStateFlow()
+
+    private val _reviveTick = MutableStateFlow(0)
+    val reviveTick: StateFlow<Int> = _reviveTick.asStateFlow()
+
     init {
         syncProviderCrossfade()
         initial.session?.let { saved ->
@@ -318,6 +328,32 @@ class PlaybackCoordinator(
             }
         }
         providers.forEach { provider ->
+            if (provider is KillableProvider) {
+                if (provider.killed.value) {
+                    _killedProviders.value = _killedProviders.value + provider.id
+                }
+                if (provider.killing.value) {
+                    _busyProviders.value = _busyProviders.value + provider.id
+                }
+                scope.launch {
+                    provider.killed.collect { isKilled ->
+                        _killedProviders.value = if (isKilled) {
+                            _killedProviders.value + provider.id
+                        } else {
+                            _killedProviders.value - provider.id
+                        }
+                    }
+                }
+                scope.launch {
+                    provider.killing.collect { busy ->
+                        _busyProviders.value = if (busy) {
+                            _busyProviders.value + provider.id
+                        } else {
+                            _busyProviders.value - provider.id
+                        }
+                    }
+                }
+            }
             scope.launch {
                 var first = true
                 provider.player.collect {
@@ -521,6 +557,28 @@ class PlaybackCoordinator(
      */
     val services: List<ProviderId> = ProviderId.services.filter { it in byId }
 
+    fun canKill(id: ProviderId): Boolean = byId[id] is KillableProvider
+
+    fun isKilled(id: ProviderId): Boolean = (byId[id] as? KillableProvider)?.killed?.value == true
+
+    suspend fun killProvider(id: ProviderId) {
+        val killable = byId[id] as? KillableProvider ?: return
+        if (_active.value == id) silence()
+        runCatching { killable.killKeepData() }
+            .onSuccess { confirm("${id.label} killed — data saved") }
+            .onFailure { say(it.message ?: "Could not kill ${id.label}") }
+    }
+
+    suspend fun reviveProvider(id: ProviderId) {
+        val killable = byId[id] as? KillableProvider ?: return
+        runCatching { killable.revive() }
+            .onSuccess {
+                _reviveTick.value += 1
+                confirm("${id.label} revived")
+            }
+            .onFailure { say(it.message ?: "Could not revive ${id.label}") }
+    }
+
     suspend fun connect(id: ProviderId) {
         runCatching { byId[id]?.connect() }.onFailure { say(it.message ?: "Could not connect") }
     }
@@ -530,6 +588,38 @@ class PlaybackCoordinator(
             if (_active.value == id) runCatching { provider.pause() }
             runCatching { provider.disconnect() }
         }
+    }
+
+    /**
+     * Fast single-provider artwork lookup for browse cards (moods & genres). Queries one ready
+     * non-local service at a time (YouTube Music first for pure-HTTP speed, then SoundCloud, then
+     * any other usable service) and returns as soon as [limit] distinct covers are found. Never
+     * wakes Spotify's browser and never waits on slow multi-service fan-out.
+     */
+    suspend fun quickCovers(query: String, limit: Int = 2): List<String> {
+        val q = query.trim()
+        if (q.isEmpty() || limit <= 0) return emptyList()
+        val preferred = listOf(ProviderId.YOUTUBE_MUSIC, ProviderId.SOUNDCLOUD)
+        val candidates = (preferred + byId.keys.filter { it !in preferred && it != ProviderId.LOCAL })
+            .mapNotNull { id -> byId[id] }
+            .filter { it.playsSignedOut || it.session.value is SessionState.Connected }
+        val fetchLimit = (limit * 4).coerceAtLeast(6)
+        var partial: List<String> = emptyList()
+        for (provider in candidates) {
+            val urls = withTimeoutOrNull(4_000L) {
+                runCatching { provider.search(q, fetchLimit) }
+                    .getOrElse { error ->
+                        if (error is CancellationException) throw error
+                        emptyList()
+                    }
+                    .mapNotNull { it.artworkUrl?.takeIf(String::isNotBlank) }
+                    .distinct()
+                    .take(limit)
+            }.orEmpty()
+            if (urls.size >= limit) return urls
+            if (urls.size > partial.size) partial = urls
+        }
+        return partial
     }
 
     suspend fun search(query: String, enabled: Set<ProviderId> = byId.keys): List<ProviderSearchResult> {
@@ -1413,9 +1503,9 @@ class PlaybackCoordinator(
         job?.join()
     }
 
-    /** Whether [id] can play right now (either signed-out capable or connected). */
+    /** Whether [id] can play right now (either signed-out capable or connected, and not killed). */
     fun canUseProvider(id: ProviderId): Boolean =
-        byId[id]?.let { it.playsSignedOut || it.session.value is SessionState.Connected } == true
+        !isKilled(id) && byId[id]?.let { it.playsSignedOut || it.session.value is SessionState.Connected } == true
 
     /** Whether [track] can play in the current queue, accounting for any pending cross-provider route. */
     private fun canPlayInQueue(track: Track): Boolean =
@@ -1778,6 +1868,7 @@ class PlaybackCoordinator(
      */
     fun canPlayNow(track: Track): Boolean {
         if (isKept(track)) return true
+        if (isKilled(track.provider)) return false
         val provider = byId[track.provider] ?: return false
         return provider.playsSignedOut || provider.session.value is SessionState.Connected
     }
@@ -2455,6 +2546,14 @@ class PlaybackCoordinator(
     fun setNowPlayingStyle(style: NowPlayingStyle) = updateSettings { it.copy(nowPlayingStyle = style) }
 
     fun setNowPlayingMusicVideo(on: Boolean) = updateSettings { it.copy(nowPlayingMusicVideo = on) }
+
+    fun setNavigationStyle(style: NavigationStyle) = updateSettings { it.copy(navigationStyle = style) }
+
+    fun setStageChromeMode(mode: StageChromeMode) = updateSettings { it.copy(stageChromeMode = mode) }
+
+    fun setNavShowQuickSearch(on: Boolean) = updateSettings { it.copy(navShowQuickSearch = on) }
+
+    fun setNavShowPlaylists(on: Boolean) = updateSettings { it.copy(navShowPlaylists = on) }
 
     fun setCrossmix(on: Boolean) {
         updateSettings {

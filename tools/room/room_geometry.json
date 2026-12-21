@@ -1,0 +1,65 @@
+{
+  "sceneWidth": 1600,
+  "sceneHeight": 900,
+  "tvShellRect": [
+    0.41813,
+    0.25889,
+    0.345,
+    0.52556
+  ],
+  "tvGlassRect": [
+    0.52312,
+    0.31222,
+    0.19437,
+    0.27556
+  ],
+  "tubeRect": [
+    0.52312,
+    0.31111,
+    0.195,
+    0.27778
+  ],
+  "screenRotationY": 11.36,
+  "vhsRestRect": [
+    0.54,
+    0.22778,
+    0.14813,
+    0.04889
+  ],
+  "vhsShadowRect": [
+    0.51187,
+    0.25778,
+    0.20625,
+    0.02333
+  ],
+  "vhsSpineLabelRect": [
+    0.17302,
+    0.13663,
+    0.80551,
+    0.61731
+  ],
+  "vhsTiltDeg": 0.699,
+  "vhsSpineTiltDeg": 0.699,
+  "vcrFasciaRect": [
+    0.54168,
+    0.6139,
+    0.16719,
+    0.13688
+  ],
+  "vcrFasciaRollDeg": -2.417,
+  "curtainBounds": [
+    0.0,
+    0.0,
+    0.42486,
+    0.7169
+  ],
+  "curtainSeamX": 0.17296,
+  "spillOrigin": [
+    0.62346,
+    0.45016
+  ],
+  "deskOrigin": [
+    0.69199,
+    0.83693
+  ]
+}

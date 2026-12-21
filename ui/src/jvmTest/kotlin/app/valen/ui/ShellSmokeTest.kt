@@ -2108,7 +2108,7 @@ class ShellSmokeTest {
 
     @Test
     @org.junit.jupiter.api.Timeout(60)
-    fun `whats new appears after upgrading from beta 1 and marks version seen`() = runSkikoComposeUiTest(
+    fun `whats new appears after upgrading to beta 4 and saves live choices`() = runSkikoComposeUiTest(
         Size(1280f, 800f),
     ) {
         mainClock.autoAdvance = false
@@ -2117,30 +2117,44 @@ class ShellSmokeTest {
             val coordinator = PlaybackCoordinator(
                 providers = ProviderId.services.map { FakeProvider(it) },
                 scope = scope,
-                settingsStore = SettingsStore(read = { """{"onboarded":true}""" }, write = {}),
-                version = "1.0.0-beta.2",
+                settingsStore = SettingsStore(read = { """{"onboarded":true,"lastSeenVersion":"1.0.0-beta.3.1"}""" }, write = {}),
+                version = "1.0.0-beta.4",
             )
             val playlists = playlists(coordinator)
             setContent { ValenApp(coordinator, playlists, "home") }
-            settleUntil(5_000) { runCatching { onNodeWithText("What's new in Beta 2").assertExists() }.isSuccess }
-            onNodeWithText("New Now Playing stage").assertExists()
+            settleUntil(5_000) { runCatching { onNodeWithText("What's new in Beta 4").assertExists() }.isSuccess }
+            onNodeWithText("Four navigation layouts").assertExists()
 
+            // Page 2: Navigation (interactive GIF gallery)
             onNodeWithText("Next").performClick()
-            settle(300)
-            onNodeWithText("Graffiti lyrics & Poster Studio").assertExists()
+            settle(350)
+            onNodeWithText("Studio frame").performClick()
+            settle(250)
+            assertEquals(app.valen.core.NavigationStyle.STUDIO_FRAME, coordinator.settings.value.navigationStyle)
 
+            // Page 3: Stage (real screenshots)
             onNodeWithText("Next").performClick()
-            settle(300)
-            onNodeWithText("Crossfade, Crossmix & Customizability").assertExists()
+            settle(350)
+            onNodeWithText("Room").performClick()
+            settle(250)
+            assertEquals(app.valen.core.NowPlayingStyle.ROOM, coordinator.settings.value.nowPlayingStyle)
 
+            // Page 4: Crossfade
             onNodeWithText("Next").performClick()
-            settle(300)
-            onNodeWithText("Pro sound, casting & speed").assertExists()
+            settle(350)
+            onNodeWithText("Crossmix").assertExists()
+
+            // Page 5: Lyrics pen
+            onNodeWithText("Next").performClick()
+            settle(350)
+            onNodeWithText("Frequent").performClick()
+            settle(250)
+            assertEquals(app.valen.core.PenFrequency.FREQUENT, coordinator.settings.value.lyricsPenFrequency)
 
             onNodeWithText("Start listening").performClick()
             settle(400)
-            assertEquals("1.0.0-beta.2", coordinator.settings.value.lastSeenVersion)
-            assertTrue(onAllNodesWithText("What's new in Beta 2").fetchSemanticsNodes().isEmpty())
+            assertEquals("1.0.0-beta.4", coordinator.settings.value.lastSeenVersion)
+            assertTrue(onAllNodesWithText("What's new in Beta 4").fetchSemanticsNodes().isEmpty())
         } finally {
             scope.cancel()
         }

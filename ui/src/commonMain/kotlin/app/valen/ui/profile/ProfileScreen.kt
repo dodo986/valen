@@ -123,6 +123,7 @@ fun ProfileScreen(coordinator: PlaybackCoordinator, modifier: Modifier = Modifie
     val settings by coordinator.settings.collectAsState()
     val log by coordinator.stats.log.collectAsState()
     val sessions by coordinator.sessions.collectAsState()
+    val reviveTick by coordinator.reviveTick.collectAsState()
     val reduced = LocalReducedMotion.current
 
     val socialProviders = remember(sessions, coordinator) {
@@ -137,7 +138,7 @@ fun ProfileScreen(coordinator: PlaybackCoordinator, modifier: Modifier = Modifie
             socialProfiles = socialProfiles.filterKeys { it in socialProviders }
         }
     }
-    LaunchedEffect(selectedProvider) {
+    LaunchedEffect(selectedProvider, reviveTick) {
         val target = selectedProvider ?: return@LaunchedEffect
         val loaded = try {
             coordinator.mySocialProfile(target)
@@ -273,7 +274,7 @@ private fun MyProfilePage(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val compact = chrome.compact
-        val bannerHeight = if (compact) 180.dp else 236.dp
+        val bannerHeight = (if (compact) 180.dp else 236.dp) + chrome.top
         val room = maxWidth - chrome.start - chrome.gutter * 2
         val tvWidth = if (compact) room.coerceIn(156.dp, 200.dp) else 204.dp
         val overlap = if (compact) 78.dp else 98.dp

@@ -273,7 +273,7 @@ fun NowPlayingScreen(
         val current = track
         val resolver = coordinator.videoResolver
         if (current != null &&
-            settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE &&
+            (settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE || settings.nowPlayingStyle == NowPlayingStyle.ROOM) &&
             settings.nowPlayingMusicVideo &&
             !reduced &&
             resolver != null
@@ -344,6 +344,156 @@ fun NowPlayingScreen(
     }
 
     Box(modifier = modifier.fillMaxSize().background(ValenColors.Background)) {
+        if (settings.nowPlayingStyle == NowPlayingStyle.ROOM) {
+            app.valen.ui.room.RoomStage(
+                coordinator = coordinator,
+                track = track,
+                snapshot = snapshot,
+                position = position,
+                volume = settings.volume,
+                next = next,
+                tones = tones,
+                lyricsShown = settings.lyrics,
+                videoStream = videoStream,
+                preferCover = preferCover,
+                onPreferCoverChange = { preferCover = it },
+                liked = liked,
+                onToggleLiked = if (library != null && track != null) {
+                    { scope.launch { library.toggleLiked(track) } }
+                } else {
+                    null
+                },
+                shuffle = settings.shuffle,
+                repeat = settings.repeat,
+                onShuffle = controls.modes.onShuffle,
+                onRepeat = controls.modes.onRepeat,
+                onSeek = controls.onSeek,
+                onPrevious = controls.onPrevious,
+                onToggle = controls.onToggle,
+                onNext = controls.onNext,
+                onVolume = controls.onVolume,
+                onOpenQueue = onOpenQueue,
+                onBrowse = onBrowse,
+                sleep = controls.sleep,
+                lyrics = controls.lyrics,
+                showVolume = !chrome.compact,
+                topInset = chrome.top + if (onClose != null) Space.step12 else Space.step6,
+                leftChrome = chrome.start,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Keep top-right utility controls (or bottom-right when a top bar exists), phone close chevron, and cast sheet consistent over Room.
+            val moveToolsDown = !chrome.compact && chrome.top > 0.dp
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(start = chrome.start)) {
+                val side = maxWidth >= 820.dp && maxWidth >= maxHeight
+                if (track != null) {
+                    val sound by coordinator.sound.collectAsState()
+                    Row(
+                        modifier = Modifier
+                            .align(if (moveToolsDown) Alignment.BottomEnd else Alignment.TopEnd)
+                            .padding(
+                                end = chrome.gutter - Space.step2,
+                                top = if (moveToolsDown) 0.dp else chrome.top + Space.step2,
+                                bottom = if (moveToolsDown) chrome.bottom + 84.dp else 0.dp,
+                            ),
+                    ) {
+                        IconTap(
+                            icon = Icons.Rounded.Lyrics,
+                            label = if (settings.lyrics) "Hide lyrics" else "Show lyrics",
+                            onClick = { coordinator.setLyricsShown(!settings.lyrics) },
+                            tint = if (settings.lyrics) ValenColors.Primary else ValenColors.Text,
+                            iconSize = 24.dp,
+                        )
+                        val songMenu = app.valen.ui.menu.LocalSongMenu.current
+                        IconTap(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = "Lyric poster",
+                            onClick = {
+                                songMenu.open(
+                                    track = track,
+                                    origin = MenuOrigin.Player,
+                                    page = app.valen.ui.menu.MenuPage.ShareLyric,
+                                )
+                            },
+                            tint = ValenColors.Text,
+                            iconSize = 22.dp,
+                        )
+                        if (onSound != null) {
+                            IconTap(
+                                icon = Icons.Rounded.GraphicEq,
+                                label = "Sound",
+                                onClick = onSound,
+                                tint = when {
+                                    coordinator.effectSupport(track) is app.valen.core.EffectSupport.None -> ValenColors.Text3
+                                    sound.on && !sound.isFlat -> ValenColors.Primary
+                                    else -> ValenColors.Text
+                                },
+                                iconSize = 24.dp,
+                            )
+                        }
+                        if (coordinator.cast != null) {
+                            IconTap(
+                                icon = Icons.Rounded.Cast,
+                                label = "Devices & Cast",
+                                onClick = { showCast = !showCast },
+                                tint = if (castState is app.valen.core.CastState.Connected) ValenColors.Primary else ValenColors.Text,
+                                iconSize = 22.dp,
+                            )
+                        }
+                        IconTap(
+                            icon = Icons.Rounded.Bedtime,
+                            label = "Bedside OLED mode",
+                            onClick = { bedsideOled = true },
+                            tint = ValenColors.Text2,
+                            iconSize = 22.dp,
+                        )
+                        MoreButton(track = track, origin = MenuOrigin.Player, tint = ValenColors.Text, iconSize = 26.dp)
+                    }
+                }
+                if (onClose != null) {
+                    IconTap(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        label = "Close the player",
+                        onClick = onClose,
+                        tint = ValenColors.Text,
+                        iconSize = 28.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = chrome.gutter - Space.step2, top = chrome.top + Space.step2),
+                    )
+                }
+                if (showCast) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.42f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { showCast = false },
+                            ),
+                    ) {
+                        app.valen.ui.components.CastDevicesSheet(
+                            coordinator = coordinator,
+                            onClose = { showCast = false },
+                            modifier = Modifier
+                                .align(if (side) (if (moveToolsDown) Alignment.BottomEnd else Alignment.TopEnd) else Alignment.BottomCenter)
+                                .padding(
+                                    top = if (side && !moveToolsDown) chrome.top + Space.step12 else Space.step4,
+                                    end = if (side) chrome.gutter else Space.step4,
+                                    start = Space.step4,
+                                    bottom = if (side && moveToolsDown) chrome.bottom + 132.dp else Space.step4,
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {},
+                                ),
+                        )
+                    }
+                }
+            }
+            return@Box
+        }
         if (settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE && track != null) {
             ImmersiveBlurredBackdrop(
                 artworkUrl = track.artworkUrl,
@@ -360,11 +510,12 @@ fun NowPlayingScreen(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        val moveToolsDown = !chrome.compact && chrome.top > 0.dp
         androidx.compose.runtime.CompositionLocalProvider(app.valen.ui.components.LocalRepaintSpot provides spot) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = chrome.start)
+                .padding(start = chrome.start, top = chrome.top, bottom = chrome.bottom)
                 .graphicsLayer {
                     val dy = stageGestures.offsetY.value
                     if (dy > 0f) {
@@ -424,8 +575,10 @@ fun NowPlayingScreen(
                             videoStream = videoStream,
                             preferCover = preferCover,
                             onPreferCoverChange = { preferCover = it },
-                            topInset = Space.step12,
+                            topInset = if (chrome.top > 0.dp) Space.step4 else Space.step12,
+                            bottomInset = if (moveToolsDown) Space.step12 else Space.step5,
                             rightGutter = chrome.gutter,
+                            roundTopStart = chrome.start > 0.dp && chrome.top > 0.dp,
                             slide = slide,
                         )
 
@@ -456,7 +609,7 @@ fun NowPlayingScreen(
                             preferCover = preferCover,
                             onPreferCoverChange = { preferCover = it },
                             showVolume = !chrome.compact,
-                            topInset = if (onClose != null) Space.step12 else Space.step6,
+                            topInset = chrome.top + if (onClose != null) Space.step12 else Space.step6,
                             slide = slide,
                         )
 
@@ -472,7 +625,7 @@ fun NowPlayingScreen(
                             stageWidth = stageWidth,
                             stageHeight = stageHeight,
                             showVolume = !chrome.compact,
-                            topInset = if (onClose != null) Space.step12 else Space.step6,
+                            topInset = chrome.top + if (onClose != null) Space.step12 else Space.step6,
                             slide = slide,
                         )
                     }
@@ -483,8 +636,12 @@ fun NowPlayingScreen(
                 val sound by coordinator.sound.collectAsState()
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(end = chrome.gutter - Space.step2, top = Space.step2),
+                        .align(if (moveToolsDown) Alignment.BottomEnd else Alignment.TopEnd)
+                        .padding(
+                            end = chrome.gutter - Space.step2,
+                            top = if (moveToolsDown) 0.dp else Space.step2,
+                            bottom = if (moveToolsDown) Space.step3 else 0.dp,
+                        ),
                 ) {
                     // The song's words, beside the cover or in its place; in the one colour while shown.
                     IconTap(
@@ -569,12 +726,12 @@ fun NowPlayingScreen(
                         coordinator = coordinator,
                         onClose = { showCast = false },
                         modifier = Modifier
-                            .align(if (side) Alignment.TopEnd else Alignment.BottomCenter)
+                            .align(if (side) (if (moveToolsDown) Alignment.BottomEnd else Alignment.TopEnd) else Alignment.BottomCenter)
                             .padding(
-                                top = if (side) Space.step12 else Space.step4,
+                                top = if (side && !moveToolsDown) Space.step12 else Space.step4,
                                 end = if (side) chrome.gutter else Space.step4,
                                 start = Space.step4,
-                                bottom = Space.step4,
+                                bottom = if (side && moveToolsDown) Space.step12 else Space.step4,
                             )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -1074,7 +1231,7 @@ private fun StageWords(
  * button just says where it leads.
  */
 @Composable
-private fun UpNext(next: Track?, onOpenQueue: () -> Unit) {
+internal fun UpNext(next: Track?, onOpenQueue: () -> Unit) {
     if (next == null) {
         QuietButton(label = "Queue", icon = Icons.AutoMirrored.Rounded.QueueMusic, onClick = onOpenQueue)
         return
@@ -1286,7 +1443,7 @@ private fun ImmersiveBlurredBackdrop(
 }
 
 @Composable
-private fun StageMediaSwitch(
+internal fun StageMediaSwitch(
     preferCover: Boolean,
     onSelectCover: (Boolean) -> Unit,
 ) {
@@ -1512,7 +1669,9 @@ private fun ImmersiveSideStage(
     preferCover: Boolean,
     onPreferCoverChange: (Boolean) -> Unit,
     topInset: Dp,
+    bottomInset: Dp = Space.step5,
     rightGutter: Dp,
+    roundTopStart: Boolean = false,
     slide: StageSlideState,
 ) {
     val reduced = LocalReducedMotion.current
@@ -1521,7 +1680,11 @@ private fun ImmersiveSideStage(
             state = slide,
             modifier = Modifier
                 .weight(0.48f)
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .then(
+                    if (roundTopStart) Modifier.clip(RoundedCornerShape(topStart = 24.dp))
+                    else Modifier,
+                ),
         ) { pageTrack, active ->
             ImmersiveStageMedia(
                 track = pageTrack,
@@ -1543,7 +1706,7 @@ private fun ImmersiveSideStage(
             modifier = Modifier
                 .weight(0.52f)
                 .fillMaxHeight()
-                .padding(top = topInset, end = rightGutter, bottom = Space.step5, start = Space.step4),
+                .padding(top = topInset, end = rightGutter, bottom = bottomInset, start = Space.step4),
         ) { lyrics ->
             if (lyrics != null) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -1757,5 +1920,5 @@ private fun ImmersiveTallStage(
 }
 
 @Composable
-private fun LiveSeekBar(position: State<Long>, durationMs: Long, enabled: Boolean, onSeek: (Long) -> Unit) =
-    SeekBar(positionMs = { position.value }, durationMs = durationMs, enabled = enabled, onSeek = onSeek)
+internal fun LiveSeekBar(position: State<Long>, durationMs: Long, enabled: Boolean, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) =
+    SeekBar(positionMs = { position.value }, durationMs = durationMs, enabled = enabled, onSeek = onSeek, modifier = modifier)

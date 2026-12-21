@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import app.valen.core.UpdatePrefs
@@ -36,25 +37,31 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import app.valen.ui.components.ProgressRail
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Slider
 import app.valen.core.ColorPreset
 import app.valen.core.CrossfadeMode
+import app.valen.core.NavigationStyle
 import app.valen.core.NowPlayingStyle
 import app.valen.core.TranslationLanguages
 import app.valen.ui.components.FilterPill
@@ -65,6 +72,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -76,7 +84,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import app.valen.core.AudioQuality
@@ -98,6 +108,11 @@ import app.valen.ui.components.SectionHeader
 import app.valen.ui.components.SegmentedFilter
 import app.valen.ui.components.ServiceTile
 import app.valen.ui.components.Toggle
+import app.valen.ui.components.LocalSpotifyKillSheet
+import app.valen.ui.components.NavigationStyleGallery
+import app.valen.ui.components.StageStyleGallery
+import app.valen.ui.components.pressScale
+import app.valen.ui.components.rememberInteraction
 import app.valen.ui.components.tap
 import androidx.compose.ui.semantics.Role
 import app.valen.ui.theme.Layout
@@ -228,7 +243,8 @@ private val SettingsSearchIndex = listOf(
     SettingsSearchEntry("Translate lyrics language", SettingsPart.Playback, "translate translation language code"),
     SettingsSearchEntry("Crossfade & DJ Crossmix", SettingsPart.Customizability, "crossfade crossmix overlap gapless transition auto manual"),
     SettingsSearchEntry("Color presets & Cover colour", SettingsPart.Customizability, "colour color pink preset accent palette theme"),
-    SettingsSearchEntry("Now Playing layout & Music videos", SettingsPart.Customizability, "now playing stage immersive classic music video"),
+    SettingsSearchEntry("Now Playing layout & Music videos", SettingsPart.Customizability, "now playing stage immersive classic room crt tv vhs music video"),
+    SettingsSearchEntry("Navigation bar & layout", SettingsPart.Customizability, "navigation sidebar topbar top bar dock rail studio frame auto hide peek crate quick search"),
     SettingsSearchEntry("Motion speed & Element blur", SettingsPart.Customizability, "motion speed animation blur glass performance"),
     SettingsSearchEntry("Downloads & Offline folder", SettingsPart.Downloads, "offline downloads folder storage"),
     SettingsSearchEntry("Backup & restore (.zip)", SettingsPart.Downloads, "backup restore zip export import playlists"),
@@ -619,7 +635,11 @@ private fun PartSummary(part: SettingsPart, coordinator: PlaybackCoordinator, co
                 CrossfadeMode.CROSSMIX -> "Crossmix"
             }
             val colorLabel = if (settings.coverColour) "Cover colour" else settings.colorPreset.label
-            "$cfLabel · $colorLabel · ${if (settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE) "Immersive" else "Classic"}"
+            "$cfLabel · $colorLabel · ${when (settings.nowPlayingStyle) {
+                NowPlayingStyle.IMMERSIVE -> "Immersive"
+                NowPlayingStyle.CLASSIC -> "Classic"
+                NowPlayingStyle.ROOM -> "Room"
+            }}"
         }
         SettingsPart.Downloads -> {
             val shelf = coordinator.offline
@@ -674,16 +694,24 @@ private fun ServicesPart(coordinator: PlaybackCoordinator) {
     val scope = LocalAppScope.current
     val sessions by coordinator.sessions.collectAsState()
     val settings by coordinator.settings.collectAsState()
+    val killedProviders by coordinator.killedProviders.collectAsState()
+    val busyProviders by coordinator.busyProviders.collectAsState()
+    val killSheet = LocalSpotifyKillSheet.current
     Note("Sign-in opens the service's own page. Valen never sees your password and never asks for it.", Modifier.arrive(1))
     Group(
         coordinator.services.map { provider ->
             {
+                val killable = provider == ProviderId.SPOTIFY && coordinator.canKill(provider)
                 ServiceTile(
                     provider = provider,
                     state = sessions[provider] ?: SessionState.SignedOut,
                     onConnect = { scope.launch { coordinator.connect(provider) } },
                     onDisconnect = { scope.launch { coordinator.disconnect(provider) } },
                     contained = true,
+                    killed = killable && provider in killedProviders,
+                    killBusy = killable && provider in busyProviders,
+                    onKill = if (killable) ({ killSheet.show() }) else null,
+                    onRevive = if (killable) ({ scope.launch { coordinator.reviveProvider(provider) } }) else null,
                 )
             }
         },
@@ -1139,6 +1167,7 @@ private enum class CustomizabilitySub(val title: String) {
     Crossfade("Crossfade"),
     Color("Color"),
     NowPlaying("Now Playing"),
+    Navigation("Navigation"),
 }
 
 @Composable
@@ -1149,7 +1178,7 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
 
     if (sub == null) {
         Note(
-            "Personalise how songs transition, Valen's accent colour, and the Now Playing stage.",
+            "Personalise how songs transition, Valen's accent colour, navigation, and the Now Playing stage.",
             Modifier.arrive(1),
         )
         val crossfadeSummary = when (settings.effectiveCrossfadeMode()) {
@@ -1164,7 +1193,11 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
             "${settings.colorPreset.label} preset on dark wall"
         }
         val npSummary = buildString {
-            append(if (settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE) "Immersive (Default)" else "Classic")
+            append(when (settings.nowPlayingStyle) {
+                NowPlayingStyle.IMMERSIVE -> "Immersive (Default)"
+                NowPlayingStyle.CLASSIC -> "Classic"
+                NowPlayingStyle.ROOM -> "Room"
+            })
             append(" · ")
             append(if (settings.nowPlayingMusicVideo) "Music videos on" else "Cover art only")
         }
@@ -1194,6 +1227,14 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
                 onClick = { subName = CustomizabilitySub.NowPlaying.name },
                 modifier = Modifier.arrive(4),
             )
+            CustomizabilitySubCard(
+                title = "Navigation",
+                summary = "${settings.navigationStyle.label} · ${settings.stageChromeMode.label}",
+                icon = Icons.AutoMirrored.Rounded.ViewQuilt,
+                badgeTint = ValenColors.Primary,
+                onClick = { subName = CustomizabilitySub.Navigation.name },
+                modifier = Modifier.arrive(5),
+            )
         }
     } else {
         Row(
@@ -1222,6 +1263,7 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
             CustomizabilitySub.Crossfade -> CrossfadeSettingsSection(coordinator)
             CustomizabilitySub.Color -> ColorSubcategory(coordinator)
             CustomizabilitySub.NowPlaying -> NowPlayingSubcategory(coordinator)
+            CustomizabilitySub.Navigation -> NavigationSubcategory(coordinator)
         }
     }
 }
@@ -1421,27 +1463,11 @@ private fun NowPlayingSubcategory(coordinator: PlaybackCoordinator) {
         Modifier.arrive(1),
     )
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(Space.step3),
-        modifier = Modifier.fillMaxWidth().arrive(2),
-    ) {
-        NowPlayingLayoutCard(
-            title = "Immersive",
-            subtitle = "Maximized fading cover & open lyrics",
-            selected = settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE,
-            immersive = true,
-            onClick = { coordinator.setNowPlayingStyle(NowPlayingStyle.IMMERSIVE) },
-            modifier = Modifier.weight(1f),
-        )
-        NowPlayingLayoutCard(
-            title = "Classic",
-            subtitle = "Original taped poster & side stage",
-            selected = settings.nowPlayingStyle == NowPlayingStyle.CLASSIC,
-            immersive = false,
-            onClick = { coordinator.setNowPlayingStyle(NowPlayingStyle.CLASSIC) },
-            modifier = Modifier.weight(1f),
-        )
-    }
+    StageStyleGallery(
+        selected = settings.nowPlayingStyle,
+        onSelect = coordinator::setNowPlayingStyle,
+        modifier = Modifier.arrive(2),
+    )
 
     Spacer(Modifier.height(Space.step6))
     Group(
@@ -1449,7 +1475,7 @@ private fun NowPlayingSubcategory(coordinator: PlaybackCoordinator) {
             {
                 SwitchRow(
                     title = "Music videos on stage",
-                    body = "Fetches lightweight muted music videos for the Immersive stage when available.",
+                    body = "Fetches lightweight muted music videos for the Immersive and Room stages when available.",
                     checked = settings.nowPlayingMusicVideo,
                     onChange = coordinator::setNowPlayingMusicVideo,
                 )
@@ -1476,86 +1502,18 @@ private fun NowPlayingSubcategory(coordinator: PlaybackCoordinator) {
 }
 
 @Composable
-private fun NowPlayingLayoutCard(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    immersive: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(Radii.cardShape)
-            .background(ValenColors.Surface)
-            .border(
-                width = 1.dp,
-                color = if (selected) ValenColors.Primary.copy(alpha = 0.65f) else ValenColors.Hairline,
-                shape = Radii.cardShape,
-            )
-            .clickable(onClick = onClick)
-            .padding(Space.step3),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(84.dp)
-                .clip(Radii.rowShape)
-                .background(ValenColors.Surface2)
-                .padding(Space.step2),
-        ) {
-            if (immersive) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(Space.step2),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(0.48f)
-                            .fillMaxHeight()
-                            .clip(Radii.artworkShape)
-                            .background(ValenColors.Primary.copy(alpha = 0.28f)),
-                    )
-                    Column(
-                        verticalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.weight(0.52f).fillMaxHeight().padding(vertical = 4.dp),
-                    ) {
-                        Box(Modifier.fillMaxWidth(0.75f).height(8.dp).clip(Radii.pillShape).background(ValenColors.Text.copy(alpha = 0.7f)))
-                        Box(Modifier.fillMaxWidth(0.9f).height(7.dp).clip(Radii.pillShape).background(ValenColors.Text3.copy(alpha = 0.45f)))
-                        Box(Modifier.fillMaxWidth(0.65f).height(7.dp).clip(Radii.pillShape).background(ValenColors.Text3.copy(alpha = 0.3f)))
-                        Box(Modifier.fillMaxWidth().height(4.dp).clip(Radii.pillShape).background(ValenColors.Primary.copy(alpha = 0.7f)))
-                    }
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space.step3),
-                    modifier = Modifier.fillMaxSize().padding(horizontal = Space.step2),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(Radii.artworkShape)
-                            .background(ValenColors.Text3.copy(alpha = 0.35f)),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                        Box(Modifier.fillMaxWidth(0.8f).height(8.dp).clip(Radii.pillShape).background(ValenColors.Text.copy(alpha = 0.6f)))
-                        Box(Modifier.fillMaxWidth(0.55f).height(6.dp).clip(Radii.pillShape).background(ValenColors.Text3.copy(alpha = 0.4f)))
-                        Box(Modifier.fillMaxWidth().height(4.dp).clip(Radii.pillShape).background(ValenColors.Primary.copy(alpha = 0.6f)))
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(Space.step3))
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = ValenColors.Text, modifier = Modifier.weight(1f))
-            if (selected) {
-                Icon(Icons.Rounded.Check, contentDescription = null, tint = ValenColors.Primary, modifier = Modifier.size(16.dp))
-            }
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2, maxLines = 2)
-    }
+private fun NavigationSubcategory(coordinator: PlaybackCoordinator) {
+    val settings by coordinator.settings.collectAsState()
+    Note(
+        "Choose where navigation sits on wide windows.",
+        Modifier.arrive(1),
+    )
+
+    NavigationStyleGallery(
+        selected = settings.navigationStyle,
+        onSelect = coordinator::setNavigationStyle,
+        modifier = Modifier.padding(end = Space.step4).arrive(2),
+    )
 }
 
 @Composable

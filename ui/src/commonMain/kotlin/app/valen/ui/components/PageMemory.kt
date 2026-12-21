@@ -105,5 +105,5 @@ fun Modifier.pageScrollbar(): Modifier {
     val chrome = LocalChrome.current
     return this
         .then(Modifier.fillMaxHeight())
-        .padding(top = Space.step4, bottom = chrome.bottom + Space.step2, end = Space.step1)
+        .padding(top = chrome.top + Space.step4, bottom = chrome.bottom + Space.step2, end = Space.step1)
 }

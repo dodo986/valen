@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import app.valen.ui.artwork.LocalPlayingTones
 import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalChrome
@@ -90,7 +91,13 @@ fun PageTitle(
 /** The space above a screen's first line. */
 @Composable
 fun PageTop() {
-    Spacer(Modifier.height(if (LocalChrome.current.compact) Space.step4 else Space.step10))
+    val chrome = LocalChrome.current
+    val base = when {
+        chrome.compact -> Space.step4
+        chrome.top > 0.dp -> Space.step6
+        else -> Space.step10
+    }
+    Spacer(Modifier.height(chrome.top + base))
 }
 
 /** The space under a screen's last line, so it can scroll clear of the floating player. */

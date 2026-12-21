@@ -81,7 +81,15 @@ fun main(args: Array<String>) {
         println(Cli.USAGE)
         return
     }
-    if (cli.screenshot != null) screenshotRun(cli) else windowRun(cli)
+    if (cli.screenshot != null) {
+        screenshotRun(cli)
+        return
+    }
+    // Only one windowed Valen at a time: two copies would share the Chrome profile, the
+    // DevTools port and the media session. Re-launching activates the existing window instead.
+    // Screenshot runs stay independent.
+    if (!SingleInstance.claim(playRaw = cli.play?.raw)) return
+    windowRun(cli)
 }
 
 /** The packaged app icon (`valen.png`, at the app-desktop resources root). */
@@ -92,6 +100,14 @@ private fun appIconStream(): java.io.InputStream? =
 /** The normal app: a window, the services, MPRIS. */
 private fun windowRun(cli: Cli) {
     X11WindowSizing.prepareBeforeWindow()
+    // The dock and overview find Valen's entry and icon in the user's XDG folders when the
+    // running copy is an AppImage or app image the desktop never integrated. A .deb installs
+    // its own, so nothing is written there.
+    runCatching {
+        LinuxDesktop.ensureInstalled(icon = appIconStream()?.use { it.readBytes() })
+    }.onFailure {
+        System.err.println("valen: could not install the desktop entry: ${it.message}")
+    }
     PlatformDirs.migrateLegacyWindowsData()
     val settings = settingsStore(async = true)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -104,6 +120,7 @@ private fun windowRun(cli: Cli) {
     // Restart after an update closes Valen the usual way; the window's scope fills this in.
     val quit = AtomicReference<() -> Unit> {}
     val updater = desktopUpdater(scope, http) { javax.swing.SwingUtilities.invokeLater { quit.get()() } }
+    val shutdownNow = AtomicReference<() -> Unit> {}
 
     application {
         var boot: Boot? by remember { mutableStateOf(null) }
@@ -124,6 +141,7 @@ private fun windowRun(cli: Cli) {
         val closed = remember { AtomicBoolean(false) }
         var tray: DesktopTray? by remember { mutableStateOf(null) }
         var visible by remember { mutableStateOf(true) }
+        var pendingPlay by remember { mutableStateOf<String?>(null) }
         // The window and tray carry the same icon the packages install (`valen.png`).
         val windowIcon = remember {
             appIconStream()
@@ -133,6 +151,9 @@ private fun windowRun(cli: Cli) {
 
         fun shutdown() {
             if (!closed.compareAndSet(false, true)) return
+            // Stop accepting IPC activations immediately while keeping the OS lock held until
+            // teardown finishes, so a rapid relaunch waits cleanly for this copy to exit.
+            SingleInstance.beginShutdown()
             saveWindowBounds(boundsFile, windowState)
             tray?.close()
             tray = null
@@ -147,7 +168,11 @@ private fun windowRun(cli: Cli) {
             boot?.mpris?.close()
             boot?.media?.close()
             hosts.close()
+            runCatching { http.dispatcher.executorService.shutdown() }
+            runCatching { http.connectionPool.evictAll() }
+            SingleInstance.release()
         }
+        shutdownNow.set(::shutdown)
         quit.set {
             shutdown()
             exitApplication()
@@ -232,7 +257,37 @@ private fun windowRun(cli: Cli) {
             icon = windowIcon,
             onKeyEvent = keys::handle,
         ) {
+            fun showWindow() {
+                visible = true
+                windowState.isMinimized = false
+                javax.swing.SwingUtilities.invokeLater {
+                    val state = window.extendedState
+                    if ((state and java.awt.Frame.ICONIFIED) != 0) {
+                        window.extendedState = state and java.awt.Frame.ICONIFIED.inv()
+                    }
+                    window.isVisible = true
+                    window.toFront()
+                    window.requestFocus()
+                    // Briefly toggle always-on-top so Windows & Linux WMs reliably raise from tray/background.
+                    if (!window.isAlwaysOnTop) {
+                        window.isAlwaysOnTop = true
+                        window.toFront()
+                        window.isAlwaysOnTop = false
+                    }
+                }
+            }
             DisposableEffect(window) {
+                SingleInstance.onActivate { playRaw ->
+                    showWindow()
+                    if (!playRaw.isNullOrBlank()) {
+                        val b = boot
+                        if (b != null) {
+                            scope.launch { runCatching { play(b.coordinator, Cli.PlayRequest.parse(playRaw)) } }
+                        } else {
+                            pendingPlay = playRaw
+                        }
+                    }
+                }
                 val detach = X11WindowSizing.attachSyncWatcher(window)
                 val target = java.awt.dnd.DropTarget(
                     window,
@@ -269,6 +324,7 @@ private fun windowRun(cli: Cli) {
                     },
                 )
                 onDispose {
+                    SingleInstance.onActivate(null)
                     target.isActive = false
                     detach()
                 }
@@ -276,12 +332,6 @@ private fun windowRun(cli: Cli) {
             val ready = boot
             LaunchedEffect(ready) {
                 val b = ready ?: return@LaunchedEffect
-                fun showWindow() {
-                    visible = true
-                    windowState.isMinimized = false
-                    window.toFront()
-                    window.requestFocus()
-                }
                 val image = appIconStream()?.use { javax.imageio.ImageIO.read(it) }
                 if (image != null && tray == null) {
                     tray = DesktopTray(image, command = { action ->
@@ -299,6 +349,10 @@ private fun windowRun(cli: Cli) {
                     if (!media.start(window)) System.err.println("valen: Windows media controls unavailable: ${media.lastError}")
                 }
                 cli.play?.let { play(b.coordinator, it) }
+                pendingPlay?.let { raw ->
+                    pendingPlay = null
+                    runCatching { play(b.coordinator, Cli.PlayRequest.parse(raw)) }
+                }
             }
             if (ready == null) {
                 Starting(status)
@@ -307,6 +361,11 @@ private fun windowRun(cli: Cli) {
             }
         }
     }
+    // Ensure clean teardown and immediate JVM exit so OkHttp/AWT/D-Bus threads can never linger
+    // holding valen.lock after the user quits.
+    shutdownNow.get()()
+    SingleInstance.release()
+    exitProcess(0)
 }
 
 /**

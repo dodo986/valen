@@ -61,6 +61,31 @@ fun PrimaryButton(
     )
 }
 
+/** A destructive filled action, matching [PrimaryButton] and [QuietButton] geometry. */
+@Composable
+fun DangerButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    small: Boolean = false,
+    stretch: Boolean = false,
+) {
+    PillButton(
+        label = label,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        icon = icon,
+        small = small,
+        stretch = stretch,
+        rest = ValenColors.Danger,
+        lifted = ValenColors.Danger.copy(alpha = 0.86f),
+        content = Color.White,
+    )
+}
+
 /** A second action beside a primary one: the tonal container, like Material's tonal button. */
 @Composable
 fun QuietButton(

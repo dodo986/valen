@@ -6,6 +6,7 @@ package app.valen.core
  * [playlistId] is filled when the address says which playlist it is; a short link (a
  * `spotify.link` or `on.soundcloud.com` code) leaves it null and the reader resolves [url].
  */
+@kotlinx.serialization.Serializable
 data class PlaylistLink(
     val provider: ProviderId,
     val playlistId: String? = null,

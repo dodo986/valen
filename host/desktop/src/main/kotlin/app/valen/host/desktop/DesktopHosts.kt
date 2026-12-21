@@ -242,6 +242,15 @@ class DesktopHosts(
     }
 
     /**
+     * Explicitly stops Spotify's background Chrome process to save resources.
+     * Cookies and profile data remain untouched on disk so the account stays signed in.
+     */
+    suspend fun killBrowser(): Boolean {
+        dropHosts()
+        return chrome.stopBrowser()
+    }
+
+    /**
      * Recovers the browser before the adapter treats a lost connection as a failure.
      */
     suspend fun browserAlive(): Boolean = browserStarting || ensureBackground()

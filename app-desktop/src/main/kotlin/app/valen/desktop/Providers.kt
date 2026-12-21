@@ -7,6 +7,10 @@ import app.valen.core.LyricsQuery
 import app.valen.core.LyricsSkipped
 import app.valen.core.ArtistCatalog
 import app.valen.core.ArtistFollows
+import app.valen.core.KillableProvider
+import app.valen.core.PersistedProviderSleep
+import app.valen.core.ProviderDataSnapshot
+import app.valen.core.ProviderSnapshotStore
 import app.valen.core.ServicePlaylist
 import app.valen.core.SocialPerson
 import app.valen.core.SocialProfile
@@ -55,7 +59,10 @@ import app.valen.providers.native.YtmusicNativeProvider
 import app.valen.providers.spotify.SpotifyProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -130,6 +137,8 @@ suspend fun buildProviders(
             quiet = true,
             build = { buildSpotify(hosts, scope, http) },
             hibernate = { hosts.hibernateBrowser() },
+            killHost = { hosts.killBrowser() },
+            snapshotStore = FileProviderSnapshotStore(PlatformDirs.data.resolve("spotify-snapshot.json").toFile()),
         ),
         Builder(
             id = ProviderId.YOUTUBE_MUSIC,
@@ -199,6 +208,8 @@ suspend fun buildProviders(
                 onDisconnect = { hosts.spotifySignIn.disconnect() },
                 externalSession = hosts.spotifySignIn.state,
                 hibernate = builder.hibernate,
+                killHost = builder.killHost,
+                snapshotStore = builder.snapshotStore,
             )
             providers += chosen
         } else {
@@ -294,6 +305,10 @@ private class Builder(
     val quiet: Boolean = false,
     /** Hibernates the underlying host when idle. */
     val hibernate: (suspend () -> Boolean)? = null,
+    /** Explicitly kills the underlying browser to save resources. */
+    val killHost: (suspend () -> Boolean)? = null,
+    /** Persists cached informational data and killed state across restarts. */
+    val snapshotStore: ProviderSnapshotStore? = null,
 )
 
 /**
@@ -366,7 +381,9 @@ internal class RetryingProvider(
     private val onDisconnect: (suspend () -> Unit)? = null,
     private val externalSession: StateFlow<SessionState>? = null,
     private val hibernate: (suspend () -> Boolean)? = null,
-) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog, PlannedPlayback {
+    private val killHost: (suspend () -> Boolean)? = null,
+    private val snapshotStore: ProviderSnapshotStore? = null,
+) : MusicProvider, PlaylistCatalog, ArtistCatalog, LyricsCatalog, ArtistFollows, SocialProfileCatalog, RecommendationCatalog, PlannedPlayback, KillableProvider {
 
     override val provider: ProviderId get() = id
 
@@ -383,8 +400,16 @@ internal class RetryingProvider(
 
     /** Builds the real adapter now; used to warm a silent host at start-up. */
     suspend fun warm() {
+        if (_killed.value) return
         ready()
     }
+
+    private val initialSleep = runCatching { snapshotStore?.load() }.getOrNull()
+    private val _killed = MutableStateFlow(initialSleep?.killed == true)
+    override val killed: StateFlow<Boolean> = _killed.asStateFlow()
+    private val _killing = MutableStateFlow(false)
+    override val killing: StateFlow<Boolean> = _killing.asStateFlow()
+    @Volatile private var cachedSnapshot: ProviderDataSnapshot? = initialSleep?.snapshot
 
     @Volatile private var delegate: MusicProvider? = null
 
@@ -479,6 +504,7 @@ internal class RetryingProvider(
     /** Hibernates the underlying browser if Spotify has been idle or another provider is playing. */
     suspend fun hibernateIfIdle(otherPlaying: Boolean) {
         val stopHost = hibernate ?: return
+        if (_killed.value) return
         val current = delegate ?: return
         if (hibernated) return
         val snap = _player.value
@@ -503,8 +529,100 @@ internal class RetryingProvider(
         }
     }
 
+    private fun persistSnapshot(snapshot: ProviderDataSnapshot, killed: Boolean = _killed.value) {
+        cachedSnapshot = snapshot
+        runCatching { snapshotStore?.save(PersistedProviderSleep(killed = killed, snapshot = snapshot)) }
+    }
+
+    private suspend fun captureInformationalData(live: MusicProvider): ProviderDataSnapshot = coroutineScope {
+        val prev = cachedSnapshot ?: ProviderDataSnapshot()
+        val playlistsDef = async {
+            withTimeoutOrNull(12_000L) { runCatching { (live as? PlaylistCatalog)?.playlists() }.getOrNull() }
+        }
+        val profileDef = async {
+            withTimeoutOrNull(12_000L) { runCatching { (live as? SocialProfileCatalog)?.myProfile() }.getOrNull() }
+        }
+        val followersDef = async {
+            withTimeoutOrNull(12_000L) { runCatching { (live as? SocialProfileCatalog)?.followers(null) }.getOrNull() }
+        }
+        val followingDef = async {
+            withTimeoutOrNull(12_000L) { runCatching { (live as? SocialProfileCatalog)?.following(null) }.getOrNull() }
+        }
+        val artistsDef = async {
+            withTimeoutOrNull(12_000L) { runCatching { (live as? ArtistFollows)?.followedArtists() }.getOrNull() }
+        }
+        val freshPlaylists = playlistsDef.await()
+        val freshProfile = profileDef.await()
+        val freshFollowers = followersDef.await()
+        val freshFollowing = followingDef.await()
+        val freshArtists = artistsDef.await()
+        val accountName = (session.value as? SessionState.Connected)?.accountName ?: prev.accountName
+        ProviderDataSnapshot(
+            accountName = accountName,
+            playlists = freshPlaylists?.takeIf { it.isNotEmpty() } ?: prev.playlists,
+            myProfile = freshProfile ?: prev.myProfile,
+            followers = freshFollowers?.takeIf { it.isNotEmpty() } ?: prev.followers,
+            following = freshFollowing?.takeIf { it.isNotEmpty() } ?: prev.following,
+            followedArtists = freshArtists?.takeIf { it.isNotEmpty() } ?: prev.followedArtists,
+            savedAtMs = System.currentTimeMillis(),
+        )
+    }
+
+    override suspend fun killKeepData() {
+        if (!_killing.compareAndSet(expect = false, update = true)) return
+        try {
+            if (session.value is SessionState.Connected) {
+                val live = delegate ?: if (!hibernated && alive()) ready() else null
+                if (live != null) {
+                    val saved = runCatching { captureInformationalData(live) }.getOrNull()
+                    if (saved != null) persistSnapshot(saved, killed = true)
+                } else {
+                    persistSnapshot(cachedSnapshot ?: ProviderDataSnapshot(), killed = true)
+                }
+            } else {
+                persistSnapshot(cachedSnapshot ?: ProviderDataSnapshot(), killed = true)
+            }
+            lock.withLock {
+                _killed.value = true
+                hibernated = true
+                val current = delegate
+                if (current != null) {
+                    runCatching { current.pause() }
+                    runCatching { current.close() }
+                }
+                detach()
+                delegate = null
+                attachedTo = null
+                _player.value = null
+                _session.value = externalSession?.value ?: _session.value
+                runCatching { (killHost ?: hibernate)?.invoke() }
+            }
+        } finally {
+            _killing.value = false
+        }
+    }
+
+    override suspend fun revive() {
+        if (!_killing.compareAndSet(expect = false, update = true)) return
+        try {
+            lock.withLock {
+                _killed.value = false
+                hibernated = false
+            }
+            persistSnapshot(cachedSnapshot ?: ProviderDataSnapshot(), killed = false)
+            val live = ready()
+            if (live != null && session.value is SessionState.Connected) {
+                val fresh = runCatching { captureInformationalData(live) }.getOrNull()
+                if (fresh != null) persistSnapshot(fresh, killed = false)
+            }
+        } finally {
+            _killing.value = false
+        }
+    }
+
     /** The adapter, built on first use; null (with [session] saying why) when it still cannot be. */
     private suspend fun ready(): MusicProvider? {
+        if (_killed.value) return null
         hibernated = false
         lastActivityMs = System.currentTimeMillis()
         val current = delegate
@@ -617,18 +735,30 @@ internal class RetryingProvider(
     }
 
     override suspend fun disconnect() {
+        _killed.value = false
+        cachedSnapshot = null
+        runCatching { snapshotStore?.clear() }
         if (onDisconnect != null) onDisconnect.invoke() else delegate?.disconnect()
     }
 
-    override suspend fun search(query: String, limit: Int): List<Track> =
-        ready()?.search(query, limit) ?: throw IllegalStateException(reasonNow())
+    override suspend fun search(query: String, limit: Int): List<Track> {
+        if (_killed.value) return emptyList()
+        return ready()?.search(query, limit) ?: throw IllegalStateException(reasonNow())
+    }
 
     /**
      * Playlist reads go through the same [ready] as everything else: for Spotify that builds the
      * adapter on the page that exists now (a replacement under it is noticed here, not by a stale
      * API object). An adapter that cannot read playlists says so instead of an empty list.
      */
-    override suspend fun playlists(): List<PlaylistRef> = catalog().playlists()
+    override suspend fun playlists(): List<PlaylistRef> {
+        if (_killed.value) return cachedSnapshot?.playlists.orEmpty()
+        val list = catalog().playlists()
+        if (list.isNotEmpty() && list != cachedSnapshot?.playlists) {
+            persistSnapshot((cachedSnapshot ?: ProviderDataSnapshot()).copy(playlists = list, savedAtMs = System.currentTimeMillis()))
+        }
+        return list
+    }
 
     override suspend fun read(link: PlaylistLink): ReadPlaylist = catalog().read(link)
 
@@ -643,7 +773,8 @@ internal class RetryingProvider(
 
     override suspend fun createPlaylist(name: String): PlaylistLink = catalog().createPlaylist(name)
 
-    override suspend fun findArtists(query: String, limit: Int): List<ServiceArtist> = artists().findArtists(query, limit)
+    override suspend fun findArtists(query: String, limit: Int): List<ServiceArtist> =
+        if (_killed.value) emptyList() else artists().findArtists(query, limit)
 
     override suspend fun artist(id: String): ArtistProfile = artists().artist(id)
 
@@ -651,44 +782,71 @@ internal class RetryingProvider(
 
     // Every catalogue question is passed on, defaults included: one left to the interface's default
     // answered "none" for Spotify while its adapter could answer (albums and playlists in search).
-    override suspend fun findReleases(query: String, limit: Int): List<Release> = artists().findReleases(query, limit)
+    override suspend fun findReleases(query: String, limit: Int): List<Release> =
+        if (_killed.value) emptyList() else artists().findReleases(query, limit)
 
-    override suspend fun findPlaylists(query: String, limit: Int): List<ServicePlaylist> = artists().findPlaylists(query, limit)
+    override suspend fun findPlaylists(query: String, limit: Int): List<ServicePlaylist> =
+        if (_killed.value) emptyList() else artists().findPlaylists(query, limit)
 
-    override suspend fun followedArtists(): List<String> =
-        (ready() as? ArtistFollows)?.followedArtists().orEmpty()
+    override suspend fun followedArtists(): List<String> {
+        if (_killed.value) return cachedSnapshot?.followedArtists.orEmpty()
+        val list = (ready() as? ArtistFollows)?.followedArtists().orEmpty()
+        if (list.isNotEmpty() && list != cachedSnapshot?.followedArtists) {
+            persistSnapshot((cachedSnapshot ?: ProviderDataSnapshot()).copy(followedArtists = list, savedAtMs = System.currentTimeMillis()))
+        }
+        return list
+    }
 
-    override suspend fun myProfile(): SocialProfile? =
-        (ready() as? SocialProfileCatalog)?.myProfile()
+    override suspend fun myProfile(): SocialProfile? {
+        if (_killed.value) return cachedSnapshot?.myProfile
+        val profile = (ready() as? SocialProfileCatalog)?.myProfile()
+        if (profile != null && profile != cachedSnapshot?.myProfile) {
+            persistSnapshot((cachedSnapshot ?: ProviderDataSnapshot()).copy(myProfile = profile, savedAtMs = System.currentTimeMillis()))
+        }
+        return profile
+    }
 
     override suspend fun userProfile(userId: String): SocialProfile? =
-        (ready() as? SocialProfileCatalog)?.userProfile(userId)
+        if (_killed.value) null else (ready() as? SocialProfileCatalog)?.userProfile(userId)
 
-    override suspend fun followers(userId: String?): List<SocialPerson> =
-        (ready() as? SocialProfileCatalog)?.followers(userId).orEmpty()
+    override suspend fun followers(userId: String?): List<SocialPerson> {
+        if (_killed.value) return if (userId == null) cachedSnapshot?.followers.orEmpty() else emptyList()
+        val list = (ready() as? SocialProfileCatalog)?.followers(userId).orEmpty()
+        if (userId == null && list.isNotEmpty() && list != cachedSnapshot?.followers) {
+            persistSnapshot((cachedSnapshot ?: ProviderDataSnapshot()).copy(followers = list, savedAtMs = System.currentTimeMillis()))
+        }
+        return list
+    }
 
-    override suspend fun following(userId: String?): List<SocialPerson> =
-        (ready() as? SocialProfileCatalog)?.following(userId).orEmpty()
+    override suspend fun following(userId: String?): List<SocialPerson> {
+        if (_killed.value) return if (userId == null) cachedSnapshot?.following.orEmpty() else emptyList()
+        val list = (ready() as? SocialProfileCatalog)?.following(userId).orEmpty()
+        if (userId == null && list.isNotEmpty() && list != cachedSnapshot?.following) {
+            persistSnapshot((cachedSnapshot ?: ProviderDataSnapshot()).copy(following = list, savedAtMs = System.currentTimeMillis()))
+        }
+        return list
+    }
 
     override suspend fun isFollowingUser(userId: String): Boolean? =
-        (ready() as? SocialProfileCatalog)?.isFollowingUser(userId)
+        if (_killed.value) null else (ready() as? SocialProfileCatalog)?.isFollowingUser(userId)
 
     override suspend fun setFollowingUser(userId: String, follow: Boolean) {
+        if (_killed.value) return
         (ready() as? SocialProfileCatalog)?.setFollowingUser(userId, follow)
     }
 
     override suspend fun forYou(limit: Int): List<Track> {
-        if (session.value !is SessionState.Connected) return emptyList()
+        if (_killed.value || session.value !is SessionState.Connected) return emptyList()
         return (ready() as? RecommendationCatalog)?.forYou(limit).orEmpty()
     }
 
     override suspend fun trackRadio(track: Track, limit: Int): List<Track> {
-        if (session.value !is SessionState.Connected) return emptyList()
+        if (_killed.value || session.value !is SessionState.Connected) return emptyList()
         return (ready() as? RecommendationCatalog)?.trackRadio(track, limit).orEmpty()
     }
 
     override suspend fun artistRadio(artistId: String, limit: Int): List<Track> {
-        if (session.value !is SessionState.Connected) return emptyList()
+        if (_killed.value || session.value !is SessionState.Connected) return emptyList()
         return (ready() as? RecommendationCatalog)?.artistRadio(artistId, limit).orEmpty()
     }
 
@@ -697,6 +855,7 @@ internal class RetryingProvider(
      * it: a lyrics lookup must not start a browser. Signed out is "none"; not up yet is skipped.
      */
     override suspend fun serviceLyrics(query: LyricsQuery): Lyrics? {
+        if (_killed.value) throw LyricsSkipped("${id.label} is killed")
         if (session.value !is SessionState.Connected) return null
         val current = delegate ?: throw LyricsSkipped("${id.label} is not up")
         return (current as? LyricsCatalog)?.serviceLyrics(query)
@@ -715,11 +874,13 @@ internal class RetryingProvider(
     }
 
     override suspend fun play(track: Track, startMs: Long) {
+        if (_killed.value) throw IllegalStateException("${id.label} is killed — revive it in Settings → Services to play")
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         provider.play(track, startMs)
     }
 
     override suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) {
+        if (_killed.value) throw IllegalStateException("${id.label} is killed — revive it in Settings → Services to play")
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         val planned = provider as? PlannedPlayback
         if (planned != null) planned.playPlanned(track, startMs, fadeOutAtMs, fadeOverlapMs)
@@ -727,6 +888,7 @@ internal class RetryingProvider(
     }
 
     override suspend fun crossfadeTo(track: Track, durationMs: Int) {
+        if (_killed.value) throw IllegalStateException("${id.label} is killed — revive it in Settings → Services to play")
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         provider.crossfadeTo(track, durationMs)
     }
@@ -738,6 +900,7 @@ internal class RetryingProvider(
         fadeOverlapMs: Int,
         alignToPlan: Boolean,
     ) {
+        if (_killed.value) throw IllegalStateException("${id.label} is killed — revive it in Settings → Services to play")
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         val planned = provider as? PlannedPlayback
         if (planned != null) {
@@ -760,6 +923,10 @@ internal class RetryingProvider(
     }
 
     override suspend fun resume() {
+        if (_killed.value) {
+            _events.tryEmit(ProviderEvent.Failed("${id.label} is killed — revive it in Settings → Services to play"))
+            return
+        }
         val before = delegate
         val provider = ready() ?: run {
             // Silence here used to be the whole bug: MPRIS said "play" and nothing happened,
@@ -809,3 +976,32 @@ internal class RetryingProvider(
 private const val SONG_CACHE_BYTES = 3L * 1024 * 1024 * 1024
 private const val IDLE_HIBERNATE_MS = 180_000L
 private const val OTHER_PROVIDER_HIBERNATE_MS = 60_000L
+
+/** Atomic JSON store for Spotify's informational snapshot and killed state. */
+private class FileProviderSnapshotStore(private val file: java.io.File) : ProviderSnapshotStore {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    override fun load(): PersistedProviderSleep? = runCatching {
+        if (!file.exists()) return null
+        json.decodeFromString(PersistedProviderSleep.serializer(), file.readText())
+    }.getOrNull()
+
+    override fun save(state: PersistedProviderSleep) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = java.io.File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(json.encodeToString(PersistedProviderSleep.serializer(), state))
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    override fun clear() {
+        runCatching { if (file.exists()) file.delete() }
+    }
+}

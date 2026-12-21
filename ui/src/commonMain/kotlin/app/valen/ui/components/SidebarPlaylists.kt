@@ -219,12 +219,12 @@ internal fun SidebarPlaylists(
             .onGloballyPositioned { geometry.updatePlaylistViewport(it.boundsInRoot()) },
     ) {
         val rowHeight = if (condensed) {
-            (maxHeight / 7.2f).coerceIn(46.dp, 54.dp)
+            (maxHeight / 7.5f).coerceIn(46.dp, 50.dp)
         } else {
             (maxHeight / 6.8f).coerceIn(52.dp, 64.dp)
         }
         val coverSize = if (condensed) {
-            (rowHeight - 14.dp).coerceIn(34.dp, 40.dp)
+            (rowHeight - 14.dp).coerceIn(32.dp, 36.dp)
         } else {
             (rowHeight - 16.dp).coerceIn(36.dp, 46.dp)
         }

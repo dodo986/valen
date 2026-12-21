@@ -147,3 +147,26 @@ fun timeStyle(large: Boolean = false): TextStyle {
     val base = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
     return if (large) base.copy(fontSize = 12.sp, lineHeight = 16.sp) else base
 }
+
+/** Typography tokens for the "Room" CRT scene: printed VHS spine, debossed bezel mark, and OSD. */
+object RoomType {
+    val vhsTitle: TextStyle
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 16.sp, letterSpacing = (-0.025).em)
+
+    val vhsArtist: TextStyle
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 13.sp, letterSpacing = (-0.01).em)
+
+    val vhsDuration: TextStyle
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp, fontFeatureSettings = "tnum")
+
+    val bezelMark: TextStyle
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.typography.headlineSmall.copy(fontSize = 16.sp, lineHeight = 18.sp, letterSpacing = (-0.03).em)
+
+    val osd: TextStyle
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 16.sp, letterSpacing = 0.04.em, fontFeatureSettings = "tnum")
+}

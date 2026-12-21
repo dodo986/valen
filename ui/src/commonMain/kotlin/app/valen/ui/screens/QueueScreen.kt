@@ -153,7 +153,7 @@ fun QueueScreen(
                 // Beside the cover, the title heads both columns and stays put; in one column it
                 // is simply the first thing in the list and scrolls with it.
                 if (beside) {
-                    Spacer(Modifier.height(Space.step10))
+                    Spacer(Modifier.height(chrome.top + if (chrome.top > 0.dp) Space.step6 else Space.step10))
                     header()
                     Spacer(Modifier.height(Space.step4))
                 }
@@ -184,6 +184,7 @@ fun QueueScreen(
                             top = when {
                                 beside -> 0.dp
                                 chrome.compact -> Space.step2
+                                chrome.top > 0.dp -> chrome.top + Space.step6
                                 else -> Space.step10
                             },
                             bottom = chrome.bottom + Space.step12,

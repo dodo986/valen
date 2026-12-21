@@ -53,6 +53,28 @@ actual fun rememberPicturePainter(uri: String?): Painter? {
     return painter
 }
 
+@Composable
+internal actual fun rememberGifBytesPainter(
+    key: Any,
+    bytes: ByteArray?,
+    maxEdge: Int,
+    animate: Boolean,
+): Painter? {
+    if (bytes == null) return null
+    val drawable by produceState<Drawable?>(null, key, bytes) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) }.getOrNull()
+        }
+    }
+    val loaded = drawable ?: return null
+    val painter = remember(loaded) { DrawablePainter(loaded) }
+    DisposableEffect(loaded, animate) {
+        if (animate) (loaded as? Animatable)?.start()
+        onDispose { (loaded as? Animatable)?.stop() }
+    }
+    return painter
+}
+
 /** A drawable as a painter; each invalidation the drawable asks for redraws whoever draws this. */
 private class DrawablePainter(private val drawable: Drawable) : Painter() {
     private var tick by mutableIntStateOf(0)

@@ -3,6 +3,8 @@ package app.valen.ui.theme
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cbrt
 import kotlin.math.cos
@@ -82,6 +84,18 @@ object Tonal {
             washLow = tone(0.29f, 0.055f),
             chrome = tone(0.3f, 0.05f),
         )
+    }
+
+    /**
+     * Muted dark atmospheric gradient for browse cards (moods & genres), rendered in OKLCH so
+     * white text holds high contrast across every hue and harmonizes with [baseSurface].
+     */
+    fun cardWash(hueDegrees: Float, chromaScale: Float = 1f, baseSurface: Color): Pair<Color, Color> {
+        val rad = (hueDegrees * (PI / 180.0)).toFloat()
+        val scale = chromaScale.coerceIn(0f, 1.2f)
+        val lead = fromOklch(0.31f, 0.048f * scale, rad)
+        val tail = fromOklch(0.195f, 0.016f * scale, rad)
+        return lerp(lead, baseSurface, 0.14f) to lerp(tail, baseSurface, 0.45f)
     }
 
     /** OKLCH of an sRGB colour: lightness 0–1, chroma, hue in radians. */

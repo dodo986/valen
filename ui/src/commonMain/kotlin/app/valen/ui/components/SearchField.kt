@@ -1,7 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -27,8 +33,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.typing
 import app.valen.ui.theme.Radii
@@ -47,13 +55,30 @@ fun SearchField(
     placeholder: String = "Songs, artists, albums",
     onClear: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
+    loading: Boolean = false,
 ) {
+    val reduced = LocalReducedMotion.current
     val source = rememberInteraction()
     val focused by source.collectIsFocusedAsState()
     val edge by animateColorAsState(
-        targetValue = if (focused) ValenColors.Text3 else ValenColors.GlassEdge.copy(alpha = 0f),
-        animationSpec = Motion.press(),
+        targetValue = if (focused) ValenColors.Primary.copy(alpha = 0.62f) else ValenColors.GlassEdge.copy(alpha = 0f),
+        animationSpec = Motion.standard(),
         label = "searchEdge",
+    )
+    val fill by animateColorAsState(
+        targetValue = if (focused) ValenColors.Surface2 else ValenColors.Fill,
+        animationSpec = Motion.press(),
+        label = "searchFill",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (focused) ValenColors.Primary else ValenColors.Text2,
+        animationSpec = Motion.standard(),
+        label = "searchIconTint",
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (focused && !reduced) Motion.SearchFocusIconScale else 1f,
+        animationSpec = if (reduced) Motion.fade() else Motion.squish(),
+        label = "searchIconScale",
     )
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -62,15 +87,20 @@ fun SearchField(
             .height(52.dp)
             .typing()
             .clip(Radii.pillShape)
-            .background(ValenColors.Fill)
+            .background(fill)
             .border(1.dp, edge, Radii.pillShape)
             .padding(start = Space.step5, end = Space.step1),
     ) {
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = null,
-            tint = if (focused) ValenColors.Text else ValenColors.Text2,
-            modifier = Modifier.size(22.dp),
+            tint = iconTint,
+            modifier = Modifier
+                .size(22.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
         )
         Box(
             contentAlignment = Alignment.CenterStart,
@@ -99,8 +129,29 @@ fun SearchField(
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             )
         }
-        if (value.isNotEmpty() && onClear != null) {
-            IconTap(icon = Icons.Rounded.Close, label = "Clear search", onClick = onClear, iconSize = 20.dp)
+        AnimatedVisibility(
+            visible = loading,
+            enter = if (reduced) fadeIn(Motion.fade()) else fadeIn(Motion.press()) + scaleIn(Motion.squish(), initialScale = 0.6f),
+            exit = if (reduced) fadeOut(Motion.fade()) else fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.6f),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(32.dp),
+            ) {
+                LiquidWait(modifier = Modifier.size(18.dp))
+            }
+        }
+        AnimatedVisibility(
+            visible = value.isNotEmpty() && onClear != null,
+            enter = if (reduced) fadeIn(Motion.fade()) else fadeIn(Motion.press()) + scaleIn(Motion.squish(), initialScale = 0.6f),
+            exit = if (reduced) fadeOut(Motion.fade()) else fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.6f),
+        ) {
+            IconTap(
+                icon = Icons.Rounded.Close,
+                label = "Clear search",
+                onClick = { onClear?.invoke() },
+                iconSize = 20.dp,
+            )
         }
     }
 }

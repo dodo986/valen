@@ -12,5 +12,5 @@ Terminal=false
 Categories=AudioVideo;Audio;Player;
 Keywords=music;player;spotify;youtube;music;soundcloud;
 StartupNotify=true
-StartupWMClass=Valen
+StartupWMClass=valen
 MimeType=x-scheme-handler/valen;

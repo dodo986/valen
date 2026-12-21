@@ -866,7 +866,7 @@ private fun PlaylistDetail(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     AmbientWash(tones = coverTones, strength = 0.62f, modifier = Modifier.matchParentSize())
                     ContentColumn {
-                        Spacer(Modifier.height(if (chrome.compact) Space.step4 else Space.step6))
+                        Spacer(Modifier.height(chrome.top + if (chrome.compact) Space.step4 else Space.step6))
                         // Back on the left, the one destructive action in the corner it belongs
                         // in: away from Play, and away from the songs.
                         Row(verticalAlignment = Alignment.CenterVertically) {

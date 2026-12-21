@@ -520,4 +520,108 @@ class ProviderRecoveryTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `RetryingProvider killKeepData saves snapshot, stops host without logout, serves cached data, and revive refreshes`() = runBlocking {
+        var hostEnsured = 0
+        var killHostCalls = 0
+        var playlistVersion = 1
+        var followerName = "Alice"
+        var persisted: app.valen.core.PersistedProviderSleep? = null
+        val store = object : app.valen.core.ProviderSnapshotStore {
+            override fun load() = persisted
+            override fun save(state: app.valen.core.PersistedProviderSleep) { persisted = state }
+            override fun clear() { persisted = null }
+        }
+        val external = MutableStateFlow<SessionState>(SessionState.Connected("erdem"))
+        fun makeDelegate(): MusicProvider = object : MusicProvider, app.valen.core.PlaylistCatalog, app.valen.core.SocialProfileCatalog, app.valen.core.ArtistFollows {
+            override val id = ProviderId.SPOTIFY
+            override val provider = ProviderId.SPOTIFY
+            override val session = MutableStateFlow<SessionState>(SessionState.Connected("erdem"))
+            override val player = MutableStateFlow<PlayerSnapshot?>(null)
+            override val events = MutableSharedFlow<ProviderEvent>()
+            override suspend fun connect() {}
+            override suspend fun disconnect() {}
+            override suspend fun search(query: String, limit: Int) = emptyList<Track>()
+            override suspend fun play(track: Track, startMs: Long) {}
+            override suspend fun pause() {}
+            override suspend fun resume() {}
+            override suspend fun seek(positionMs: Long) {}
+            override suspend fun setVolume(volume: Float) {}
+            override suspend fun close() {}
+            override suspend fun playlists() = listOf(
+                app.valen.core.PlaylistRef(
+                    name = "Mix v$playlistVersion",
+                    trackCount = 10 * playlistVersion,
+                    link = app.valen.core.PlaylistLink(ProviderId.SPOTIFY, "pl$playlistVersion", "spotify:playlist:pl$playlistVersion"),
+                ),
+            )
+            override suspend fun read(link: app.valen.core.PlaylistLink) = error("unused")
+            override suspend fun myProfile() = app.valen.core.SocialProfile(
+                provider = ProviderId.SPOTIFY,
+                id = "u1",
+                name = "erdem",
+                followersCount = playlistVersion,
+                followingCount = 2,
+                isSelf = true,
+            )
+            override suspend fun userProfile(userId: String) = null
+            override suspend fun followers(userId: String?) = listOf(
+                app.valen.core.SocialPerson(ProviderId.SPOTIFY, "f1", followerName),
+            )
+            override suspend fun following(userId: String?) = listOf(
+                app.valen.core.SocialPerson(ProviderId.SPOTIFY, "g1", "Bob"),
+            )
+            override suspend fun followedArtists() = listOf("Artist $playlistVersion")
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val retrying = RetryingProvider(
+                id = ProviderId.SPOTIFY,
+                scope = scope,
+                ensureHost = { hostEnsured++; null },
+                build = { makeDelegate() },
+                reason = "Spotify did not start",
+                externalSession = external,
+                killHost = { killHostCalls++; true },
+                snapshotStore = store,
+            )
+            // Warm once so delegate is live
+            assertEquals("Mix v1", retrying.playlists().single().name)
+            assertEquals(1, hostEnsured)
+
+            // Kill: captures snapshot, stops browser, keeps Connected session
+            retrying.killKeepData()
+            assertTrue(retrying.killed.value)
+            assertTrue(retrying.session.value is SessionState.Connected)
+            assertEquals(1, killHostCalls)
+            assertEquals(true, persisted?.killed)
+            assertEquals("Mix v1", persisted?.snapshot?.playlists?.single()?.name)
+            assertEquals("Alice", persisted?.snapshot?.followers?.single()?.name)
+
+            // While killed: cached data works without waking host, playback fails cleanly
+            assertEquals("Mix v1", retrying.playlists().single().name)
+            assertEquals("erdem", retrying.myProfile()?.name)
+            assertEquals("Alice", retrying.followers(null).single().name)
+            assertEquals("Bob", retrying.following(null).single().name)
+            assertEquals(listOf("Artist 1"), retrying.followedArtists())
+            assertEquals(1, hostEnsured)
+            val playFailed = runCatching { retrying.play(Track(ProviderId.SPOTIFY, "t1", "Song", "Artist"), 0L) }.isFailure
+            assertTrue(playFailed)
+            assertEquals(1, hostEnsured)
+
+            // Revive: wakes browser and retrieves fresh data
+            playlistVersion = 2
+            followerName = "Charlie"
+            retrying.revive()
+            assertEquals(false, retrying.killed.value)
+            assertEquals(2, hostEnsured)
+            assertEquals("Mix v2", persisted?.snapshot?.playlists?.single()?.name)
+            assertEquals("Charlie", persisted?.snapshot?.followers?.single()?.name)
+            assertEquals(false, persisted?.killed)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

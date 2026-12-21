@@ -543,6 +543,31 @@ object Motion {
     val ShelfArrowRestOffset = 3.dp
     val ShelfArrowNudge = 2.5.dp
     const val ShelfArrowHoverScale = 1.10f
+
+    /** Search browse wall: diagonal wave entrance, fanned cover hover, marker underline & focus. */
+    const val SearchCardStaggerMs = 34
+    const val SearchCardCoverFanDegrees = 7f
+    val SearchCardCoverShift = 7.dp
+    val SearchCardCoverLift = 4.dp
+    const val SearchCardCoverHoverScale = 1.09f
+    val SearchCardTitleShift = 3.dp
+    const val SearchCardMarkerMs = 280
+    const val SearchFocusIconScale = 1.08f
+    const val SearchArtHydrateDelayMs = 350L
+
+    /** The "Room" CRT Now Playing scene: tube warm-up, VHS eject/swap, static burst, and OSD. */
+    const val RoomTubeWarmMs = 760
+    const val RoomStaticMs = 460
+    const val RoomVhsSwapMs = 560
+    const val RoomOsdHoldMs = 1550L
+    const val RoomOsdFadeMs = 320
+    const val RoomStandbyLight = 0.34f
+    val RoomParallaxMaxDp = 16.dp
+    const val RoomCameraTiltYDeg = 1.9f
+    const val RoomCameraTiltXDeg = 1.15f
+    const val RoomCameraOverscan = 1.045f
+    const val RoomSpillSmoothMs = 820
+    fun <T> vhsSettle(): SpringSpec<T> = SpringSpec(stiffness = 280f, dampingRatio = 0.74f)
 }
 
 /** Set by the host when the operating system asks for less movement. */

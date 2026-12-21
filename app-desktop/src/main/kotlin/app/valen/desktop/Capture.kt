@@ -145,6 +145,50 @@ object Capture {
             }
             // VALEN_CAPTURE_SETTINGS=<part> opens that part of Settings (services, playback, week…).
             System.getenv("VALEN_CAPTURE_SETTINGS")?.let { pageMemory.value<String?>("settings:part", null).value = it }
+            // VALEN_CAPTURE_CUSTOM_SUB=<sub-name> opens a subcategory under Settings → Customizability.
+            System.getenv("VALEN_CAPTURE_CUSTOM_SUB")?.let { raw ->
+                val mapped = when (raw.trim().lowercase()) {
+                    "navigation", "nav" -> "Navigation"
+                    "nowplaying", "now-playing", "stage" -> "NowPlaying"
+                    "color", "colour" -> "Color"
+                    "crossfade" -> "Crossfade"
+                    else -> raw
+                }
+                pageMemory.value<String?>("settings:customizability:sub", null).value = mapped
+            }
+            // VALEN_CAPTURE_NAV=sidebar|topbar|studio|dock sets navigation style for the capture.
+            System.getenv("VALEN_CAPTURE_NAV")?.let { raw ->
+                val navStyle = when (raw.trim().lowercase()) {
+                    "sidebar" -> app.valen.core.NavigationStyle.SIDEBAR
+                    "topbar", "top_bar", "top-bar" -> app.valen.core.NavigationStyle.TOP_BAR
+                    "studio", "studio_frame", "studio-frame" -> app.valen.core.NavigationStyle.STUDIO_FRAME
+                    "dock", "unified", "unified_dock", "unified-dock" -> app.valen.core.NavigationStyle.UNIFIED_DOCK
+                    else -> null
+                }
+                if (navStyle != null) coordinator.setNavigationStyle(navStyle)
+            }
+            // VALEN_CAPTURE_STAGE_CHROME=always|peek|minimal sets Now Playing stage chrome mode.
+            System.getenv("VALEN_CAPTURE_STAGE_CHROME")?.let { raw ->
+                val mode = when (raw.trim().lowercase()) {
+                    "always" -> app.valen.core.StageChromeMode.ALWAYS
+                    "peek" -> app.valen.core.StageChromeMode.PEEK
+                    "minimal" -> app.valen.core.StageChromeMode.MINIMAL
+                    else -> null
+                }
+                if (mode != null) coordinator.setStageChromeMode(mode)
+            }
+            // VALEN_CAPTURE_QUICK_LISTS=1 opens on start; "toggle" opens halfway and closes after VALEN_CAPTURE_GO_MS.
+            val quickListsMode = System.getenv("VALEN_CAPTURE_QUICK_LISTS")?.trim()?.lowercase()
+            val quickListsToggle = pageMemory.value("nav.quickListsOpen", false)
+            var quickListsPhase = if (quickListsMode == "toggle") 0 else 2
+            var quickListsCloseAt = 0L
+            if (quickListsMode != null && quickListsMode != "toggle") {
+                quickListsToggle.value = true
+            }
+            // VALEN_CAPTURE_SPOTIFY_KILL=1 opens the "Kill Spotify?" confirmation popout on start.
+            if (System.getenv("VALEN_CAPTURE_SPOTIFY_KILL") != null) {
+                pageMemory.value("spotify.killSheetOpen", false).value = true
+            }
             // VALEN_CAPTURE_SCROLL=<page key>:<px> starts that page scrolled (below-the-fold sections).
             System.getenv("VALEN_CAPTURE_SCROLL")?.split(':')?.takeIf { it.size == 2 }?.let { (key, px) ->
                 px.toIntOrNull()?.let { pageMemory.startScrolled(key, it) }
@@ -213,8 +257,10 @@ object Capture {
             val frames = System.getenv("VALEN_CAPTURE_FRAMES")?.let { Path.of(it) }?.also { Files.createDirectories(it) }
             var frame = 0
             val step = System.getenv("VALEN_CAPTURE_STEP_MS")?.toLongOrNull() ?: STEP_MS
-            val showWhatsNew = System.getenv("VALEN_CAPTURE_WHATS_NEW") != null
-            val whatsNew = app.valen.ui.update.WhatsNewState().apply { if (showWhatsNew) show() }
+            val rawWhatsNew = System.getenv("VALEN_CAPTURE_WHATS_NEW")?.trim()
+            val showWhatsNew = rawWhatsNew != null
+            val whatsNewPage = rawWhatsNew?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val whatsNew = app.valen.ui.update.WhatsNewState().apply { if (showWhatsNew) show(whatsNewPage) }
             val scene = ImageComposeScene(
                 width = width,
                 height = height,
@@ -249,6 +295,14 @@ object Capture {
                     if (goIndex < goes.size && System.nanoTime() > halfway && (goIndex == 0 || nanos >= nextGoAtNanos)) {
                         shownRoute.value = goes[goIndex++]
                         nextGoAtNanos = nanos + goGapNanos
+                    }
+                    if (quickListsPhase == 0 && System.nanoTime() > halfway) {
+                        quickListsToggle.value = true
+                        quickListsPhase = 1
+                        quickListsCloseAt = nanos + goGapNanos
+                    } else if (quickListsPhase == 1 && nanos >= quickListsCloseAt) {
+                        quickListsToggle.value = false
+                        quickListsPhase = 2
                     }
                     if (!recapOpened && nanos >= 240_000_000L) {
                         recapOpened = true

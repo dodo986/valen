@@ -64,12 +64,22 @@ object Layout {
     val settingsIndexWidth = 264.dp
     val settingsIndexRow = 60.dp
 
+    /** Search split layout: anchored left rail with field + recommendations beside browse/results. */
+    val searchSplitFrom = 860.dp
+    val searchRailWidth = 340.dp
+    val searchRailCompactWidth = 300.dp
+    val searchCardHeight = 96.dp
+    val searchCardCompactHeight = 84.dp
+
     val rowHeight = 64.dp
 
     /** The gap between floating chrome and the window edge, and between two pieces of chrome. */
     val chromeInset = 12.dp
     val sidebarWidth = 236.dp
     val railWidth = 68.dp
+    val topBarHeight = 58.dp
+    val studioRibbonHeight = 56.dp
+    val unifiedNavHeight = 72.dp
     val dockHeight = 72.dp
     val dockMaxWidth = 1120.dp
     val miniPlayerHeight = 64.dp
@@ -129,11 +139,15 @@ object Glass {
 data class Chrome(
     /** Width taken on the left by the side panel or rail, including its inset. */
     val start: Dp = 0.dp,
+    /** Height taken at the top by the top bar or studio ribbon, including its inset. */
+    val top: Dp = 0.dp,
     /** Height taken at the bottom by the dock, or the phone's mini player and tab bar. */
     val bottom: Dp = 0.dp,
     val gutter: Dp = Layout.phoneGutter,
     /** True below [Layout.railFrom]: one column, sheets, no hover. */
     val compact: Boolean = true,
+    /** True in the middle desktop width band (700–999dp), independent of [start]. */
+    val rail: Boolean = false,
 )
 
 val LocalChrome = compositionLocalOf { Chrome() }

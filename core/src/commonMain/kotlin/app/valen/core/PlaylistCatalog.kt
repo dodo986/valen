@@ -6,6 +6,7 @@ package app.valen.core
  * importing it. [link] is the address that reads it again, so an account playlist and a pasted
  * one are imported by exactly the same path.
  */
+@kotlinx.serialization.Serializable
 data class PlaylistRef(
     val name: String,
     val trackCount: Int = 0,

@@ -611,7 +611,7 @@ fun Sidebar(
     }
 }
 
-private fun DrawScope.drawSidebarDroplet(
+internal fun DrawScope.drawSidebarDroplet(
     rect: Rect,
     alpha: Float,
     pinch: Float,
@@ -744,7 +744,7 @@ private fun SidebarItem(
  * and the eye gives a brief tilt before settling in the primary colour.
  */
 @Composable
-private fun PrivateModeEye(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+internal fun PrivateModeEye(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val reduced = LocalReducedMotion.current
     val source = rememberInteraction()
     val hovered by source.collectIsHoveredAsState()
@@ -777,8 +777,8 @@ private fun PrivateModeEye(checked: Boolean, onChange: (Boolean) -> Unit, modifi
     val tint by animateColorAsState(
         targetValue = when {
             checked -> ValenColors.Primary
-            hovered -> ValenColors.Text2
-            else -> ValenColors.Text3
+            hovered -> ValenColors.Text
+            else -> ValenColors.Text2.copy(alpha = 0.85f)
         },
         animationSpec = Motion.standard(),
         label = "privateEyeTint",
@@ -880,7 +880,7 @@ private fun ProfileChip(
 }
 
 @Composable
-private fun ProfileAvatar(avatar: String?, condensed: Boolean) {
+internal fun ProfileAvatar(avatar: String?, condensed: Boolean) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier

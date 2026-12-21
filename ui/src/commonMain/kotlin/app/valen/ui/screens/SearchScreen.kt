@@ -1,45 +1,38 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.screens
 
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
-import app.valen.core.ArtistResult
-import app.valen.core.MergedRelease
-import app.valen.core.ReleaseKind
-import app.valen.core.ServicePlaylist
-import app.valen.ui.artist.CoverCard
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.ExpandLess
-import app.valen.ui.artist.BrowsePage
-import app.valen.ui.artist.LocalBrowser
-import app.valen.ui.components.ArtistBubble
-import app.valen.ui.components.ItemArrival
-import app.valen.ui.components.SectionHeader
-import app.valen.ui.components.arrive
-
-import app.valen.ui.components.rise
-import app.valen.ui.components.ScrollPage
-import app.valen.ui.menu.MenuOrigin
-import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,47 +40,91 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.valen.core.ArtistResult
+import app.valen.core.HomeEngine
+import app.valen.core.MergedRelease
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.ProviderId
+import app.valen.core.ReleaseKind
+import app.valen.core.SearchCatalog
+import app.valen.core.SearchCategory
+import app.valen.core.ServicePlaylist
+import app.valen.core.Track
 import app.valen.core.UnifiedSearch
+import app.valen.core.recordingKey
 import app.valen.ui.LocalAppScope
+import app.valen.ui.SystemBack
+import app.valen.ui.artist.BrowsePage
+import app.valen.ui.artist.CoverCard
+import app.valen.ui.artist.LocalBrowser
 import app.valen.ui.artwork.ArtworkPalette
+import app.valen.ui.components.ArtistBubble
 import app.valen.ui.components.ContentColumn
 import app.valen.ui.components.EmptyState
 import app.valen.ui.components.FilterChips
+import app.valen.ui.components.FilterPill
+import app.valen.ui.components.IconTap
 import app.valen.ui.components.InlineError
+import app.valen.ui.components.ItemArrival
 import app.valen.ui.components.PageBottom
+import app.valen.ui.components.PageScrollbar
 import app.valen.ui.components.PageTitle
 import app.valen.ui.components.PageTop
 import app.valen.ui.components.QuietButton
 import app.valen.ui.components.ResultRow
+import app.valen.ui.components.ScrollPage
 import app.valen.ui.components.SearchField
+import app.valen.ui.components.SectionHeader
 import app.valen.ui.components.SkeletonRows
+import app.valen.ui.components.arrive
 import app.valen.ui.components.bleed
+import app.valen.ui.components.pageScrollbar
+import app.valen.ui.components.rememberPageScroll
+import app.valen.ui.components.rise
 import app.valen.ui.components.touchDragScroll
+import app.valen.ui.menu.MenuOrigin
+import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalChrome
-import app.valen.ui.theme.Radii
+import app.valen.ui.theme.LocalReducedMotion
+import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
-import app.valen.ui.theme.timeStyle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 private const val DebounceMs = 320L
 
+/** What the Search browse/results pane is currently displaying. */
+private sealed interface SearchPane {
+    data object Browse : SearchPane
+    data class Category(val category: SearchCategory) : SearchPane
+    data class Results(val query: String) : SearchPane
+}
+
 /**
  * What the search screen is holding. It lives in the app, not in the screen, so going to the
- * stage and coming back finds the same words and the same results instead of an empty field.
+ * stage and coming back finds the same words, results, selected mood/genre, and hydrated covers.
  */
 @Stable
 class SearchState(initialQuery: String = "") {
@@ -100,12 +137,78 @@ class SearchState(initialQuery: String = "") {
 
     /** The question [answer] is the answer to; a different one means it is stale. */
     internal var answered by mutableStateOf<Any?>(null)
+
+    /** Currently opened Mood or Genre category, if any. */
+    var selectedCategory by mutableStateOf<SearchCategory?>(null)
+
+    /** Up to 6 recent non-blank search queries, newest first. */
+    var recentQueries by mutableStateOf<List<String>>(emptyList())
+
+    /** Hydrated cover URLs (up to 2) per [SearchCategory.id]. */
+    internal val categoryArt = mutableStateMapOf<String, List<String>>()
+
+    /** Categories already attempted for cover hydration this session. */
+    internal val artAttempted = HashSet<String>()
+
+    /** Categories currently being hydrated so background pre-warm and SearchScreen share work. */
+    private val artInFlight = HashSet<String>()
+
+    /** Cached tracks/playlists for opened [SearchCategory] detail views. */
+    internal val categoryContent = mutableStateMapOf<String, CategoryBrowseData>()
+
+    /** Category whose mix is currently being built. */
+    internal var buildingCategoryId by mutableStateOf<String?>(null)
+
+    internal fun recordQuery(q: String) {
+        val clean = q.trim()
+        if (clean.length < 2) return
+        recentQueries = (listOf(clean) + recentQueries.filterNot { it.equals(clean, ignoreCase = true) }).take(6)
+    }
+
+    /**
+     * Hydrates up to 2 covers per mood/genre card using fast single-provider searches
+     * ([PlaybackCoordinator.quickCovers]), 8 in parallel with no artificial delay.
+     */
+    internal suspend fun hydrateCategoryArt(coordinator: PlaybackCoordinator) {
+        val pending = SearchCatalog.all.filter {
+            it.id !in artAttempted && it.id !in artInFlight && categoryArt[it.id].isNullOrEmpty()
+        }
+        if (pending.isEmpty()) return
+        val semaphore = Semaphore(8)
+        coroutineScope {
+            for (cat in pending) {
+                if (!artInFlight.add(cat.id)) continue
+                launch {
+                    try {
+                        semaphore.withPermit {
+                            if (cat.id in artAttempted || !categoryArt[cat.id].isNullOrEmpty()) return@withPermit
+                            val urls = runCatching {
+                                coordinator.quickCovers(cat.searchQuery, limit = 2)
+                            }.getOrElse { e ->
+                                if (e is CancellationException) throw e
+                                emptyList()
+                            }
+                            artAttempted += cat.id
+                            if (urls.isNotEmpty()) {
+                                categoryArt[cat.id] = urls
+                            }
+                        }
+                    } finally {
+                        artInFlight.remove(cat.id)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
- * One query, every selected service, one list. A song that two services have appears once: the
- * copy from the service highest in Settings → Sources is the one that plays, and the row names the
- * others. A service that fails is named above the list; it never hides the rest.
+ * Mochy-inspired split Search experience in Valen's design language:
+ * - On wide windows: anchored left rail (Search title, capsule field, service chips, "Recommended
+ *   for you" list) beside a scrollable right wall ("Moods & moments" and "Genres" tonal cards with
+ *   overlapping fanned covers, inline category detail view, or unified search results).
+ * - On narrow/compact windows: single-column flow stacking field, chips, recommendations, moods,
+ *   and genres cleanly.
  */
 @Composable
 fun SearchScreen(
@@ -116,15 +219,24 @@ fun SearchScreen(
 ) {
     val scope = LocalAppScope.current
     val chrome = LocalChrome.current
+    val reduced = LocalReducedMotion.current
+    val feed = LocalHomeFeed.current
+    val browser = LocalBrowser.current
+
     val priority by remember(coordinator) {
         coordinator.settings.map { it.priority }.distinctUntilChanged()
     }.collectAsState(coordinator.settings.value.priority)
+    val favouriteSongs by remember(coordinator) {
+        coordinator.settings.map { it.favouriteSongs }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.favouriteSongs)
     val nowPlayingSlice by remember(coordinator) {
         coordinator.nowPlaying.map { Triple(it?.track?.key, it?.track?.artworkUrl, it?.isPlaying == true) }.distinctUntilChanged()
     }.collectAsState(
         coordinator.nowPlaying.value.let { Triple(it?.track?.key, it?.track?.artworkUrl, it?.isPlaying == true) },
     )
     val queue by coordinator.queue.collectAsState()
+    val queueIndex by coordinator.index.collectAsState()
+    val log by coordinator.stats.log.collectAsState()
     val focus = remember { FocusRequester() }
 
     val trimmed = state.query.trim()
@@ -144,6 +256,7 @@ fun SearchScreen(
                 delay(DebounceMs)
                 state.answer = coordinator.unifiedSearch(trimmed, state.enabled, priority)
                 state.answered = question
+                state.recordQuery(trimmed)
             }
         }
     }
@@ -155,15 +268,65 @@ fun SearchScreen(
     // Asked from the keyboard, on any width (a phone with a keyboard plugged in asked for it too).
     LaunchedEffect(state.focusAsk) { if (state.focusAsk > 0) runCatching { focus.requestFocus() } }
 
-    // Artists by that name on every service, asked beside the songs (a page of theirs is a tap away).
-    val browser = LocalBrowser.current
+    // Back closes an open Mood/Genre category before leaving Search.
+    SystemBack(enabled = state.selectedCategory != null) { state.selectedCategory = null }
+
+    // Fast parallel cover hydration for Mood & Genre cards (starts immediately with no artificial delay).
+    LaunchedEffect(trimmed.isEmpty()) {
+        if (trimmed.isNotEmpty()) return@LaunchedEffect
+        state.hydrateCategoryArt(coordinator)
+    }
+
+    // Load tracks & playlists when a Mood/Genre category is opened.
+    val activeCategory = state.selectedCategory
+    LaunchedEffect(activeCategory?.id, state.enabled, priority) {
+        val cat = activeCategory ?: return@LaunchedEffect
+        val existing = state.categoryContent[cat.id]
+        if (existing != null && !existing.loading && existing.tracks.isNotEmpty()) return@LaunchedEffect
+        state.categoryContent[cat.id] = CategoryBrowseData(loading = true)
+        coroutineScope {
+            val tracksDeferred = async {
+                runCatching {
+                    coordinator.unifiedSearch(cat.searchQuery, state.enabled, priority).hits.map { it.track }
+                }.getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    emptyList()
+                }
+            }
+            val playlistsDeferred = async {
+                runCatching {
+                    coordinator.artists.searchPlaylists(cat.searchQuery, limit = 10)
+                }.getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    emptyList()
+                }
+            }
+            val loadedTracks = tracksDeferred.await()
+            val loadedPlaylists = playlistsDeferred.await()
+            state.categoryContent[cat.id] = CategoryBrowseData(
+                tracks = loadedTracks,
+                playlists = loadedPlaylists,
+                loading = false,
+            )
+            if (state.categoryArt[cat.id].isNullOrEmpty()) {
+                val covers = (loadedPlaylists.mapNotNull { it.artworkUrl } + loadedTracks.mapNotNull { it.artworkUrl })
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .take(2)
+                if (covers.isNotEmpty()) {
+                    state.categoryArt[cat.id] = covers
+                }
+            }
+        }
+    }
+
+    // Artists, albums, and playlists by the typed query.
     val artistsFound by produceState(emptyList<ArtistResult>(), trimmed) {
         value = emptyList()
         if (trimmed.isEmpty()) return@produceState
         delay(DebounceMs)
         value = runCatching { coordinator.artists.search(trimmed, 8) }.getOrDefault(emptyList())
     }
-    // Albums and playlists by that name, asked the same way; on YouTube Music the same one reply.
     val releasesFound by produceState(emptyList<MergedRelease>(), trimmed) {
         value = emptyList()
         if (trimmed.isEmpty()) return@produceState
@@ -176,7 +339,6 @@ fun SearchScreen(
         delay(DebounceMs)
         value = runCatching { coordinator.artists.searchPlaylists(trimmed, 12) }.getOrDefault(emptyList())
     }
-    // The service chips choose for these too: a release is kept with only the chosen services' copies.
     val releases = remember(releasesFound, state.enabled) {
         releasesFound.mapNotNull { r ->
             r.copies.filter { it.provider in state.enabled }.takeIf { it.isNotEmpty() }?.let { r.copy(copies = it) }
@@ -185,8 +347,7 @@ fun SearchScreen(
     val lists = remember(playlistsFound, state.enabled) {
         playlistsFound.filter { it.provider in state.enabled }
     }
-    // A long list of songs opens at its best few; the rest are a press away, so the albums and
-    // playlists under it are not a scroll past fifty songs.
+
     var allSongs by remember(trimmed) { mutableStateOf(false) }
 
     val playingKey = nowPlayingSlice.first
@@ -194,178 +355,503 @@ fun SearchScreen(
     val accent = ArtworkPalette.tones(nowPlayingSlice.second).bright
     val queued = remember(queue) { queue.mapTo(HashSet()) { it.key } }
     val sources = remember(coordinator) { ProviderId.entries.filter { coordinator.provider(it) != null }.ifEmpty { ProviderId.services } }
+    val order = remember(priority, coordinator) { coordinator.priorityOrder(priority) }
 
     val answer = state.answer
     val hits = answer?.hits.orEmpty()
     val folded = !allSongs && hits.size > SongsAtFirst + 2
     val shownHits = remember(hits, folded) { if (folded) hits.take(SongsAtFirst) else hits }
+    val isSearching = trimmed.isNotEmpty() && (answer == null || state.answered != question)
 
-    ScrollPage(key = "search:" + trimmed, modifier = modifier) {
-        ContentColumn {
-            PageTop()
-            PageTitle(title = "Search")
-            Spacer(Modifier.height(Space.step4))
-            SearchField(
-                value = state.query,
-                onValueChange = { state.query = it },
-                onClear = { state.query = "" },
-                focusRequester = focus,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(Space.step2))
-            // This device is a chip only where Valen reads its files (the desktop).
-            FilterChips(
-                options = sources,
-                selected = state.enabled,
-                onToggle = { provider ->
-                    // From "All", picking a service means "only this one"; after that, chips add and
-                    // remove, and removing the last one is the same as asking for all of them again.
-                    state.enabled = when {
-                        state.enabled.containsAll(sources) -> setOf(provider)
-                        provider in state.enabled -> (state.enabled - provider).ifEmpty { ProviderId.entries.toSet() }
-                        else -> state.enabled + provider
+    val recentTracks = remember(queue, queueIndex, log.plays, log.daily.size, playingKey) {
+        HomeEngine.recentTracks(queue, queueIndex, log, playingKey, limit = 8)
+    }
+    // Never show the same song twice on screen when active search results are visible on the right.
+    val excludedRecKeys = remember(trimmed, shownHits) {
+        if (trimmed.isEmpty()) {
+            emptySet()
+        } else {
+            shownHits.mapTo(HashSet()) { recordingKey(it.track.title, it.track.artist) }
+        }
+    }
+    val recommended = remember(feed.forYou, feed.cachedRepeat, favouriteSongs, recentTracks, excludedRecKeys) {
+        SearchCatalog.recommendedTracks(
+            forYou = feed.forYou,
+            repeat = feed.cachedRepeat,
+            favourites = favouriteSongs,
+            recent = recentTracks,
+            excludeRecordingKeys = excludedRecKeys,
+            limit = 8,
+        )
+    }
+
+    val currentPane = when {
+        trimmed.isNotEmpty() -> SearchPane.Results(trimmed)
+        activeCategory != null -> SearchPane.Category(activeCategory)
+        else -> SearchPane.Browse
+    }
+
+    val playCategoryMix: (SearchCategory, Boolean) -> Unit = { category, shuffle ->
+        if (state.buildingCategoryId == null) {
+            state.buildingCategoryId = category.id
+            scope.launch {
+                try {
+                    val taste = coordinator.taste()
+                    val built = runCatching {
+                        coordinator.mixer().build(category.mixSpec, taste)
+                    }.getOrElse { error ->
+                        if (error is CancellationException) throw error
+                        emptyList()
                     }
-                },
-                label = { it.short },
-                allLabel = "All",
-                allSelected = state.enabled.containsAll(sources),
-                onAll = { state.enabled = ProviderId.entries.toSet() },
-            )
-            Spacer(Modifier.height(Space.step6))
+                    val tracks = built.ifEmpty { state.categoryContent[category.id]?.tracks.orEmpty() }
+                    if (tracks.isNotEmpty()) {
+                        val list = if (shuffle) tracks.shuffled() else tracks
+                        coordinator.play(list.first(), list, from = category.title, generated = true)
+                    } else {
+                        coordinator.say("Nothing found for ${category.title}")
+                    }
+                } finally {
+                    if (state.buildingCategoryId == category.id) state.buildingCategoryId = null
+                }
+            }
+        }
+    }
 
-            when {
-                trimmed.isEmpty() -> SearchIntro(
-                    order = coordinator.priorityOrder(priority),
-                    onOpenSettings = onOpenSettings,
-                )
+    val toggleProvider: (ProviderId) -> Unit = { provider ->
+        state.enabled = when {
+            state.enabled.containsAll(sources) -> setOf(provider)
+            provider in state.enabled -> (state.enabled - provider).ifEmpty { ProviderId.entries.toSet() }
+            else -> state.enabled + provider
+        }
+    }
 
-                answer == null || state.answered != question -> SkeletonRows(count = 8)
+    val onQueryChange: (String) -> Unit = { next ->
+        if (next.isNotEmpty() && state.selectedCategory != null) {
+            state.selectedCategory = null
+        }
+        state.query = next
+    }
 
-                else -> {
-                    if (artistsFound.isNotEmpty()) {
-                        SectionHeader(title = "Artists", modifier = Modifier.arrive(0, ItemArrival.Swing))
-                        Spacer(Modifier.height(Space.step2))
-                        val artistsRowState = rememberLazyListState()
-                        LazyRow(
-                            state = artistsRowState,
-                            horizontalArrangement = Arrangement.spacedBy(Space.step5),
-                            contentPadding = PaddingValues(horizontal = chrome.gutter),
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(start = chrome.start),
+    ) {
+        val split = !chrome.compact && maxWidth >= Layout.searchSplitFrom
+        if (split) {
+            val railWidth = if (maxWidth >= 1040.dp) Layout.searchRailWidth else Layout.searchRailCompactWidth
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = chrome.gutter),
+            ) {
+                // Anchored left rail: title, field, chips, and personalized recommendations.
+                val railScroll = rememberPageScroll("search:rail")
+                Column(
+                    modifier = Modifier
+                        .width(railWidth)
+                        .fillMaxHeight()
+                        .touchDragScroll(railScroll, Orientation.Vertical)
+                        .verticalScroll(railScroll),
+                ) {
+                    PageTop()
+                    PageTitle(
+                        title = "Search",
+                        trailing = {
+                            IconTap(
+                                icon = Icons.Rounded.Tune,
+                                label = "Sources order",
+                                onClick = onOpenSettings,
+                            )
+                        },
+                    )
+                    Spacer(Modifier.height(Space.step4))
+                    SearchField(
+                        value = state.query,
+                        onValueChange = onQueryChange,
+                        onClear = { state.query = "" },
+                        focusRequester = focus,
+                        loading = isSearching,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(Space.step2))
+                    FilterChips(
+                        options = sources,
+                        selected = state.enabled,
+                        onToggle = toggleProvider,
+                        label = { it.short },
+                        allLabel = "All",
+                        allSelected = state.enabled.containsAll(sources),
+                        onAll = { state.enabled = ProviderId.entries.toSet() },
+                    )
+                    Spacer(Modifier.height(Space.step6))
+
+                    if (trimmed.isEmpty() && state.recentQueries.isNotEmpty()) {
+                        Text(
+                            text = "Recent",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ValenColors.Text2,
+                        )
+                        Spacer(Modifier.height(Space.step1))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step2),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .bleed(chrome.gutter)
-                                .touchDragScroll(artistsRowState, Orientation.Horizontal),
+                                .horizontalScroll(rememberScrollState()),
                         ) {
-                            itemsIndexed(artistsFound, key = { _, it -> it.key }) { i, artist ->
-                                ArtistBubble(
-                                    name = artist.name,
-                                    artwork = artist.imageUrl,
-                                    size = if (chrome.compact) 96.dp else 116.dp,
-                                    onClick = { browser.open(BrowsePage.Artist(artist.name, artist.copies)) },
-                                    modifier = Modifier.arrive(1 + i, ItemArrival.Slap),
+                            state.recentQueries.forEach { recentQ ->
+                                FilterPill(
+                                    label = recentQ,
+                                    selected = false,
+                                    onClick = { onQueryChange(recentQ) },
                                 )
                             }
                         }
-                        Spacer(Modifier.height(Space.step6))
-                    }
-
-                    if (artistsFound.isNotEmpty() || releases.isNotEmpty() || lists.isNotEmpty()) {
-                        SectionHeader(title = "Songs")
-                    }
-                    Text(
-                        text = when (hits.size) {
-                            0 -> "Nothing found"
-                            1 -> "1 song"
-                            else -> "${hits.size} songs"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ValenColors.Text2,
-                    )
-                    answer.errors.forEach { (provider, reason) ->
-                        InlineError(message = "${provider.label} did not answer: $reason")
-                    }
-                    Spacer(Modifier.height(Space.step2))
-
-                    if (hits.isEmpty()) {
                         Spacer(Modifier.height(Space.step4))
-                        EmptyState(
-                            title = "No match for “$trimmed”",
-                            body = "None of the services you selected has a song by that name. Check the spelling, or search more services.",
-                        )
-                    } else {
-                        Column(modifier = Modifier.fillMaxWidth().bleed(Space.step2)) {
-                            shownHits.forEachIndexed { i, hit ->
-                                val key = hit.track.key
-                                key(key) {
-                                    ResultRow(
-                                        modifier = Modifier.rise(i),
-                                        track = hit.track,
-                                        alsoOn = hit.alsoOn,
-                                        current = key == playingKey,
-                                        playing = key == playingKey && isCurrentlyPlaying,
-                                        queued = key in queued,
-                                        accent = accent,
-                                        onPlay = { scope.launch { coordinator.startRadio(hit.track) } },
-                                        onEnqueue = { coordinator.enqueue(hit.track) },
-                                        menu = MenuOrigin.Song,
-                                    )
+                    }
+
+                    when {
+                        recommended.isNotEmpty() -> {
+                            SectionHeader(title = "Recommended for you")
+                            Spacer(Modifier.height(Space.step1))
+                            Column(modifier = Modifier.fillMaxWidth().bleed(Space.step2)) {
+                                recommended.forEachIndexed { i, track ->
+                                    key("rec-" + track.key) {
+                                        SearchRecommendedRow(
+                                            track = track,
+                                            current = track.key == playingKey,
+                                            playing = track.key == playingKey && isCurrentlyPlaying,
+                                            queued = track.key in queued,
+                                            onPlay = { scope.launch { coordinator.play(track, recommended, from = "Recommended for you", generated = true) } },
+                                            onEnqueue = { coordinator.enqueue(track) },
+                                            modifier = Modifier.rise(i),
+                                        )
+                                    }
                                 }
                             }
                         }
-                        if (hits.size > SongsAtFirst + 2) {
-                            Spacer(Modifier.height(Space.step2))
-                            QuietButton(
-                                label = if (folded) "All ${hits.size} songs" else "Fewer songs",
-                                icon = if (folded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                                onClick = { allSongs = !allSongs },
-                                small = true,
-                            )
-                        }
-                    }
 
-                    if (releases.isNotEmpty()) {
-                        Spacer(Modifier.height(Space.step8))
-                        SectionHeader(title = "Albums")
-                        Spacer(Modifier.height(Space.step3))
-                        CoverShelf(releases, key = { it.key + "|" + it.artist + "|" + it.kind }) { i, release ->
-                            CoverCard(
-                                seed = (release.key + release.artist).hashCode(),
-                                artwork = release.artworkUrl,
-                                title = release.title,
-                                detail = listOfNotNull(
-                                    release.artist.takeIf { it.isNotBlank() },
-                                    release.kind.takeIf { it != ReleaseKind.ALBUM }?.label,
-                                    release.year?.toString(),
-                                ).joinToString("  ·  "),
-                                size = if (chrome.compact) 148.dp else 176.dp,
-                                onClick = { browser.open(BrowsePage.Album(release)) },
-                                modifier = Modifier.arrive(i, ItemArrival.Slap),
-                            )
-                        }
-                    }
+                        feed.loading -> SkeletonRows(count = 5)
 
-                    if (lists.isNotEmpty()) {
-                        Spacer(Modifier.height(Space.step8))
-                        SectionHeader(title = "Playlists")
-                        Spacer(Modifier.height(Space.step3))
-                        CoverShelf(lists, key = { it.provider.name + it.id }) { i, list ->
-                            CoverCard(
-                                seed = list.id.hashCode(),
-                                artwork = list.artworkUrl,
-                                title = list.title,
-                                detail = listOfNotNull(
-                                    list.owner?.takeUnless { it.equals(list.provider.label, true) || it.equals(list.provider.short, true) },
-                                    list.provider.short,
-                                ).joinToString("  ·  "),
-                                size = if (chrome.compact) 148.dp else 176.dp,
-                                onClick = { if (list.link != null) browser.open(BrowsePage.Listing(list)) },
-                                modifier = Modifier.arrive(i, ItemArrival.Slap),
-                            )
+                        else -> SearchRailStarterPicks(
+                            order = order,
+                            onPickQuery = onQueryChange,
+                            onOpenSettings = onOpenSettings,
+                        )
+                    }
+                    PageBottom()
+                }
+
+                Spacer(Modifier.width(Space.step5))
+
+                // Right column: browse wall, opened category detail, or active search results.
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clipToBounds(),
+                ) {
+                    AnimatedContent(
+                        targetState = currentPane,
+                        transitionSpec = {
+                            if (reduced) {
+                                fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+                            } else {
+                                (fadeIn(Motion.enter()) + scaleIn(Motion.enter(), initialScale = 0.97f)) togetherWith
+                                    (fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.97f))
+                            }.using(SizeTransform(clip = false))
+                        },
+                        contentKey = { pane ->
+                            when (pane) {
+                                SearchPane.Browse -> "browse"
+                                is SearchPane.Category -> "cat:${pane.category.id}"
+                                is SearchPane.Results -> "results"
+                            }
+                        },
+                        label = "searchRightPane",
+                    ) { pane ->
+                        when (pane) {
+                            SearchPane.Browse -> {
+                                val browseScroll = rememberPageScroll("search:browse")
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .touchDragScroll(browseScroll, Orientation.Vertical)
+                                            .verticalScroll(browseScroll)
+                                            .padding(start = Space.step3, end = chrome.gutter),
+                                    ) {
+                                        PageTop()
+                                        SectionHeader(
+                                            title = "Moods & moments",
+                                            modifier = Modifier.arrive(1, ItemArrival.Swing),
+                                        )
+                                        Spacer(Modifier.height(Space.step3))
+                                        SearchBrowseGrid(
+                                            categories = SearchCatalog.moods,
+                                            artById = state.categoryArt,
+                                            buildingId = state.buildingCategoryId,
+                                            baseIndex = 0,
+                                            onOpen = { state.selectedCategory = it },
+                                        )
+                                        Spacer(Modifier.height(Space.step8))
+                                        SectionHeader(
+                                            title = "Genres",
+                                            modifier = Modifier.arrive(4, ItemArrival.Swing),
+                                        )
+                                        Spacer(Modifier.height(Space.step3))
+                                        SearchBrowseGrid(
+                                            categories = SearchCatalog.genres,
+                                            artById = state.categoryArt,
+                                            buildingId = state.buildingCategoryId,
+                                            baseIndex = 4,
+                                            onOpen = { state.selectedCategory = it },
+                                        )
+                                        PageBottom()
+                                    }
+                                    PageScrollbar(browseScroll, Modifier.align(Alignment.CenterEnd).pageScrollbar())
+                                }
+                            }
+
+                            is SearchPane.Category -> {
+                                val cat = pane.category
+                                val catScroll = rememberPageScroll("search:cat:${cat.id}")
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .touchDragScroll(catScroll, Orientation.Vertical)
+                                            .verticalScroll(catScroll)
+                                            .padding(start = Space.step3, end = chrome.gutter),
+                                    ) {
+                                        PageTop()
+                                        SearchCategoryView(
+                                            category = cat,
+                                            artUrls = state.categoryArt[cat.id].orEmpty(),
+                                            data = state.categoryContent[cat.id] ?: CategoryBrowseData(loading = true),
+                                            building = state.buildingCategoryId == cat.id,
+                                            playingKey = playingKey,
+                                            isCurrentlyPlaying = isCurrentlyPlaying,
+                                            queued = queued,
+                                            accent = accent,
+                                            shelfBleed = Space.step2,
+                                            onBack = { state.selectedCategory = null },
+                                            onPlayMix = { shuffle -> playCategoryMix(cat, shuffle) },
+                                            onPlayTrack = { track, tracks -> scope.launch { coordinator.play(track, tracks, from = cat.title) } },
+                                            onEnqueue = { coordinator.enqueue(it) },
+                                            onOpenPlaylist = { list -> browser.open(BrowsePage.Listing(list)) },
+                                        )
+                                        PageBottom()
+                                    }
+                                    PageScrollbar(catScroll, Modifier.align(Alignment.CenterEnd).pageScrollbar())
+                                }
+                            }
+
+                            is SearchPane.Results -> {
+                                val resultsScroll = rememberPageScroll("search:results:${pane.query}")
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .touchDragScroll(resultsScroll, Orientation.Vertical)
+                                            .verticalScroll(resultsScroll)
+                                            .padding(start = Space.step3, end = chrome.gutter),
+                                    ) {
+                                        PageTop()
+                                        SearchResultsContent(
+                                            trimmed = pane.query,
+                                            searching = isSearching,
+                                            answer = answer,
+                                            artistsFound = artistsFound,
+                                            shownHits = shownHits,
+                                            allSongs = allSongs,
+                                            folded = folded,
+                                            onToggleAllSongs = { allSongs = !allSongs },
+                                            releases = releases,
+                                            lists = lists,
+                                            playingKey = playingKey,
+                                            isCurrentlyPlaying = isCurrentlyPlaying,
+                                            queued = queued,
+                                            accent = accent,
+                                            compact = false,
+                                            shelfBleed = Space.step2,
+                                            onPlayTrack = { track -> scope.launch { coordinator.startRadio(track) } },
+                                            onEnqueue = { coordinator.enqueue(it) },
+                                            onOpenArtist = { artist -> browser.open(BrowsePage.Artist(artist.name, artist.copies)) },
+                                            onOpenAlbum = { release -> browser.open(BrowsePage.Album(release)) },
+                                            onOpenPlaylist = { list -> browser.open(BrowsePage.Listing(list)) },
+                                        )
+                                        PageBottom()
+                                    }
+                                    PageScrollbar(resultsScroll, Modifier.align(Alignment.CenterEnd).pageScrollbar())
+                                }
+                            }
                         }
                     }
                 }
             }
+        } else {
+            // Single-column layout for narrow rail and phone widths.
+            val scrollKey = "search:" + (activeCategory?.id ?: trimmed)
+            ScrollPage(key = scrollKey, modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = chrome.gutter),
+                ) {
+                    PageTop()
+                    PageTitle(
+                        title = "Search",
+                        trailing = {
+                            IconTap(
+                                icon = Icons.Rounded.Tune,
+                                label = "Sources order",
+                                onClick = onOpenSettings,
+                            )
+                        },
+                    )
+                    Spacer(Modifier.height(Space.step4))
+                    SearchField(
+                        value = state.query,
+                        onValueChange = onQueryChange,
+                        onClear = { state.query = "" },
+                        focusRequester = focus,
+                        loading = isSearching,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(Space.step2))
+                    FilterChips(
+                        options = sources,
+                        selected = state.enabled,
+                        onToggle = toggleProvider,
+                        label = { it.short },
+                        allLabel = "All",
+                        allSelected = state.enabled.containsAll(sources),
+                        onAll = { state.enabled = ProviderId.entries.toSet() },
+                    )
+                    Spacer(Modifier.height(Space.step6))
 
-            PageBottom()
+                    AnimatedContent(
+                        targetState = currentPane,
+                        transitionSpec = {
+                            if (reduced) {
+                                fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+                            } else {
+                                (fadeIn(Motion.enter()) + scaleIn(Motion.enter(), initialScale = 0.98f)) togetherWith
+                                    (fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.98f))
+                            }.using(SizeTransform(clip = false))
+                        },
+                        contentKey = { pane ->
+                            when (pane) {
+                                SearchPane.Browse -> "browse"
+                                is SearchPane.Category -> "cat:${pane.category.id}"
+                                is SearchPane.Results -> "results"
+                            }
+                        },
+                        label = "searchCompactPane",
+                    ) { pane ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            when (pane) {
+                                SearchPane.Browse -> {
+                                    if (recommended.isNotEmpty()) {
+                                        SectionHeader(title = "Recommended for you")
+                                        Spacer(Modifier.height(Space.step1))
+                                        Column(modifier = Modifier.fillMaxWidth().bleed(Space.step2)) {
+                                            recommended.take(5).forEachIndexed { i, track ->
+                                                key("rec-c-" + track.key) {
+                                                    SearchRecommendedRow(
+                                                        track = track,
+                                                        current = track.key == playingKey,
+                                                        playing = track.key == playingKey && isCurrentlyPlaying,
+                                                        queued = track.key in queued,
+                                                        onPlay = { scope.launch { coordinator.play(track, recommended, from = "Recommended for you", generated = true) } },
+                                                        onEnqueue = { coordinator.enqueue(track) },
+                                                        modifier = Modifier.rise(i),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.height(Space.step6))
+                                    }
+                                    SectionHeader(
+                                        title = "Moods & moments",
+                                        modifier = Modifier.arrive(1, ItemArrival.Swing),
+                                    )
+                                    Spacer(Modifier.height(Space.step3))
+                                    SearchBrowseGrid(
+                                        categories = SearchCatalog.moods,
+                                        artById = state.categoryArt,
+                                        buildingId = state.buildingCategoryId,
+                                        baseIndex = 0,
+                                        onOpen = { state.selectedCategory = it },
+                                    )
+                                    Spacer(Modifier.height(Space.step8))
+                                    SectionHeader(
+                                        title = "Genres",
+                                        modifier = Modifier.arrive(4, ItemArrival.Swing),
+                                    )
+                                    Spacer(Modifier.height(Space.step3))
+                                    SearchBrowseGrid(
+                                        categories = SearchCatalog.genres,
+                                        artById = state.categoryArt,
+                                        buildingId = state.buildingCategoryId,
+                                        baseIndex = 4,
+                                        onOpen = { state.selectedCategory = it },
+                                    )
+                                }
+
+                                is SearchPane.Category -> {
+                                    val cat = pane.category
+                                    SearchCategoryView(
+                                        category = cat,
+                                        artUrls = state.categoryArt[cat.id].orEmpty(),
+                                        data = state.categoryContent[cat.id] ?: CategoryBrowseData(loading = true),
+                                        building = state.buildingCategoryId == cat.id,
+                                        playingKey = playingKey,
+                                        isCurrentlyPlaying = isCurrentlyPlaying,
+                                        queued = queued,
+                                        accent = accent,
+                                        shelfBleed = chrome.gutter,
+                                        onBack = { state.selectedCategory = null },
+                                        onPlayMix = { shuffle -> playCategoryMix(cat, shuffle) },
+                                        onPlayTrack = { track, tracks -> scope.launch { coordinator.play(track, tracks, from = cat.title) } },
+                                        onEnqueue = { coordinator.enqueue(it) },
+                                        onOpenPlaylist = { list -> browser.open(BrowsePage.Listing(list)) },
+                                    )
+                                }
+
+                                is SearchPane.Results -> {
+                                    SearchResultsContent(
+                                        trimmed = pane.query,
+                                        searching = isSearching,
+                                        answer = answer,
+                                        artistsFound = artistsFound,
+                                        shownHits = shownHits,
+                                        allSongs = allSongs,
+                                        folded = folded,
+                                        onToggleAllSongs = { allSongs = !allSongs },
+                                        releases = releases,
+                                        lists = lists,
+                                        playingKey = playingKey,
+                                        isCurrentlyPlaying = isCurrentlyPlaying,
+                                        queued = queued,
+                                        accent = accent,
+                                        compact = chrome.compact,
+                                        shelfBleed = chrome.gutter,
+                                        onPlayTrack = { track -> scope.launch { coordinator.startRadio(track) } },
+                                        onEnqueue = { coordinator.enqueue(it) },
+                                        onOpenArtist = { artist -> browser.open(BrowsePage.Artist(artist.name, artist.copies)) },
+                                        onOpenAlbum = { release -> browser.open(BrowsePage.Album(release)) },
+                                        onOpenPlaylist = { list -> browser.open(BrowsePage.Listing(list)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    PageBottom()
+                }
+            }
         }
     }
 }
@@ -373,63 +859,182 @@ fun SearchScreen(
 /** How many songs a long result opens with, before "All … songs". */
 private const val SongsAtFirst = 6
 
-/** A row of covers running off the page's edges, scrolled sideways (albums, playlists). */
 @Composable
-private fun <T> CoverShelf(items: List<T>, key: (T) -> Any, card: @Composable (Int, T) -> Unit) {
-    val chrome = LocalChrome.current
+private fun SearchResultsContent(
+    trimmed: String,
+    searching: Boolean,
+    answer: UnifiedSearch?,
+    artistsFound: List<ArtistResult>,
+    shownHits: List<app.valen.core.SearchHit>,
+    allSongs: Boolean,
+    folded: Boolean,
+    onToggleAllSongs: () -> Unit,
+    releases: List<MergedRelease>,
+    lists: List<ServicePlaylist>,
+    playingKey: String?,
+    isCurrentlyPlaying: Boolean,
+    queued: Set<String>,
+    accent: Color,
+    compact: Boolean,
+    shelfBleed: Dp,
+    onPlayTrack: (Track) -> Unit,
+    onEnqueue: (Track) -> Unit,
+    onOpenArtist: (ArtistResult) -> Unit,
+    onOpenAlbum: (MergedRelease) -> Unit,
+    onOpenPlaylist: (ServicePlaylist) -> Unit,
+) {
+    val reduced = LocalReducedMotion.current
+    val hits = answer?.hits.orEmpty()
+    if (searching || answer == null) {
+        SkeletonRows(count = 8)
+        return
+    }
+
+    if (artistsFound.isNotEmpty()) {
+        SectionHeader(title = "Artists", modifier = Modifier.arrive(0, ItemArrival.Swing))
+        Spacer(Modifier.height(Space.step2))
+        val artistsRowState = rememberLazyListState()
+        LazyRow(
+            state = artistsRowState,
+            horizontalArrangement = Arrangement.spacedBy(Space.step5),
+            contentPadding = PaddingValues(horizontal = shelfBleed),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bleed(shelfBleed)
+                .touchDragScroll(artistsRowState, Orientation.Horizontal),
+        ) {
+            itemsIndexed(artistsFound, key = { _, it -> it.key }) { i, artist ->
+                ArtistBubble(
+                    name = artist.name,
+                    artwork = artist.imageUrl,
+                    size = if (compact) 96.dp else 116.dp,
+                    onClick = { onOpenArtist(artist) },
+                    modifier = Modifier.arrive(1 + i, ItemArrival.Slap),
+                )
+            }
+        }
+        Spacer(Modifier.height(Space.step6))
+    }
+
+    if (artistsFound.isNotEmpty() || releases.isNotEmpty() || lists.isNotEmpty()) {
+        SectionHeader(title = "Songs")
+    }
+    Text(
+        text = when (hits.size) {
+            0 -> "Nothing found"
+            1 -> "1 song"
+            else -> "${hits.size} songs"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = ValenColors.Text2,
+    )
+    answer.errors.forEach { (provider, reason) ->
+        InlineError(message = "${provider.label} did not answer: $reason")
+    }
+    Spacer(Modifier.height(Space.step2))
+
+    if (hits.isEmpty()) {
+        Spacer(Modifier.height(Space.step4))
+        EmptyState(
+            title = "No match for “$trimmed”",
+            body = "None of the services you selected has a song by that name. Check the spelling, or search more services.",
+        )
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .bleed(Space.step2)
+                .then(if (reduced) Modifier else Modifier.animateContentSize(Motion.liquid())),
+        ) {
+            shownHits.forEachIndexed { i, hit ->
+                val trackKey = hit.track.key
+                key(trackKey) {
+                    ResultRow(
+                        modifier = Modifier.rise(i),
+                        track = hit.track,
+                        alsoOn = hit.alsoOn,
+                        current = trackKey == playingKey,
+                        playing = trackKey == playingKey && isCurrentlyPlaying,
+                        queued = trackKey in queued,
+                        accent = accent,
+                        onPlay = { onPlayTrack(hit.track) },
+                        onEnqueue = { onEnqueue(hit.track) },
+                        menu = MenuOrigin.Song,
+                    )
+                }
+            }
+        }
+        if (hits.size > SongsAtFirst + 2) {
+            Spacer(Modifier.height(Space.step2))
+            QuietButton(
+                label = if (folded) "All ${hits.size} songs" else "Fewer songs",
+                icon = if (folded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                onClick = onToggleAllSongs,
+                small = true,
+            )
+        }
+    }
+
+    if (releases.isNotEmpty()) {
+        Spacer(Modifier.height(Space.step8))
+        SectionHeader(title = "Albums")
+        Spacer(Modifier.height(Space.step3))
+        CoverShelf(releases, shelfBleed = shelfBleed, key = { it.key + "|" + it.artist + "|" + it.kind }) { i, release ->
+            CoverCard(
+                seed = (release.key + release.artist).hashCode(),
+                artwork = release.artworkUrl,
+                title = release.title,
+                detail = listOfNotNull(
+                    release.artist.takeIf { it.isNotBlank() },
+                    release.kind.takeIf { it != ReleaseKind.ALBUM }?.label,
+                    release.year?.toString(),
+                ).joinToString("  ·  "),
+                size = if (compact) 148.dp else 176.dp,
+                onClick = { onOpenAlbum(release) },
+                modifier = Modifier.arrive(i, ItemArrival.Slap),
+            )
+        }
+    }
+
+    if (lists.isNotEmpty()) {
+        Spacer(Modifier.height(Space.step8))
+        SectionHeader(title = "Playlists")
+        Spacer(Modifier.height(Space.step3))
+        CoverShelf(lists, shelfBleed = shelfBleed, key = { it.provider.name + it.id }) { i, list ->
+            CoverCard(
+                seed = list.id.hashCode(),
+                artwork = list.artworkUrl,
+                title = list.title,
+                detail = listOfNotNull(
+                    list.owner?.takeUnless { it.equals(list.provider.label, true) || it.equals(list.provider.short, true) },
+                    list.provider.short,
+                ).joinToString("  ·  "),
+                size = if (compact) 148.dp else 176.dp,
+                onClick = { if (list.link != null) onOpenPlaylist(list) },
+                modifier = Modifier.arrive(i, ItemArrival.Slap),
+            )
+        }
+    }
+}
+
+/** A row of covers running off the pane's edges, scrolled sideways (albums, playlists). */
+@Composable
+private fun <T> CoverShelf(
+    items: List<T>,
+    shelfBleed: Dp,
+    key: (T) -> Any,
+    card: @Composable (Int, T) -> Unit,
+) {
     val rowState = rememberLazyListState()
     LazyRow(
         state = rowState,
         horizontalArrangement = Arrangement.spacedBy(Space.step4),
-        contentPadding = PaddingValues(horizontal = chrome.gutter),
+        contentPadding = PaddingValues(horizontal = shelfBleed),
         modifier = Modifier
             .fillMaxWidth()
-            .bleed(chrome.gutter)
+            .bleed(shelfBleed)
             .touchDragScroll(rowState, Orientation.Horizontal),
     ) {
         itemsIndexed(items, key = { _, it -> key(it) }) { i, item -> card(i, item) }
-    }
-}
-
-/**
- * Before a query: what one search does here, and the order the services are asked to play in.
- * The order is real state, so it is shown, with the way to change it beside it.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SearchIntro(order: List<ProviderId>, onOpenSettings: () -> Unit) {
-    EmptyState(
-        title = "One search, every service",
-        body = "A song that more than one service has appears once, and plays from the first of these that has it.",
-    )
-    Spacer(Modifier.height(Space.step4))
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(Space.step2),
-        verticalArrangement = Arrangement.spacedBy(Space.step2),
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        order.forEachIndexed { index, provider ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space.step2),
-                modifier = Modifier
-                    .height(36.dp)
-                    .clip(Radii.pillShape)
-                    .background(ValenColors.Surface)
-                    .padding(start = Space.step1, end = Space.step4),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(ValenColors.Fill),
-                ) {
-                    Text(text = "${index + 1}", style = timeStyle(), color = ValenColors.Text)
-                }
-                Text(text = provider.label, style = MaterialTheme.typography.labelMedium, color = ValenColors.Text)
-            }
-        }
-        QuietButton(label = "Change order", onClick = onOpenSettings, small = true)
     }
 }

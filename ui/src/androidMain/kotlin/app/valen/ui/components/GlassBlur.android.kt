@@ -66,7 +66,7 @@ private class AndroidGlassEffect : GlassEffect {
             saturation = vibrancy
             chain = null
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || bend <= 0f) {
             if (chain == null) {
                 chain = android.graphics.RenderEffect.createChainEffect(blurred!!, vivid!!)
                 compose = null

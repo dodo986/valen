@@ -74,7 +74,7 @@ private class SkiaGlassEffect(private val lens: RuntimeEffect?) : GlassEffect {
         keyDepth = depth; keyBend = bend; keyDispersion = dispersion
         val inner = ImageFilter.makeColorFilter(vivid!!, blurred!!, null)
         val b = builder
-        if (b == null) {
+        if (b == null || bend <= 0f) {
             compose = inner.asComposeRenderEffect()
             return compose
         }

@@ -12,9 +12,13 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -49,12 +54,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.valen.core.ColorPreset
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.ProviderId
 import app.valen.core.SessionState
@@ -66,12 +73,15 @@ import app.valen.ui.components.ArtworkSquare
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.ItemArrival
 import app.valen.ui.components.KineticText
+import app.valen.ui.components.LyricsPenPicker
+import app.valen.ui.components.NavigationStyleGallery
 import app.valen.ui.components.PickChips
 import app.valen.ui.components.PrimaryButton
 import app.valen.ui.components.QuietButton
 import app.valen.ui.components.SearchField
 import app.valen.ui.components.SegmentedFilter
 import app.valen.ui.components.ServiceTile
+import app.valen.ui.components.StageStyleGallery
 import app.valen.ui.components.Tag
 import app.valen.ui.components.arrive
 import app.valen.ui.components.markerSwipe
@@ -80,6 +90,7 @@ import app.valen.ui.components.LocalPageEntrance
 import app.valen.ui.profile.CrtTv
 import app.valen.ui.profile.PictureKind
 import app.valen.ui.profile.rememberPicturePicker
+import app.valen.ui.screens.CrossfadeSettingsSection
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
@@ -90,7 +101,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class Step { Hello, Name, Artists, Songs, Picture, Basics, Done }
+private enum class Step { Hello, Name, Artists, Songs, Picture, Look, Feel, Basics, Done }
 
 /** Artists to start from before anything is searched: a spread of sounds, nothing more. */
 private val Starters = listOf(
@@ -149,7 +160,7 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .widthIn(max = 620.dp)
+                                .widthIn(max = if (shown == Step.Look || shown == Step.Feel) 780.dp else 620.dp)
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
                                 .padding(vertical = Space.step8),
@@ -160,6 +171,8 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                                 Step.Artists -> ArtistsStep(coordinator, artists)
                                 Step.Songs -> SongsStep(coordinator, songs)
                                 Step.Picture -> PictureStep(coordinator)
+                                Step.Look -> LookStep(coordinator)
+                                Step.Feel -> FeelStep(coordinator)
                                 Step.Basics -> BasicsStep(coordinator, onConnect = { id -> scope.launch { coordinator.connect(id) } })
                                 Step.Done -> DoneStep(name = name, onGo = ::finish)
                             }
@@ -342,6 +355,73 @@ private fun PictureStep(coordinator: PlaybackCoordinator) {
 }
 
 @Composable
+private fun LookStep(coordinator: PlaybackCoordinator) {
+    val settings by coordinator.settings.collectAsState()
+    val compact = LocalChrome.current.compact
+    Title("Shape your Valen", "Pick how navigation and the Now Playing stage look. You can change this anytime.")
+    if (!compact) {
+        Text(
+            text = "Navigation",
+            style = MaterialTheme.typography.titleLarge,
+            color = ValenColors.Text,
+            modifier = Modifier.fillMaxWidth().arrive(2),
+        )
+        Spacer(Modifier.height(Space.step3))
+        NavigationStyleGallery(
+            selected = settings.navigationStyle,
+            onSelect = coordinator::setNavigationStyle,
+            modifier = Modifier.arrive(3),
+        )
+        Spacer(Modifier.height(Space.step8))
+    }
+    Text(
+        text = "Now Playing stage",
+        style = MaterialTheme.typography.titleLarge,
+        color = ValenColors.Text,
+        modifier = Modifier.fillMaxWidth().arrive(if (compact) 2 else 4),
+    )
+    Spacer(Modifier.height(Space.step3))
+    StageStyleGallery(
+        selected = settings.nowPlayingStyle,
+        onSelect = coordinator::setNowPlayingStyle,
+        modifier = Modifier.arrive(if (compact) 3 else 5),
+    )
+}
+
+@Composable
+private fun FeelStep(coordinator: PlaybackCoordinator) {
+    val settings by coordinator.settings.collectAsState()
+    Title("Tune transitions & lyrics", "Set up Crossfade and how often the pen marks sung words.")
+    Column(modifier = Modifier.fillMaxWidth().arrive(2)) {
+        Text(
+            text = "Crossfade",
+            style = MaterialTheme.typography.titleLarge,
+            color = ValenColors.Text,
+        )
+        Spacer(Modifier.height(Space.step3))
+        CrossfadeSettingsSection(coordinator)
+    }
+    Spacer(Modifier.height(Space.step8))
+    Column(modifier = Modifier.fillMaxWidth().arrive(3)) {
+        Text(
+            text = "Lyrics pen",
+            style = MaterialTheme.typography.titleLarge,
+            color = ValenColors.Text,
+        )
+        Spacer(Modifier.height(Space.step3))
+        LyricsPenPicker(
+            lyricsShown = settings.lyrics,
+            marksEnabled = settings.lyricsMarks,
+            frequency = settings.lyricsPenFrequency,
+            onLyricsShown = coordinator::setLyricsShown,
+            onMarksEnabled = coordinator::setLyricsMarks,
+            onFrequency = coordinator::setLyricsPenFrequency,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun BasicsStep(coordinator: PlaybackCoordinator, onConnect: (ProviderId) -> Unit) {
     val sessions by coordinator.sessions.collectAsState()
     val settings by coordinator.settings.collectAsState()
@@ -363,9 +443,48 @@ private fun BasicsStep(coordinator: PlaybackCoordinator, onConnect: (ProviderId)
         options = listOf(false, true),
         selected = settings.coverColour,
         onSelect = { coordinator.setCoverColour(it) },
-        label = { if (it) "From the cover" else "Black and pink" },
+        label = { if (it) "From the cover" else "Preset color" },
         modifier = Modifier.arrive(6),
     )
+    if (!settings.coverColour) {
+        Spacer(Modifier.height(Space.step4))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Space.step2, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(Space.step2),
+            modifier = Modifier.fillMaxWidth().arrive(7),
+        ) {
+            ColorPreset.entries.forEach { preset ->
+                val chosen = settings.colorPreset == preset
+                val swatch = Color(preset.seedHex)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                    modifier = Modifier
+                        .clip(Radii.pillShape)
+                        .background(if (chosen) ValenColors.Container else ValenColors.Surface)
+                        .border(
+                            width = 1.dp,
+                            color = if (chosen) ValenColors.Primary.copy(alpha = 0.65f) else ValenColors.Hairline,
+                            shape = Radii.pillShape,
+                        )
+                        .clickable { coordinator.setColorPreset(preset) }
+                        .padding(horizontal = Space.step3, vertical = 7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(swatch),
+                    )
+                    Text(
+                        text = preset.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (chosen) ValenColors.OnContainer else ValenColors.Text,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

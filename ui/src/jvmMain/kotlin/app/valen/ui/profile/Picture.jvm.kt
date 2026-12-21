@@ -62,6 +62,36 @@ actual fun rememberPicturePainter(uri: String?): Painter? {
     return painter
 }
 
+@Composable
+internal actual fun rememberGifBytesPainter(
+    key: Any,
+    bytes: ByteArray?,
+    maxEdge: Int,
+    animate: Boolean,
+): Painter? {
+    if (bytes == null) return null
+    val frames by produceState<Frames?>(null, key, bytes, maxEdge) {
+        value = withContext(Dispatchers.IO) {
+            decodeGifBytes(bytes, maxEdge = maxEdge, frameBudget = 44L * 1024 * 1024, allowSingleFrame = true)
+        }
+    }
+    val loaded = frames ?: return null
+    val painter = remember(loaded) { FramePainter(loaded.images) }
+    LaunchedEffect(loaded, animate) {
+        if (!animate || loaded.images.size < 2) {
+            painter.index = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            for (i in loaded.images.indices) {
+                painter.index = i
+                delay(loaded.durations[i])
+            }
+        }
+    }
+    return painter
+}
+
 internal class Frames(val images: List<ImageBitmap>, val durations: LongArray)
 
 /** No more than this many bytes of decoded frames are kept; a longer GIF keeps every n-th frame. */
@@ -69,7 +99,15 @@ private const val FrameBudget = 24L * 1024 * 1024
 private const val MaxGifEdge = 320
 
 private fun decodeFrames(uri: String): Frames? = runCatching {
-    val bytes = File(URI(uri)).readBytes()
+    File(URI(uri)).readBytes()
+}.getOrNull()?.let { decodeGifBytes(it) }
+
+private fun decodeGifBytes(
+    bytes: ByteArray,
+    maxEdge: Int = MaxGifEdge,
+    frameBudget: Long = FrameBudget,
+    allowSingleFrame: Boolean = false,
+): Frames? = runCatching {
     val data = Data.makeFromBytes(bytes)
     var codec: Codec? = null
     val scratch = Bitmap()
@@ -77,15 +115,15 @@ private fun decodeFrames(uri: String): Frames? = runCatching {
     try {
         codec = Codec.makeFromData(data)
         val count = codec.frameCount
-        if (count < 2) return@runCatching null
+        if (count < if (allowSingleFrame) 1 else 2) return@runCatching null
         val info = codec.imageInfo
         val maxSide = maxOf(info.width, info.height).coerceAtLeast(1)
-        val scale = if (maxSide > MaxGifEdge) MaxGifEdge.toFloat() / maxSide else 1f
+        val scale = if (maxSide > maxEdge) maxEdge.toFloat() / maxSide else 1f
         val dstW = (info.width * scale).roundToInt().coerceAtLeast(1)
         val dstH = (info.height * scale).roundToInt().coerceAtLeast(1)
         val dstInfo = ImageInfo.makeN32Premul(dstW, dstH)
         val frameBytes = dstW.toLong() * dstH * 4
-        val step = ((frameBytes * count) / FrameBudget + 1).toInt().coerceAtLeast(1)
+        val step = ((frameBytes * count) / frameBudget + 1).toInt().coerceAtLeast(1)
         val infos = codec.framesInfo
         scratch.allocPixels(info)
         prev.allocPixels(info)
@@ -146,7 +184,7 @@ private class FramePainter(private val frames: List<ImageBitmap>) : Painter() {
             srcOffset = IntOffset.Zero,
             srcSize = IntSize(image.width, image.height),
             dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-            filterQuality = FilterQuality.Medium,
+            filterQuality = FilterQuality.High,
         )
     }
 }

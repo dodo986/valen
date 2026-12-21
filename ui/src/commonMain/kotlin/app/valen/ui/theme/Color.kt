@@ -99,3 +99,29 @@ object ValenColors {
     /** Used until an artwork accent has been extracted, and whenever one cannot be. */
     val AccentFallback = Color(0xFFD9D9DE)
 }
+
+/**
+ * Tokens specific to the "Room" CRT Now Playing scene: deep nocturnal backdrop, smoked glass,
+ * recessed satin-silver VCR fascia hardware keys, matte VHS spine ink, and subtle retro OSD.
+ */
+object RoomColors {
+    val Backdrop = Color(0xFF050507)
+    val GlassOff = Color(0xFF09090C)
+
+    val BezelKeyBottom = Color(0xFF53555A)
+    val BezelSeam = Color(0xB818191E)
+    val BezelGlyphDim = Color(0x78D8D7DD)
+    val BezelEngraveDark = Color(0xBA1A1B20)
+    val BezelEngraveLight = Color(0x30FFFFFF)
+
+    val VhsSpineBase = Color(0xEE131216)
+    val VhsSpineDivider = Color(0x26FFFFFF)
+    val VhsSpineTitle = Color(0xEDF0ECEF)
+    val VhsSpineArtist = Color(0xB3DBD5DA)
+    val VhsSpineMeta = Color(0x9ED8D2D7)
+
+    val OsdText = Color(0xEBEDF5EE)
+    val OsdShadow = Color(0xCC050807)
+    val DustMote = Color(0x38FFFFFF)
+    val StandbyEmber = Color(0x998C6268)
+}

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,16 +25,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,19 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.util.lerp
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.valen.core.AppSettings
 import app.valen.core.HomeEngine
 import app.valen.core.ImportResult
+import app.valen.core.ListeningLog
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.Playlist
 import app.valen.core.PlaylistManager
@@ -82,36 +71,25 @@ import app.valen.ui.artwork.LocalPlayingTones
 import app.valen.ui.artwork.rememberSettledTones
 import app.valen.ui.components.AmbientWash
 import app.valen.ui.components.ArtistBubble
-import app.valen.ui.components.Artwork
 import app.valen.ui.components.ContentColumn
 import app.valen.ui.components.HorizontalShelf
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.KineticText
 import app.valen.ui.components.LocalRepaintSpot
 import app.valen.ui.components.PageScrollbar
+import app.valen.ui.components.PageTop
 import app.valen.ui.components.touchDragScroll
 import app.valen.ui.components.PlaylistCard
-import app.valen.ui.components.PosterEntry
-import app.valen.ui.components.Posters
-import app.valen.ui.components.PrimaryButton
-import app.valen.ui.components.QuietButton
 import app.valen.ui.components.RepaintSpot
 import app.valen.ui.components.SectionHeader
 import app.valen.ui.components.ServiceTile
 import app.valen.ui.components.ShelfCard
 import app.valen.ui.components.Tag
-import app.valen.ui.components.bleed
-import app.valen.ui.components.hoverLift
 import app.valen.ui.components.pageScrollbar
-import app.valen.ui.components.pasted
 import app.valen.ui.components.rememberInteraction
 import app.valen.ui.components.rememberPageList
 import app.valen.ui.components.rememberPageValue
-import app.valen.ui.components.rememberWentBack
-import app.valen.ui.components.repaintFrom
 import app.valen.ui.components.tap
-import app.valen.ui.components.taped
-import app.valen.ui.components.tilt
 import app.valen.ui.recap.WeekCard
 import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalChrome
@@ -119,7 +97,6 @@ import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
-import app.valen.ui.theme.TrackType
 import app.valen.ui.theme.ValenColors
 import app.valen.ui.util.currentHour
 import app.valen.ui.util.greetingFor
@@ -235,12 +212,14 @@ fun HomeScreen(
     }
 
     val current = snapshot?.first ?: queue.getOrNull(index)
-    val back = rememberWentBack(current?.key, index, queue)
+    val durationFlow = remember(coordinator) { coordinator.nowPlaying.homeDurationUpdates() }
+    val snapshotDurationMs by durationFlow.collectAsState(initial = coordinator.nowPlaying.value?.durationMs ?: 0L)
+    val effectiveDurationMs = snapshotDurationMs.takeIf { it > 0L } ?: (current?.durationMs ?: 0L)
     val recentTracks = remember(queue, index, log, current?.key) {
         HomeEngine.recentTracks(queue, index, log, current?.key, limit = 12)
     }
     val signedOut = coordinator.services.none { sessions[it] is SessionState.Connected }
-    val rail = !chrome.compact && chrome.start < 120.dp
+    val rail = chrome.rail
     val cardSize = if (chrome.compact) 140.dp else 168.dp
 
     val today = remember { localEpochDay() }
@@ -317,9 +296,15 @@ fun HomeScreen(
         ) {
             item(key = "lead", contentType = "lead") {
                 Lead(
+                    coordinator = coordinator,
                     track = current,
-                    back = back,
                     isPlaying = snapshot?.second == true,
+                    durationMs = effectiveDurationMs,
+                    queue = queue,
+                    index = index,
+                    log = log,
+                    sourceFrom = uiSettings.activeSourceName,
+                    nextTrack = queue.getOrNull(index + 1),
                     connected = connected.size,
                     profileName = uiSettings.profileName,
                     avatar = uiSettings.avatar,
@@ -792,9 +777,15 @@ private fun HomeSectionSlot(
  */
 @Composable
 private fun Lead(
+    coordinator: PlaybackCoordinator,
     track: Track?,
-    back: Boolean,
     isPlaying: Boolean,
+    durationMs: Long,
+    queue: List<Track>,
+    index: Int,
+    log: ListeningLog,
+    sourceFrom: String?,
+    nextTrack: Track?,
     connected: Int,
     profileName: String,
     avatar: String?,
@@ -822,6 +813,8 @@ private fun Lead(
         val trimmed = profileName.trim()
         if (trimmed.isNotEmpty()) "$baseGreeting, $trimmed" else baseGreeting
     }
+    val settled = rememberSettledTones(track?.artworkUrl)
+    val tones = if (track != null) settled else LocalPlayingTones.current
     if (chrome.compact) {
         ContentColumn {
             Spacer(Modifier.height(Space.step6))
@@ -848,18 +841,24 @@ private fun Lead(
             label = "phoneHeroSwap",
         ) { playingHero ->
             val heroTrack = track ?: shownTrack
-            if (playingHero && heroTrack != null) {
-                Column {
-                    PhoneHero(
+            ContentColumn {
+                if (playingHero && heroTrack != null) {
+                    HomeHeroCard(
+                        coordinator = coordinator,
                         track = heroTrack,
                         isPlaying = isPlaying,
+                        durationMs = durationMs,
+                        queue = queue,
+                        index = index,
+                        log = log,
+                        tones = tones,
+                        rail = false,
+                        sourceFrom = sourceFrom,
+                        nextTrack = nextTrack,
                         onToggle = onToggle,
                         onOpen = onOpenPlayer,
                     )
-                    Spacer(Modifier.height(Space.step4))
-                }
-            } else {
-                ContentColumn {
+                } else {
                     PhoneIdleHero(
                         hasTaste = hasTaste,
                         leadMix = leadMix,
@@ -869,13 +868,11 @@ private fun Lead(
                         onSurprise = onSurprise,
                         onSearch = onSearch,
                     )
-                    Spacer(Modifier.height(Space.step4))
                 }
+                Spacer(Modifier.height(Space.step4))
             }
         }
     } else {
-        val settled = rememberSettledTones(track?.artworkUrl)
-        val tones = if (track != null) settled else LocalPlayingTones.current
         WashedBand(
             tones = tones,
             lit = if (track != null) isPlaying else true,
@@ -896,11 +893,18 @@ private fun Lead(
                 ) { playingHero ->
                     val heroTrack = track ?: shownTrack
                     if (playingHero && heroTrack != null) {
-                        WideHero(
+                        HomeHeroCard(
+                            coordinator = coordinator,
                             track = heroTrack,
-                            back = back,
                             isPlaying = isPlaying,
+                            durationMs = durationMs,
+                            queue = queue,
+                            index = index,
+                            log = log,
+                            tones = tones,
                             rail = rail,
+                            sourceFrom = sourceFrom,
+                            nextTrack = nextTrack,
                             onToggle = onToggle,
                             onOpen = onOpenPlayer,
                         )
@@ -930,7 +934,7 @@ private fun WideLead(
     onSettings: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    Spacer(Modifier.height(Space.step10))
+    PageTop()
     Greeting(greeting = greeting, compact = false, animateOpen = animateOpen, onSettings = onSettings)
     Spacer(Modifier.height(Space.step8))
     content()
@@ -1022,152 +1026,6 @@ private fun Greeting(
     }
 }
 
-/**
- * What is playing, as the top of the page. On a wide window the cover sits at the right end of the
- * washed band; on a phone the cover is the band, edge to edge, fading into the page.
- */
-@Composable
-private fun PhoneHero(
-    track: Track,
-    isPlaying: Boolean,
-    onToggle: () -> Unit,
-    onOpen: () -> Unit,
-) {
-    val chrome = LocalChrome.current
-    Box(
-        contentAlignment = Alignment.BottomStart,
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f),
-    ) {
-        Artwork(
-            url = track.artworkUrl,
-            shape = RectangleShape,
-            measure = true,
-            decodeSize = 420.dp,
-            iconSize = 48.dp,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Spacer(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to ValenColors.Background.copy(alpha = 0.35f),
-                        0.26f to Color.Transparent,
-                        0.52f to ValenColors.Background.copy(alpha = 0.62f),
-                        0.78f to ValenColors.Background.copy(alpha = 0.90f),
-                        1f to ValenColors.Background,
-                    ),
-                ),
-        )
-        Column(modifier = Modifier.padding(horizontal = chrome.gutter)) {
-            HeroWords(track = track, isPlaying = isPlaying, wide = false)
-            Spacer(Modifier.height(Space.step4))
-            HeroActions(isPlaying = isPlaying, onToggle = onToggle, onOpen = onOpen)
-            Spacer(Modifier.height(Space.step6))
-        }
-    }
-}
-
-@Composable
-private fun WideHero(
-    track: Track,
-    back: Boolean,
-    isPlaying: Boolean,
-    rail: Boolean,
-    onToggle: () -> Unit,
-    onOpen: () -> Unit,
-) {
-    val cover = if (rail) HeroCover else HeroCoverWide
-    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = Space.step8),
-        ) {
-            HeroWords(track = track, isPlaying = isPlaying, wide = true)
-            Spacer(Modifier.height(Space.step6))
-            HeroActions(isPlaying = isPlaying, onToggle = onToggle, onOpen = onOpen)
-        }
-        val coverSource = rememberInteraction()
-        val spot = LocalRepaintSpot.current
-        Posters(
-            item = track,
-            key = { it.key },
-            same = { a, b -> a.artworkUrl != null && a.artworkUrl == b.artworkUrl },
-            back = back,
-            modifier = Modifier
-                .size(cover)
-                .then(if (spot != null) Modifier.repaintFrom(spot) else Modifier)
-                .tilt()
-                .hoverLift(coverSource),
-        ) { shown, entry, onReady ->
-            Artwork(
-                url = shown.artworkUrl,
-                shape = Radii.artworkShape,
-                contentDescription = null,
-                measure = shown.key == track.key,
-                animate = entry == PosterEntry.First,
-                decodeSize = cover,
-                onReady = onReady,
-                iconSize = 48.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pasted(seed = shown.key.hashCode(), source = coverSource)
-                    .taped(shown.key, already = entry == PosterEntry.Returned)
-                    .tap(onClick = onOpen, shape = Radii.artworkShape, source = coverSource),
-            )
-        }
-    }
-}
-
-private val HeroCover = 248.dp
-private val HeroCoverWide = 288.dp
-
-/** "Playing from Spotify": the lead-in dimmed, the service in full white, then the song. */
-@Composable
-private fun HeroWords(track: Track, isPlaying: Boolean, wide: Boolean) {
-    Text(
-        text = buildAnnotatedString {
-            withStyle(SpanStyle(color = ValenColors.Text2)) {
-                append(if (isPlaying) "Playing from " else "Paused on ")
-            }
-            append(track.provider.label)
-        },
-        style = MaterialTheme.typography.titleMedium,
-        color = ValenColors.Text,
-        maxLines = 1,
-    )
-    Spacer(Modifier.height(if (wide) Space.step2 else Space.step1))
-    KineticText(
-        text = track.title,
-        style = if (wide) TrackType.display else TrackType.title,
-        color = ValenColors.Text,
-        maxLines = 2,
-    )
-    Spacer(Modifier.height(if (wide) Space.step2 else Space.step1))
-    Text(
-        text = track.artist,
-        style = MaterialTheme.typography.titleLarge,
-        color = ValenColors.Text2,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
-}
-
-@Composable
-private fun HeroActions(isPlaying: Boolean, onToggle: () -> Unit, onOpen: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
-        PrimaryButton(
-            label = if (isPlaying) "Pause" else "Play",
-            icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            onClick = onToggle,
-        )
-        QuietButton(label = "Open player", onClick = onOpen)
-    }
-}
-
 /** The services this build has: side by side on wide windows, stacked on compact phones. */
 @Composable
 private fun ServiceTiles(
@@ -1202,3 +1060,7 @@ private fun ServiceTiles(
 /** Home needs song and transport changes, never the position/volume polling clock. */
 internal fun kotlinx.coroutines.flow.Flow<app.valen.core.PlayerSnapshot?>.homePlayerUpdates() =
     map { it?.let { player -> player.track to player.isPlaying } }.distinctUntilChanged()
+
+/** Effective duration for the Home hero ring and stats, separate from frequent position ticks. */
+internal fun kotlinx.coroutines.flow.Flow<app.valen.core.PlayerSnapshot?>.homeDurationUpdates() =
+    map { it?.durationMs ?: 0L }.distinctUntilChanged()

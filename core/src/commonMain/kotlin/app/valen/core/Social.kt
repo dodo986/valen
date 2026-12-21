@@ -2,12 +2,14 @@
 package app.valen.core
 
 /** Whether a followed account on a service is another listener or an artist. */
+@kotlinx.serialization.Serializable
 enum class SocialAccountKind {
     USER,
     ARTIST,
 }
 
 /** One follower or followed account on a connected service. */
+@kotlinx.serialization.Serializable
 data class SocialPerson(
     val provider: ProviderId,
     val id: String,
@@ -20,6 +22,7 @@ data class SocialPerson(
 }
 
 /** A public playlist listed on a user's profile. */
+@kotlinx.serialization.Serializable
 data class SocialPlaylist(
     val provider: ProviderId,
     val id: String,
@@ -41,6 +44,7 @@ data class SocialPlaylist(
 }
 
 /** A service user's public profile, counts, and public playlists. */
+@kotlinx.serialization.Serializable
 data class SocialProfile(
     val provider: ProviderId,
     val id: String,

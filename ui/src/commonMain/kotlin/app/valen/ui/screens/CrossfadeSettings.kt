@@ -33,6 +33,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -98,16 +99,30 @@ private class CardMotion(
 internal fun CrossfadeSettingsSection(coordinator: PlaybackCoordinator) {
     val settings by coordinator.settings.collectAsState()
     val mode = settings.effectiveCrossfadeMode()
+    val enabled = mode != CrossfadeMode.OFF
+    var lastActiveMode by remember {
+        mutableStateOf(if (mode != CrossfadeMode.OFF) mode else CrossfadeMode.CROSSMIX)
+    }
+    if (mode != CrossfadeMode.OFF) lastActiveMode = mode
     val manualSeconds = (settings.crossfadeMs / 1000f).coerceIn(1f, 12f)
+    val gridAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.58f,
+        animationSpec = Motion.standard(),
+        label = "crossfadeGridAlpha",
+    )
 
     Group(
         listOf {
             SwitchRow(
-                title = "Off",
-                body = "Play songs back to back with no overlap.",
-                checked = mode == CrossfadeMode.OFF,
-                onChange = { off ->
-                    coordinator.setCrossfadeMode(if (off) CrossfadeMode.OFF else CrossfadeMode.MANUAL)
+                title = "Crossfade",
+                body = if (enabled) {
+                    "Blend songs smoothly into each other."
+                } else {
+                    "Play songs back to back with no overlap."
+                },
+                checked = enabled,
+                onChange = { on ->
+                    coordinator.setCrossfadeMode(if (on) lastActiveMode else CrossfadeMode.OFF)
                 },
             )
         },
@@ -115,7 +130,10 @@ internal fun CrossfadeSettingsSection(coordinator: PlaybackCoordinator) {
 
     Spacer(Modifier.height(Space.step3))
 
-    TransitionModeGrid(selected = mode) { itemMode, opened ->
+    TransitionModeGrid(
+        selected = mode,
+        modifier = Modifier.graphicsLayer { alpha = gridAlpha },
+    ) { itemMode, opened ->
         val selected = itemMode == mode
         when (itemMode) {
             CrossfadeMode.AUTO -> TransitionModeCard(
