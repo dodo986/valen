@@ -49,9 +49,9 @@ gh workflow run release.yml -f tag=v1.0.0-beta.4
 A run that failed after publishing is finished the same way: the publish step uploads over the
 release's files and writes `valen-release.json` last, and `flake.nix` only ever moves forward.
 
-The build runs through `scripts/gradle-retry.sh`, which tries again when a repository did not
-answer (a plugin "not found" for a moment stopped v1.0.0-beta.4); a failure the build itself caused
-is reported at once, never retried.
+The build's Gradle steps try again up to three times when a repository did not answer (a plugin
+"not found" for a moment stopped v1.0.0-beta.4); a failure the build itself caused is reported at
+once, never retried.
 
 The release body is what the apps show under **What changed**. Write it for a tag in
 `.github/release-notes/<version>.md` (for example `.github/release-notes/1.0.0-alpha.9.md`): the

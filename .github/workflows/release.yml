@@ -132,9 +132,23 @@ jobs:
 
       - name: Version number
         run: |
-          # scripts/gradle-retry.sh tries again when a repository did not answer (a plugin that
-          # "was not found" for a moment stopped v1.0.0-beta.4 here), never when the build failed.
-          line=$(scripts/gradle-retry.sh -q --no-daemon -Pvalen.version="$VERSION" printVersion | tail -n1)
+          # A repository that did not answer for a moment must not fail a release: a plugin
+          # "not found" against an empty Gradle home once stopped v1.0.0-beta.4. Try Gradle again
+          # only when its output names a resolution or connection failure; a real build failure
+          # is reported at once. Kept inline: this job checks out the tag, which has no new script.
+          gradle() {
+            local try status log; log=$(mktemp)
+            for try in 1 2 3; do
+              ./gradlew "$@" 2>&1 | tee "$log"; status=${PIPESTATUS[0]}
+              if [ "$status" = 0 ]; then rm -f "$log"; return 0; fi
+              if [ "$try" = 3 ] || ! grep -qE 'was not found in any of the following sources|Could not (resolve|GET|HEAD|download|install)|Could not determine the dependencies|Connection (reset|refused|timed out)|Read timed out|Remote host terminated|SSL (handshake|peer)|status code 5[0-9][0-9]|HTTP response code: 5[0-9][0-9]|(Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)' "$log"; then
+                rm -f "$log"; return "$status"
+              fi
+              echo "gradle-retry: attempt $try of 3 did not reach a repository; trying again in $((try * 15))s" >&2
+              sleep $((try * 15))
+            done
+          }
+          line=$(gradle -q --no-daemon -Pvalen.version="$VERSION" printVersion | tail -n1)
           [ "${line%% *}" = "$VERSION" ] || { echo "::error::Gradle made '$line' from $VERSION"; exit 1; }
           echo "CODE=${line##* }" >> "$GITHUB_ENV"
 
@@ -176,8 +190,21 @@ jobs:
         run: |
           # fakeroot for the .deb; desktop-file-utils because appimagetool validates the entry.
           sudo apt-get update -qq && sudo apt-get install -y -qq fakeroot desktop-file-utils > /dev/null
-          # A repository that is briefly unreachable is tried again, not turned into a failed release.
-          scripts/gradle-retry.sh --no-daemon -Pvalen.version="$VERSION" \
+          # A repository that briefly does not answer is tried again, not turned into a failed
+          # release (see the Version number step; inline for the same reason).
+          gradle() {
+            local try status log; log=$(mktemp)
+            for try in 1 2 3; do
+              ./gradlew "$@" 2>&1 | tee "$log"; status=${PIPESTATUS[0]}
+              if [ "$status" = 0 ]; then rm -f "$log"; return 0; fi
+              if [ "$try" = 3 ] || ! grep -qE 'was not found in any of the following sources|Could not (resolve|GET|HEAD|download|install)|Could not determine the dependencies|Connection (reset|refused|timed out)|Read timed out|Remote host terminated|SSL (handshake|peer)|status code 5[0-9][0-9]|HTTP response code: 5[0-9][0-9]|(Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)' "$log"; then
+                rm -f "$log"; return "$status"
+              fi
+              echo "gradle-retry: attempt $try of 3 did not reach a repository; trying again in $((try * 15))s" >&2
+              sleep $((try * 15))
+            done
+          }
+          gradle --no-daemon -Pvalen.version="$VERSION" \
             :core:jvmTest :host:desktop:test :libs:update:test \
             :app-android:assembleRelease :app-desktop:packageAppImage :app-desktop:packageDeb
 
