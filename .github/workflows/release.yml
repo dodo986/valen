@@ -132,7 +132,9 @@ jobs:
 
       - name: Version number
         run: |
-          line=$(./gradlew -q --no-daemon -Pvalen.version="$VERSION" printVersion | tail -n1)
+          # scripts/gradle-retry.sh tries again when a repository did not answer (a plugin that
+          # "was not found" for a moment stopped v1.0.0-beta.4 here), never when the build failed.
+          line=$(scripts/gradle-retry.sh -q --no-daemon -Pvalen.version="$VERSION" printVersion | tail -n1)
           [ "${line%% *}" = "$VERSION" ] || { echo "::error::Gradle made '$line' from $VERSION"; exit 1; }
           echo "CODE=${line##* }" >> "$GITHUB_ENV"
 
@@ -174,7 +176,8 @@ jobs:
         run: |
           # fakeroot for the .deb; desktop-file-utils because appimagetool validates the entry.
           sudo apt-get update -qq && sudo apt-get install -y -qq fakeroot desktop-file-utils > /dev/null
-          ./gradlew --no-daemon -Pvalen.version="$VERSION" \
+          # A repository that is briefly unreachable is tried again, not turned into a failed release.
+          scripts/gradle-retry.sh --no-daemon -Pvalen.version="$VERSION" \
             :core:jvmTest :host:desktop:test :libs:update:test \
             :app-android:assembleRelease :app-desktop:packageAppImage :app-desktop:packageDeb
 

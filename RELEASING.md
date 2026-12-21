@@ -37,6 +37,22 @@ release they cannot install. `scripts/release-files.sh` itself tolerates a missi
 release made by hand: such a release simply has no `windows-exe` asset, and Windows copies then only
 say a release is out.
 
+## Releasing a tag again
+
+A run that failed before it published leaves the tag untouched, so the same tag is released again
+with the workflow's own input:
+
+```bash
+gh workflow run release.yml -f tag=v1.0.0-beta.4
+```
+
+A run that failed after publishing is finished the same way: the publish step uploads over the
+release's files and writes `valen-release.json` last, and `flake.nix` only ever moves forward.
+
+The build runs through `scripts/gradle-retry.sh`, which tries again when a repository did not
+answer (a plugin "not found" for a moment stopped v1.0.0-beta.4); a failure the build itself caused
+is reported at once, never retried.
+
 The release body is what the apps show under **What changed**. Write it for a tag in
 `.github/release-notes/<version>.md` (for example `.github/release-notes/1.0.0-alpha.9.md`): the
 workflow uses that file when it exists, and GitHub's generated notes otherwise. It reads like the
