@@ -122,6 +122,9 @@ class ExoAudioPlayer(
             if (player.playbackState == Player.STATE_READY) { opened?.complete(null); opened = null }
             if (player.isPlaying) started = true
             emit()
+            if (stream != null && player.playWhenReady && player.playbackState != Player.STATE_ENDED && error == null) {
+                tick()
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -182,17 +185,22 @@ class ExoAudioPlayer(
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
         // Music, not video: sound starts after a second of it, and up to two minutes are kept
-        // ahead (a few MB), so a phone passing through a dead spot keeps playing.
+        // ahead (2 MB on low-RAM phones, 4 MB otherwise), so a phone passing through a dead spot keeps playing.
+        val am = app.getSystemService(android.app.ActivityManager::class.java)
+        val memInfo = android.app.ActivityManager.MemoryInfo()
+        val lowRam = am?.isLowRamDevice == true ||
+            (am != null && runCatching { am.getMemoryInfo(memInfo); memInfo.totalMem <= 3L * 1024 * 1024 * 1024 }.getOrDefault(false))
+        val targetBufferBytes = if (lowRam) 2 * 1024 * 1024 else 4 * 1024 * 1024
         val buffering = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 35_000, 1_000, 2_000)
-            .setTargetBufferBytes(4 * 1024 * 1024)
+            .setBufferDurationsMs(15_000, if (lowRam) 25_000 else 35_000, 1_000, 2_000)
+            .setTargetBufferBytes(targetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         return ExoPlayer.Builder(app, renderers)
             .setLoadControl(buffering)
             .setAudioAttributes(attributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .experimentalSetDynamicSchedulingEnabled(true)
             .build()
             .also {
@@ -245,17 +253,15 @@ class ExoAudioPlayer(
         )
     }
 
-    /** Position and stalls are read while a stream is held (the player has no event for either). */
+    /** Position and stalls are read while a stream is actively playing or buffering. */
     private fun tick() {
         if (ticker?.isActive == true) return
         ticker = scope.launch(Dispatchers.Main.immediate) {
             while (isActive && stream != null) {
                 emit()
-                val step = when {
-                    exo?.playWhenReady != true -> IDLE_TICK_MS
-                    !foreground -> BACKGROUND_TICK_MS
-                    else -> TICK_MS
-                }
+                val p = exo
+                if (p == null || !p.playWhenReady || p.playbackState == Player.STATE_ENDED || error != null) break
+                val step = if (!foreground) BACKGROUND_TICK_MS else TICK_MS
                 delay(step)
             }
         }
@@ -410,7 +416,9 @@ class ExoAudioPlayer(
         // SoundCloud's segmented streams are HLS playlists; the factory tells the rest by itself.
         if (hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
         if (key != null) item.setCustomCacheKey(key)
-        val factory = if (key != null) (cachedMediaFactory ?: directMediaFactory) else directMediaFactory
+        // Skip the cache if warmUp() hasn't finished yet so the main thread never blocks on SimpleCache init.
+        val cacheReady = songs?.isReady == true
+        val factory = if (key != null && cacheReady) (cachedMediaFactory ?: directMediaFactory) else directMediaFactory
         factory.createMediaSource(item.build())
     }
 
@@ -423,10 +431,14 @@ class ExoAudioPlayer(
             rampJob = scope.launch(Dispatchers.Main) {
                 for (step in 1..6) {
                     delay(20L)
-                    p.volume = startVol * (1f - step / 6f)
+                    if (exo !== p) return@launch
+                    runCatching { p.volume = startVol * (1f - step / 6f) }
                 }
-                p.playWhenReady = false
-                p.volume = volume
+                if (exo !== p) return@launch
+                runCatching {
+                    p.playWhenReady = false
+                    p.volume = volume
+                }
                 emit()
             }
         } else {
@@ -450,9 +462,11 @@ class ExoAudioPlayer(
         rampJob = scope.launch(Dispatchers.Main) {
             for (step in 1..6) {
                 delay(20L)
-                p.volume = target * (step / 6f)
+                if (exo !== p) return@launch
+                runCatching { p.volume = target * (step / 6f) }
             }
-            p.volume = volume
+            if (exo !== p) return@launch
+            runCatching { p.volume = volume }
         }
     }
 

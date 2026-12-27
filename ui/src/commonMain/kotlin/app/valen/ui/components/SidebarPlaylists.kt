@@ -305,7 +305,7 @@ internal fun SidebarPlaylists(
                 contentPadding = PaddingValues(vertical = Space.step1),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                itemsIndexed(playlists, key = { _, item -> item.key }) { index, item ->
+                itemsIndexed(playlists, key = { _, item -> item.key }, contentType = { _, _ -> "sidebar-playlist" }) { index, item ->
                     val selected = item.key == activeKey
                     SidebarPlaylistRow(
                         item = item,

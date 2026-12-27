@@ -67,7 +67,7 @@ fun MiniPlayer(
     track: Track,
     isPlaying: Boolean,
     canSkipNext: Boolean,
-    positionMs: Long,
+    positionMs: () -> Long,
     durationMs: Long,
     tones: ArtworkTones,
     onOpen: () -> Unit,
@@ -84,7 +84,6 @@ fun MiniPlayer(
         onPrevious = { onPrevious?.invoke() },
         song = track.key,
     )
-    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val tint by animateColorAsState(tones.chrome, Motion.tint(), label = "miniTint")
     val bar by animateColorAsState(tones.bright, Motion.tint(), label = "miniBar")
     val flights = LocalFlights.current
@@ -114,6 +113,7 @@ fun MiniPlayer(
             .then(swipe.gesture)
             .drawWithContent {
                 drawContent()
+                val progress = if (durationMs > 0L) (positionMs().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
                 // Inset by the capsule's own radius, so the line never touches the curve.
                 val inset = size.height / 2f
                 val thickness = 2.dp.toPx()

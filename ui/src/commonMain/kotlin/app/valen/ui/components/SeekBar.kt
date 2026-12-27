@@ -317,6 +317,7 @@ internal fun ProgressRail(
     val currentOnCommit by rememberUpdatedState(onCommit)
     val currentOnHover by rememberUpdatedState(onHover)
     val reduced = LocalReducedMotion.current
+    val haptics = app.valen.ui.util.LocalHaptics.current
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableStateOf(valueProvider()) }
     val source = rememberInteraction()
@@ -370,6 +371,8 @@ internal fun ProgressRail(
     val dropUp = remember { Animatable(0f) }
     val dropAt = remember { androidx.compose.runtime.mutableFloatStateOf(valueProvider()) }
     val neckPath = remember { Path() }
+    val cachedDropText = remember(dropStyle) { arrayOfNulls<String>(1) }
+    val cachedDropLayout = remember(dropStyle) { arrayOfNulls<androidx.compose.ui.text.TextLayoutResult>(1) }
     val showDrop = drop != null && dragging && !reduced
     val target by rememberUpdatedState(dragValue)
     LaunchedEffect(showDrop) {
@@ -436,6 +439,7 @@ internal fun ProgressRail(
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             val fraction = fractionOf(offset.x, size.width)
+                            haptics.play(app.valen.ui.util.HapticCue.PaintDip)
                             currentOnScrub(fraction)
                             currentOnCommit(fraction)
                             currentOnScrub(null)
@@ -445,11 +449,13 @@ internal fun ProgressRail(
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
                                 dragging = true
+                                haptics.play(app.valen.ui.util.HapticCue.PaintDip)
                                 dragValue = fractionOf(offset.x, size.width)
                                 currentOnScrub(dragValue)
                             },
                             onDragEnd = {
                                 dragging = false
+                                haptics.play(app.valen.ui.util.HapticCue.PaperTick)
                                 currentOnCommit(dragValue)
                                 currentOnScrub(null)
                             },
@@ -505,7 +511,15 @@ internal fun ProgressRail(
         }
         val up = dropUp.value
         if (drop != null && up > 0.01f) {
-            val label = measurer.measure(drop(if (dragging) dragValue else shown), dropStyle)
+            val labelText = drop(if (dragging) dragValue else shown)
+            val label = if (cachedDropText[0] == labelText && cachedDropLayout[0] != null) {
+                cachedDropLayout[0]!!
+            } else {
+                measurer.measure(labelText, dropStyle).also {
+                    cachedDropText[0] = labelText
+                    cachedDropLayout[0] = it
+                }
+            }
             val padX = 12.dp.toPx()
             val padY = 6.dp.toPx()
             val w = label.size.width + padX * 2f

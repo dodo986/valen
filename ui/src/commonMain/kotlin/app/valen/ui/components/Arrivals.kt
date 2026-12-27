@@ -142,6 +142,7 @@ internal fun ContentDrawScope.drawArrival(
     if (progress <= 0f) return
     val w = size.width
     val h = size.height
+    if (w <= 0f || h <= 0f) return
     // Drawn on the page's own scope, inside whichever clip the arrival sets.
     val page: () -> Unit = {
         drawRect(ValenColors.Background)
@@ -309,6 +310,7 @@ private fun ContentDrawScope.drawRoller(back: Boolean, progress: Float, seed: In
     val down = seed % 2 == 1
     val w = size.width
     val h = size.height
+    if (w <= 0f || h <= 0f) return
     // Worked out along the roller's way ([along]) and across it, then laid on the wall.
     val along = if (down) h else w
     val across = if (down) w else h
@@ -358,6 +360,7 @@ private fun ContentDrawScope.drawRoller(back: Boolean, progress: Float, seed: In
 private fun ContentDrawScope.drawTape(progress: Float, seed: Int, buffers: ArrivalBuffers, page: () -> Unit) {
     val w = size.width
     val h = size.height
+    if (w <= 0f || h <= 0f) return
     val random = Random(seed)
     val strip = 58.dp.toPx()
     val overlap = 12.dp.toPx()
@@ -443,6 +446,7 @@ private fun Path.torn(x: Float, fromY: Float, toY: Float, bite: Float) {
 private fun ContentDrawScope.drawUnroll(progress: Float, seed: Int, buffers: ArrivalBuffers, fastClip: Boolean, page: () -> Unit) {
     val w = size.width
     val h = size.height
+    if (w <= 0f || h <= 0f) return
     val random = Random(seed)
     val slope = if (fastClip) 0f else (if (seed % 2 == 0) 1f else -1f) * (0.01f + random.nextFloat() * 0.012f)
     val roll = (30f - 14f * progress).dp.toPx()
@@ -492,6 +496,7 @@ private fun ContentDrawScope.drawUnroll(progress: Float, seed: Int, buffers: Arr
 private fun ContentDrawScope.drawHalftone(reach: Offset?, progress: Float, seed: Int, paint: Color, buffers: ArrivalBuffers, page: () -> Unit) {
     val w = size.width
     val h = size.height
+    if (w <= 0f || h <= 0f) return
     // Avoid double full-screen saveLayer passes (which stalled mobile GPUs): reveal via fast
     // hardware clipRect while painting a coarse halftone ink wave along the leading edge.
     val revealY = (h * progress).coerceIn(0f, h)

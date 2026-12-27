@@ -80,7 +80,10 @@ class YtmusicNativeProvider(
     private val recommendations = YtmusicRecommendations(
         accountApi = { accountApi },
         isConnected = { session.value is SessionState.Connected },
+        publicApi = api,
     )
+
+    override val supportsAnonymousRadio: Boolean get() = true
 
     /**
      * Runs a read against [accountApi] when connected, silently falling back to the signed-out
@@ -226,9 +229,12 @@ class YtmusicNativeProvider(
         }
 
     override suspend fun trackRadio(track: Track, limit: Int): List<Track> =
-        if (session.value !is SessionState.Connected) emptyList()
-        else try {
-            account { recommendations.trackRadio(track, limit) }
+        try {
+            if (session.value is SessionState.Connected) {
+                account { recommendations.trackRadio(track, limit) }
+            } else {
+                recommendations.trackRadio(track, limit)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -236,9 +242,12 @@ class YtmusicNativeProvider(
         }
 
     override suspend fun artistRadio(artistId: String, limit: Int): List<Track> =
-        if (session.value !is SessionState.Connected) emptyList()
-        else try {
-            account { recommendations.artistRadio(artistId, limit) }
+        try {
+            if (session.value is SessionState.Connected) {
+                account { recommendations.artistRadio(artistId, limit) }
+            } else {
+                recommendations.artistRadio(artistId, limit)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

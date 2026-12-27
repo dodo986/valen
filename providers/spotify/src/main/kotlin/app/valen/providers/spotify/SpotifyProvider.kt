@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -207,9 +208,23 @@ class SpotifyProvider(
     private var retryLostJob: Job? = null
     @Volatile private var endedByAdBypassUri: String? = null
 
-    override val player: StateFlow<PlayerSnapshot?> = api.player.state
-        .map { it?.toSnapshot() }
-        .stateIn(ownScope, SharingStarted.Eagerly, null)
+    /** True while another Spotify Connect device owns playback and our local native engine does not. */
+    private fun isPlayingElsewhere(): Boolean =
+        api.player.playsElsewhere.value && api.player.audio?.holdsPlayback != true
+
+    override val player: StateFlow<PlayerSnapshot?> = combine(
+        api.player.state,
+        api.player.playsElsewhere,
+    ) { state, elsewhere ->
+        val snap = state?.toSnapshot() ?: return@combine null
+        // Never report another Spotify Connect device's playback (paired Valen peer, TV, etc.) as
+        // local playback — prevents double-counting, fake Wi-Fi mirroring, and pause ping-pong.
+        if (elsewhere && api.player.audio?.holdsPlayback != true) {
+            snap.copy(isPlaying = false, isBuffering = false)
+        } else {
+            snap
+        }
+    }.stateIn(ownScope, SharingStarted.Eagerly, null)
 
     private fun syncAdBlock() {
         val connected = session.value is SessionState.Connected
@@ -374,6 +389,18 @@ class SpotifyProvider(
             volumeSetAt = System.currentTimeMillis()
         }
         val sentAt = System.currentTimeMillis()
+        // If another Spotify Connect device (e.g. a paired Valen phone or TV) is currently the
+        // active Connect device, pull Connect to THIS Web Player first — otherwise `player.play`
+        // resumes playback right back on that other device!
+        val elsewhereNow = api.player.playsElsewhere.value || runCatching {
+            withTimeoutOrNull(2_000L) { api.devices.refresh() }
+            api.devices.devices.value.any { it.active && !it.local }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(false)
+        if (elsewhereNow) {
+            runCatching { withTimeoutOrNull(3_000L) { api.devices.pullHere() } }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            delay(350L)
+        }
         // A track uri is a valid one-song context for the Web Player, which reuses its play call.
         api.player.play(uri, positionMs = startMs.takeIf { it > 0 })
         retryLostJob = ownScope.launch {
@@ -392,7 +419,25 @@ class SpotifyProvider(
         playGen++
         retryLostJob?.cancel()
         pausedByUser = true
+        // Another Spotify Connect device (e.g. a paired Valen peer or smart TV) owns playback now:
+        // calling api.player.pause() would send a Connect pause to THAT device instead of here.
+        if (isPlayingElsewhere()) return
         api.player.pause()
+    }
+
+    override suspend fun stop() {
+        playGen++
+        retryLostJob?.cancel()
+        pausedByUser = true
+        // Release the native Spotify Connect engine on Android immediately so handing off or
+        // switching away cannot keep playing audio on this device.
+        val native = api.player.audio
+        if (native != null && (native.on || native.holdsPlayback)) {
+            runCatching { native.stop() }
+            return
+        }
+        if (isPlayingElsewhere()) return
+        runCatching { api.player.pause() }
     }
 
     override suspend fun resume() {
@@ -405,6 +450,8 @@ class SpotifyProvider(
     override suspend fun setVolume(volume: Float) {
         val v = volume.coerceIn(0f, 1f)
         this.volume = v
+        // Do not alter another Spotify Connect device's volume while it owns playback.
+        if (isPlayingElsewhere()) return
         // A drag sends these one after another: the page's slow answer is not worth waiting for.
         api.player.setVolumeQuickly(v.toDouble())
         volumeSetAt = System.currentTimeMillis()
@@ -493,6 +540,7 @@ class SpotifyProvider(
         api.player.state.collect { state ->
             val before = previous
             previous = state
+            if (isPlayingElsewhere()) return@collect
             if (before == null || before.isPaused) return@collect
             val item = before.item?.takeIf { it.kind != ItemKind.AD } ?: return@collect
             val stopped = state == null || state.isPaused || state.item?.uri != item.uri

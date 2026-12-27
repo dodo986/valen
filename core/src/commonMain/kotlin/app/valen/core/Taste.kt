@@ -374,8 +374,51 @@ class Taste(
         return plays >= RESTING_PLAYS
     }
 
+    /** Whether this recording was played at least once in the last [days] logged days (cooldown signal). */
+    fun playedRecently(track: Track, days: Int = 1): Boolean {
+        val newest = newestDay ?: return false
+        val rec = recordingKey(track.title, track.artist)
+        for (age in 0 until days.coerceAtLeast(1)) {
+            val day = log.daily[(newest - age).toString()] ?: continue
+            for ((key, ms) in day.songs) {
+                if (ms <= 0L) continue
+                val song = log.songs[key] ?: continue
+                if (recordingKey(song.title, song.artist) == rec) return true
+            }
+            for ((key, n) in day.plays) {
+                if (n <= 0) continue
+                val song = log.songs[key] ?: continue
+                if (recordingKey(song.title, song.artist) == rec) return true
+            }
+        }
+        return false
+    }
+
     /** How much this person likes [track]. */
     fun songScore(track: Track): Float = artistScore(track.artist) + loved(track) - skips(track) * 0.6f
+
+    /**
+     * Normalized song titles ([songTitleKey]) this person has genuinely played or favourited by
+     * [artist]. Used to disambiguate same-named artists across services (e.g. an underground
+     * "Maniac" vs a 0-listener Spotify squatter named "Maniac").
+     */
+    fun knownTitlesFor(artist: String): Set<String> {
+        val target = artistKey(artist)
+        if (target.isEmpty()) return emptySet()
+        val titles = HashSet<String>()
+        for (song in log.songs.values) {
+            if (song.ms - song.genMs <= 0L && song.plays - song.genPlays <= 0) continue
+            if (target in creditsOf(song.artist)) {
+                songTitleKey(song.title).takeIf { it.isNotEmpty() }?.let { titles += it }
+            }
+        }
+        for (track in favouriteSongs) {
+            if (target in creditsOf(track.artist)) {
+                songTitleKey(track.title).takeIf { it.isNotEmpty() }?.let { titles += it }
+            }
+        }
+        return titles
+    }
 
     companion object {
         /** One artist's key, the same as artist pages use ([app.valen.core.artistKey]). */

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -46,6 +47,7 @@ class DiscordPresence(
     }
 
     private suspend fun run() {
+        var lookBackoffMs = LOOK_AGAIN_MS
         while (scope.isActive) {
             val all = coordinator.settings.value
             val settings = all.presence
@@ -54,10 +56,12 @@ class DiscordPresence(
                 // Private mode keeps the listening off Discord too: the card is cleared and the
                 // link rests until it is off again.
                 all.privateMode || !settings.enabled -> {
+                    lookBackoffMs = LOOK_AGAIN_MS
                     _status.value = PresenceStatus.Off
                     awaitChange(all, Long.MAX_VALUE)
                 }
                 !id.all { it.isDigit() } -> {
+                    lookBackoffMs = LOOK_AGAIN_MS
                     _status.value = PresenceStatus.NeedsAppId
                     awaitChange(all, Long.MAX_VALUE)
                 }
@@ -72,9 +76,11 @@ class DiscordPresence(
                     }
                     if (ipc == null) {
                         _status.value = PresenceStatus.NoDiscord
-                        awaitChange(all, LOOK_AGAIN_MS)
+                        val wokeByEvent = awaitChangeOrPlayback(all, lookBackoffMs)
+                        lookBackoffMs = if (wokeByEvent) LOOK_AGAIN_MS else (lookBackoffMs * 2).coerceAtMost(MAX_LOOK_AGAIN_MS)
                         continue
                     }
+                    lookBackoffMs = LOOK_AGAIN_MS
                     _status.value = PresenceStatus.Connected(ipc.user)
                     try {
                         session(ipc, id)
@@ -96,6 +102,19 @@ class DiscordPresence(
         withTimeoutOrNull(ms) {
             coordinator.settings.first { it.presence != was.presence || it.privateMode != was.privateMode }
         }
+    }
+
+    /** Returns true if woken early by a settings change or track/play change rather than timeout. */
+    private suspend fun awaitChangeOrPlayback(was: AppSettings, ms: Long): Boolean {
+        val snapKey = coordinator.nowPlaying.value?.let { it.track?.key to it.isPlaying }
+        val woke = withTimeoutOrNull(ms) {
+            merge(coordinator.settings, coordinator.nowPlaying).first {
+                val cur = coordinator.settings.value
+                val curSnap = coordinator.nowPlaying.value?.let { it.track?.key to it.isPlaying }
+                cur.presence != was.presence || cur.privateMode != was.privateMode || curSnap != snapKey
+            }
+        }
+        return woke != null
     }
 
     /** One connection: reads Discord's answers beside it, sends what changes, ends when it breaks. */
@@ -169,7 +188,12 @@ class DiscordPresence(
                     sentOnce = true
                     lastSendAt = now
                 }
-                delay(TICK_MS)
+                val waitMs = if (!playing && !changed) IDLE_TICK_MS else TICK_MS
+                if (waitMs > TICK_MS) {
+                    awaitChangeOrPlayback(all, waitMs)
+                } else {
+                    delay(TICK_MS)
+                }
             }
         } finally {
             reader.cancel()
@@ -187,7 +211,9 @@ class DiscordPresence(
         const val MIN_GAP_MS = 4_100L
         const val DRIFT_MS = 2_500L
         const val TICK_MS = 1_000L
+        const val IDLE_TICK_MS = 10_000L
         const val LOOK_AGAIN_MS = 15_000L
+        const val MAX_LOOK_AGAIN_MS = 120_000L
         const val REFUSED_AGAIN_MS = 120_000L
 
         /**

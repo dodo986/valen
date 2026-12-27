@@ -4,6 +4,7 @@
 // AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 package app.myspoti.engine
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -163,7 +164,17 @@ class NativeEngine(
         socket = ws
         connectionId = awaitConnectionId(ws)
         player.setListener { playerInputs.trySend(it) }
-        jobs += scope.launch { for (e in playerInputs) handlePlayerEvent(e) }
+        jobs += scope.launch {
+            for (e in playerInputs) {
+                try {
+                    handlePlayerEvent(e)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    emit(EngineEvent.Failure("playerEvent: ${t.message}"))
+                }
+            }
+        }
         jobs += scope.launch { readDealer(ws) }
         jobs += scope.launch { while (true) { delay(30_000); runCatching { ws.send("""{"type":"ping"}""") } } }
 
@@ -323,12 +334,12 @@ class NativeEngine(
         val index = cmd.stateRef?.stateIndex
         if (sm == null || sm.states.isEmpty() || index == null || index !in sm.states.indices) {
             // Playback moved to another device: `state_clear` with no state_ref (connect capture).
-            current?.let { finalize(it, "remote", null); player.stop() }
+            current?.let { runCatching { finalize(it, "remote", null) }; player.stop() }
             current = null
             machine = null
             _playsElsewhere.value = true
             publishNow(null, 0, false)
-            putState(null, null, false, null, null, "state_clear")
+            runCatching { putState(null, null, false, null, null, "state_clear") }
             return
         }
         _playsElsewhere.value = false
@@ -544,7 +555,8 @@ class NativeEngine(
     /** The natural end: finalize, then follow `advance` of the current state like the Web Player. */
     private suspend fun trackEnded(p: Playback, shownPosition: Long) {
         if (!autoAdvance) {
-            finalize(p, "trackdone", null, shownPosition, keepMachine = true)
+            runCatching { finalize(p, "trackdone", null, shownPosition, keepMachine = true) }
+                .onFailure { emit(EngineEvent.Failure("finalize: ${it.message}")) }
             current = null
             player.stop()
             emit(EngineEvent.ContextEnded)
@@ -555,7 +567,8 @@ class NativeEngine(
         val next = state?.transitions?.advance
         val nextState = next?.stateIndex?.let { sm?.states?.getOrNull(it) }
         val nextTrack = nextState?.let { sm?.tracks?.getOrNull(it.track) }
-        finalize(p, "trackdone", nextState?.id, shownPosition, keepMachine = true)
+        runCatching { finalize(p, "trackdone", nextState?.id, shownPosition, keepMachine = true) }
+            .onFailure { emit(EngineEvent.Failure("finalize: ${it.message}")) }
         current = null
         if (next == null || nextState == null || nextTrack == null) {
             player.stop()
@@ -613,11 +626,19 @@ class NativeEngine(
     }
 
     private suspend fun melody(messages: List<JsonObject>, sdkId: String) {
-        sp.send(
-            "POST", "$spclient/melody/v1/msg/batch", HeaderProfile.AUTH,
-            body = Bodies.melodyBatch(messages, sdkId, config).toString().encodeToByteArray(),
-            contentType = "text/plain;charset=UTF-8",
-        )
+        // Melody batches are best-effort playback telemetry; an HTTP 400 or transient error from
+        // Spotify's analytics endpoint must never abort track load, track-end, or crash the loop.
+        try {
+            sp.send(
+                "POST", "$spclient/melody/v1/msg/batch", HeaderProfile.AUTH,
+                body = Bodies.melodyBatch(messages, sdkId, config).toString().encodeToByteArray(),
+                contentType = "text/plain;charset=UTF-8",
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            emit(EngineEvent.Failure("melody: ${t.message}"))
+        }
     }
 
     private suspend fun flushTimeline() {

@@ -503,6 +503,7 @@ class FfplayPlayer(
         movedAtNanos = System.nanoTime()
         if (pauser.supported) pauser.setPaused(proc, false)
         _state.value = _state.value.copy(playing = true)
+        tick()
     }
 
     override suspend fun seek(positionMs: Long) = ops.withLock {
@@ -868,29 +869,30 @@ class FfplayPlayer(
         }
     }
 
-    /** The clock the UI reads, refreshed while something is playing. */
+    /** The clock the UI reads, refreshed while something is actively playing. */
     private fun tick() {
         ticker?.cancel()
         ticker = scope.launch {
             while (isActive) {
                 delay(TICK_MS)
                 if (stream == null) break
-                val now = System.nanoTime()
                 val playing = _state.value.playing && process != null
+                if (!playing) break
+                val now = System.nanoTime()
                 val started = clockSeen && !clockAnchor.isNaN()
                 val buffering: Boolean
                 val stalled: Boolean
                 if (clockSeen) {
                     // The clock standing still while it should move is buffering; for long, a stall.
                     val still = now - movedAtNanos
-                    buffering = playing && (!started || still > STILL_NANOS)
-                    stalled = playing && (if (started) still > stallAfterMs * 1_000_000L else now - openedAtNanos > OPEN_NANOS)
+                    buffering = !started || still > STILL_NANOS
+                    stalled = if (started) still > stallAfterMs * 1_000_000L else now - openedAtNanos > OPEN_NANOS
                 } else {
-                    buffering = playing && _state.value.buffering && now - startedAtNanos > WARM_UP_NANOS
+                    buffering = _state.value.buffering && now - startedAtNanos > WARM_UP_NANOS
                     stalled = false
                 }
                 _state.value = _state.value.copy(
-                    positionMs = if (playing) positionOf(now) else _state.value.positionMs,
+                    positionMs = positionOf(now),
                     durationMs = mediaDurationMs,
                     buffering = buffering,
                     started = _state.value.started || started,

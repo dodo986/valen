@@ -16,9 +16,53 @@ import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import java.io.File
+
+@Composable
+actual fun rememberSurfaceEpoch(): Int {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    var epoch by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var stoppedOnce by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> stoppedOnce = true
+                androidx.lifecycle.Lifecycle.Event.ON_START -> if (stoppedOnce) epoch++
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val curOrientation = config.orientation
+    var lastOrientation by remember { mutableStateOf(curOrientation) }
+    androidx.compose.runtime.LaunchedEffect(curOrientation) {
+        if (curOrientation != lastOrientation) {
+            lastOrientation = curOrientation
+            epoch++
+        }
+    }
+    return epoch
+}
+
+@Composable
+actual fun rememberCrashLogAccess(): CrashLogAccess? {
+    val context = LocalContext.current
+    return remember(context) {
+        val file = java.io.File(context.applicationContext.filesDir, "last-crash.txt")
+        CrashLogAccess(
+            read = { runCatching { if (file.isFile && file.length() > 0L) file.readText() else null }.getOrNull() },
+            clear = { runCatching { file.delete() } },
+        )
+    }
+}
 
 @Composable
 actual fun rememberSystemShare(): (subject: String, text: String) -> Boolean {
@@ -36,6 +80,8 @@ actual fun rememberSystemShare(): (subject: String, text: String) -> Boolean {
         }
     }
 }
+
+actual val isAndroid: Boolean = true
 
 actual val canKeepScreenOn: Boolean = true
 

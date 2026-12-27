@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.QueuePlayNext
@@ -322,6 +323,39 @@ internal fun MainPage(
         val shelf = coordinator.offline
         if (shelf != null && track.provider != app.valen.core.ProviderId.LOCAL) {
             add { DownloadRow(track, shelf, coordinator) }
+        }
+        val syncController = coordinator.sync
+        val connectedPeers by (syncController?.peers?.collectAsState() ?: remember { mutableStateOf(emptyList()) })
+        val firstConnectedPeer = connectedPeers.firstOrNull { it.connected }
+        if (syncController != null && firstConnectedPeer != null && track.provider != ProviderId.LOCAL) {
+            add {
+                MenuRow(
+                    icon = Icons.Rounded.Devices,
+                    label = "Play on ${firstConnectedPeer.name}",
+                    onClick = {
+                        scope.launch {
+                            syncController.sendCommand(firstConnectedPeer.deviceId, app.valen.core.RemoteCommand.PlayTrack(track))
+                                .onSuccess { coordinator.confirm("Playing on ${firstConnectedPeer.name}") }
+                                .onFailure { err -> coordinator.confirm(err.message ?: "Could not reach ${firstConnectedPeer.name}") }
+                        }
+                        onClose()
+                    },
+                )
+            }
+            add {
+                MenuRow(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    label = "Queue on ${firstConnectedPeer.name}",
+                    onClick = {
+                        scope.launch {
+                            syncController.sendCommand(firstConnectedPeer.deviceId, app.valen.core.RemoteCommand.Enqueue(track))
+                                .onSuccess { coordinator.confirm("Queued on ${firstConnectedPeer.name}") }
+                                .onFailure { err -> coordinator.confirm(err.message ?: "Could not reach ${firstConnectedPeer.name}") }
+                        }
+                        onClose()
+                    },
+                )
+            }
         }
         overflow.forEach { action ->
             add { MenuRow(action.icon, action.label, onClick = action.onClick) { if (action.chevron) Chevron() } }
@@ -648,9 +682,11 @@ internal fun AddToPlaylistPage(
 @Composable
 internal fun SleepPage(coordinator: PlaybackCoordinator, glass: Boolean, onBack: () -> Unit) {
     val sleep by coordinator.sleep.collectAsState()
-    val snapshot by coordinator.snapshot.collectAsState()
-    // A second's tick, so the countdown moves.
-    val second by produceState(0L) {
+    val snapshot by coordinator.nowPlaying.collectAsState()
+    val position = app.valen.ui.components.rememberPosition(coordinator)
+    // A second's tick only while a wall-clock sleep timer is active.
+    val second by produceState(System.currentTimeMillis(), sleep is SleepTimer.At) {
+        if (sleep !is SleepTimer.At) return@produceState
         while (true) {
             value = System.currentTimeMillis()
             delay(1_000)
@@ -668,7 +704,7 @@ internal fun SleepPage(coordinator: PlaybackCoordinator, glass: Boolean, onBack:
             is SleepTimer.At -> (timer.endsAt - second).coerceAtLeast(0L) to timer.minutes * 60_000L
             else -> {
                 val d = snapshot?.durationMs?.takeIf { it > 0 } ?: 1L
-                (d - (snapshot?.positionMs ?: 0L)).coerceAtLeast(0) to d
+                (d - position.value).coerceAtLeast(0) to d
             }
         }
         Row(
@@ -835,7 +871,7 @@ private fun AddMark() {
  * tone with a tick that springs in. [quiet] leaves the empty ring out, for a list of options.
  */
 @Composable
-private fun CheckMark(on: Boolean, quiet: Boolean = false) {
+internal fun CheckMark(on: Boolean, quiet: Boolean = false) {
     val reduced = LocalReducedMotion.current
     val grow by animateFloatAsState(if (on) 1f else 0f, if (reduced) Motion.fade() else Motion.squish(), label = "check")
     val ring by animateColorAsState(if (on) ValenColors.Primary else ValenColors.Text3, Motion.standard(), label = "checkRing")

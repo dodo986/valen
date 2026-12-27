@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -93,6 +94,8 @@ import app.valen.ui.components.HorizontalShelf
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.InlineError
 import app.valen.ui.components.ItemArrival
+import app.valen.ui.components.PageScrollbar
+import app.valen.ui.components.pageScrollbar
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.components.PrimaryButton
 import app.valen.ui.components.QuietButton
@@ -119,6 +122,8 @@ import app.valen.ui.theme.TrackType
 import app.valen.ui.theme.ValenColors
 import app.valen.ui.theme.timeStyle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -197,28 +202,47 @@ private fun ArtistPage(coordinator: PlaybackCoordinator, page: BrowsePage.Artist
     val scope = LocalAppScope.current
     val browser = LocalBrowser.current
     var attempt by remember(page.key) { mutableIntStateOf(0) }
-    val state = load(page.key, attempt, kept = { coordinator.artists.kept(page.name) }) { coordinator.artists.open(page.name, page.known, fresh = attempt > 0) }
+    val state = load(page.key, attempt, kept = { coordinator.artists.kept(page.name) }) {
+        val knownTitles = coordinator.taste().knownTitlesFor(page.name)
+        coordinator.artists.open(page.name, page.known, fresh = attempt > 0, knownTitles = knownTitles)
+    }
     val view = (state as? Loaded.Ready)?.value
     val listState = rememberPageList("artist:" + page.key)
     val tones = ArtworkPalette.tones(view?.imageUrl)
+    val displayName = view?.name ?: page.name
+    val favArtists by remember(coordinator) {
+        coordinator.settings.map { it.favouriteArtists }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.favouriteArtists)
+    val following = remember(favArtists, displayName) {
+        val key = app.valen.core.Taste.artistKey(displayName)
+        favArtists.any { app.valen.core.Taste.artistKey(it) == key }
+    }
+    var mixing by remember(page.key) { mutableStateOf(false) }
 
     fun play(from: Track?, list: List<Track>, shuffle: Boolean = false) {
         val songs = list.filter { coordinator.canPlayNow(it) }.ifEmpty { list }
         val first = (if (shuffle) songs.randomOrNull() else from ?: songs.firstOrNull()) ?: return
         if (shuffle) coordinator.setShuffle(true)
-        scope.launch { coordinator.play(first, songs, from = view?.name ?: page.name) }
+        scope.launch { coordinator.play(first, songs, from = displayName) }
     }
 
     fun mix() {
+        if (mixing) return
+        mixing = true
         scope.launch {
-            val songs = coordinator.mixer().build(
-                SmartSpec(sources = setOf(SmartSource.Artists), artists = listOf(view?.name ?: page.name), size = 25, discovery = 0.5f),
-                coordinator.taste(),
-            )
-            if (songs.isNotEmpty()) coordinator.play(songs.first(), songs, from = null, generated = true)
+            try {
+                val songs = coordinator.mixer().build(
+                    SmartSpec(sources = setOf(SmartSource.Artists), artists = listOf(displayName), size = 25, discovery = 0.5f),
+                    coordinator.taste(),
+                )
+                if (songs.isNotEmpty()) coordinator.play(songs.first(), songs, from = null, generated = true)
+            } finally {
+                mixing = false
+            }
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(bottom = chrome.bottom + Space.step12),
@@ -228,14 +252,17 @@ private fun ArtistPage(coordinator: PlaybackCoordinator, page: BrowsePage.Artist
     ) {
         item(key = "hero") {
             ArtistHero(
-                name = view?.name ?: page.name,
+                name = displayName,
                 view = view,
                 tones = tones,
                 listState = listState,
+                following = following,
+                mixing = mixing,
                 onBack = { browser.back() },
                 onPlay = { view?.let { play(null, it.popular) } },
                 onShuffle = { view?.let { play(null, it.popular, shuffle = true) } },
                 onMix = { mix() },
+                onToggleFollow = { coordinator.toggleFavouriteArtist(displayName) },
             )
         }
         when (state) {
@@ -256,6 +283,8 @@ private fun ArtistPage(coordinator: PlaybackCoordinator, page: BrowsePage.Artist
             is Loaded.Ready -> artistSections(coordinator, state.value, onPlay = { t -> play(t, state.value.popular) })
         }
     }
+    PageScrollbar(listState, Modifier.align(Alignment.CenterEnd).pageScrollbar())
+    }
 }
 
 /**
@@ -269,10 +298,13 @@ private fun ArtistHero(
     view: ArtistView?,
     tones: ArtworkTones,
     listState: LazyListState,
+    following: Boolean,
+    mixing: Boolean,
     onBack: () -> Unit,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     onMix: () -> Unit,
+    onToggleFollow: () -> Unit,
 ) {
     val chrome = LocalChrome.current
     val compact = chrome.compact
@@ -366,9 +398,15 @@ private fun ArtistHero(
                 )
                 HeroGlassAction(
                     icon = Icons.Rounded.AutoAwesome,
-                    label = "Mix",
-                    enabled = true,
+                    label = if (mixing) "Making mix" else "Mix",
+                    enabled = !mixing,
+                    loading = mixing,
                     onClick = onMix,
+                )
+                QuietButton(
+                    label = if (following) "Following" else "Follow",
+                    small = true,
+                    onClick = onToggleFollow,
                 )
             }
             Spacer(Modifier.height(Space.step8))
@@ -382,6 +420,7 @@ private fun HeroGlassAction(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    loading: Boolean = false,
 ) {
     Box(
         contentAlignment = Alignment.Center,
@@ -391,14 +430,18 @@ private fun HeroGlassAction(
             .background(Color.White.copy(alpha = if (enabled) 0.10f else 0.04f))
             .border(1.dp, Color.White.copy(alpha = if (enabled) 0.16f else 0.08f), CircleShape),
     ) {
-        IconTap(
-            icon = icon,
-            label = label,
-            onClick = { if (enabled) onClick() },
-            tint = if (enabled) ValenColors.Text else ValenColors.Text3,
-            iconSize = 20.dp,
-            size = 44.dp,
-        )
+        if (loading) {
+            app.valen.ui.components.LiquidWait(modifier = Modifier.size(18.dp))
+        } else {
+            IconTap(
+                icon = icon,
+                label = label,
+                onClick = { if (enabled) onClick() },
+                tint = if (enabled) ValenColors.Text else ValenColors.Text3,
+                iconSize = 20.dp,
+                size = 44.dp,
+            )
+        }
     }
 }
 
@@ -621,7 +664,7 @@ private fun ReleaseRow(releases: List<MergedRelease>, index: Int) {
             arrowCenterY = size / 2f,
             label = "releases",
         ) {
-            itemsIndexed(releases, key = { _, it -> it.key + it.kind }) { i, release ->
+            itemsIndexed(releases, key = { i, it -> "${it.key}|${it.kind}#$i" }, contentType = { _, _ -> "release" }) { i, release ->
                 CoverCard(
                     seed = release.key.hashCode(),
                     artwork = release.artworkUrl,
@@ -652,7 +695,7 @@ private fun PlaylistShelf(playlists: List<ServicePlaylist>) {
             arrowCenterY = size / 2f,
             label = "playlists",
         ) {
-            itemsIndexed(playlists, key = { _, it -> it.provider.name + it.id }) { i, list ->
+            itemsIndexed(playlists, key = { i, it -> "${it.provider.name}:${it.id}#$i" }, contentType = { _, _ -> "playlist" }) { i, list ->
                 CoverCard(
                     seed = list.id.hashCode(),
                     artwork = list.artworkUrl,
@@ -684,7 +727,7 @@ private fun RelatedShelf(view: ArtistView) {
             arrowCenterY = bubbleSize / 2f,
             label = "related artists",
         ) {
-            itemsIndexed(view.related, key = { _, it -> it.key }) { i, artist ->
+            itemsIndexed(view.related, key = { i, it -> "${it.key}#$i" }, contentType = { _, _ -> "artist" }) { i, artist ->
                 ArtistBubble(
                     name = artist.name,
                     artwork = artist.imageUrl,
@@ -825,6 +868,9 @@ private fun AlbumPage(coordinator: PlaybackCoordinator, release: MergedRelease) 
     val tracks = (state as? Loaded.Ready<ReleaseTracks>)?.value
     val songs = tracks?.tracks.orEmpty()
     val browser = LocalBrowser.current
+    var playThrough by app.valen.ui.components.rememberPageValue<ProviderId?>("album-via:${release.key}", null)
+    val singleProvider = remember(songs) { songs.map { it.provider }.distinct().singleOrNull() }
+    val effectiveTarget = playThrough?.takeIf { it != singleProvider && coordinator.canUseProvider(it) }
     TrackListPage(
         coordinator = coordinator,
         key = "album:" + release.key,
@@ -843,6 +889,18 @@ private fun AlbumPage(coordinator: PlaybackCoordinator, release: MergedRelease) 
         songs = songs,
         from = release.title,
         onRetry = { attempt++ },
+        playThrough = effectiveTarget,
+        extra = {
+            if (songs.isNotEmpty()) {
+                app.valen.ui.menu.PlayThroughDropdown(
+                    key = "album:${release.key}",
+                    selected = effectiveTarget,
+                    originalProvider = singleProvider,
+                    coordinator = coordinator,
+                    onSelect = { playThrough = it },
+                )
+            }
+        },
     )
 }
 
@@ -942,6 +1000,14 @@ private fun TrackListPage(
     val accent = ArtworkPalette.tones(snapshot?.track?.artworkUrl).bright
     val tones = ArtworkPalette.tones(artwork)
     val listState = rememberPageList(key)
+    var filterQuery by remember(key) { mutableStateOf("") }
+    var searchOpen by remember(key) { mutableStateOf(false) }
+    val indexedSongs = remember(songs, filterQuery) {
+        val q = filterQuery.trim()
+        songs.mapIndexed { idx, t -> idx to t }.filter { (_, t) ->
+            q.isEmpty() || t.title.contains(q, ignoreCase = true) || t.artist.contains(q, ignoreCase = true)
+        }
+    }
 
     fun play(from0: Track?, shuffle: Boolean = false) {
         val target = playThrough?.takeIf { coordinator.canUseProvider(it) }
@@ -957,6 +1023,7 @@ private fun TrackListPage(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(bottom = chrome.bottom + Space.step12),
@@ -1017,7 +1084,26 @@ private fun TrackListPage(
                     ) {
                         PrimaryButton(label = "Play", icon = Icons.Rounded.PlayArrow, enabled = songs.isNotEmpty(), onClick = { play(null) })
                         QuietButton(label = "Shuffle", icon = Icons.Rounded.Shuffle, enabled = songs.size > 1, onClick = { play(null, shuffle = true) })
+                        if (songs.size >= 4) {
+                            QuietButton(
+                                label = if (searchOpen) "Hide search" else "Find",
+                                onClick = {
+                                    searchOpen = !searchOpen
+                                    if (!searchOpen) filterQuery = ""
+                                },
+                            )
+                        }
                         extra()
+                    }
+                    if (searchOpen && songs.size >= 4) {
+                        Spacer(Modifier.height(Space.step3))
+                        app.valen.ui.components.SearchField(
+                            value = filterQuery,
+                            onValueChange = { filterQuery = it },
+                            placeholder = "Find in $title",
+                            onClear = { filterQuery = "" },
+                            modifier = Modifier.widthIn(max = 460.dp),
+                        )
                     }
                     Spacer(Modifier.height(Space.step6))
                 }
@@ -1031,11 +1117,11 @@ private fun TrackListPage(
                 }
             }
             is Loaded.Ready<*> -> {
-                itemsIndexed(songs, key = { i, t -> "${t.key}#$i" }) { i, track ->
+                itemsIndexed(indexedSongs, key = { _, (origIdx, t) -> "${t.key}#$origIdx" }, contentType = { _, _ -> "song" }) { i, (origIdx, track) ->
                     ContentColumn {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.bleed(Space.step2).rise(i)) {
                             Text(
-                                text = "${i + 1}",
+                                text = "${origIdx + 1}",
                                 style = timeStyle(large = true),
                                 color = if (track.key == playingKey) accent else ValenColors.Text3,
                                 textAlign = TextAlign.End,
@@ -1066,6 +1152,8 @@ private fun TrackListPage(
                 }
             }
         }
+    }
+    PageScrollbar(listState, Modifier.align(Alignment.CenterEnd).pageScrollbar())
     }
 }
 

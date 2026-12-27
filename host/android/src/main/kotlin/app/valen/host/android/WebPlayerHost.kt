@@ -202,14 +202,14 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         }
     }
 
-    private lateinit var relay: SpotifyRelay
+    @Volatile private var relay: SpotifyRelay? = null
 
     /** The guarded fallback channel of the bridge's messages, when the WebView has no web message listener. */
     private var hostChannel: PlayerChannel? = null
 
     /** Hands the page that starts its secrets for the fallback channels. */
     private fun armChannels(view: WebView, renew: Boolean) {
-        for (channel in listOfNotNull(hostChannel, relay.channel)) {
+        for (channel in listOfNotNull(hostChannel, relay?.channel)) {
             if (renew) channel.newPage()
             view.evaluateJavascript(channel.shim(), null)
         }
@@ -311,7 +311,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     drmAsked = false
                     onPageStarting?.invoke()
                     armChannels(view, renew = true)
-                    relay.injectNow()
+                    relay?.injectNow()
                 }
             }
 
@@ -572,7 +572,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * first play command is not dropped with 404 DEVICE_NOT_FOUND.
      */
     suspend fun awaitDeviceJoined(timeoutMs: Long = DEVICE_JOIN_WAIT_MS): Boolean {
-        if (!relay.installed || PageDevice.joined.value) return true
+        val r = relay ?: return true
+        if (!r.installed || PageDevice.joined.value) return true
         val started = SystemClock.elapsedRealtime()
         val joined = withTimeoutOrNull(timeoutMs) { PageDevice.joined.first { it } } != null
         val elapsed = SystemClock.elapsedRealtime() - started

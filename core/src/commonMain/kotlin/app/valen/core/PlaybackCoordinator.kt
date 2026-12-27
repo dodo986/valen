@@ -97,6 +97,8 @@ class PlaybackCoordinator(
     val cast: CastController? = null,
     /** Optional lightweight music video resolver for the Immersive Now Playing stage. */
     val videoResolver: MusicVideoResolver? = null,
+    /** Optional encrypted LAN Wi-Fi Sync controller (profile, playlists, taste, and remote control). */
+    val sync: SyncController? = null,
 ) {
     /** The playlist the current queue was started from, for the stats; null for anything else. */
     private var playingFrom: String? = null
@@ -747,6 +749,8 @@ class PlaybackCoordinator(
             settingsStore.save(_settings.value)
         }
         stats.clear()
+        // Protect paired peers from ever receiving a destructive empty wipe after local Clear Data.
+        runCatching { sync?.unpairAll() }
     }
 
     fun setOnboarded(done: Boolean = true) = updateSettings {
@@ -795,14 +799,40 @@ class PlaybackCoordinator(
             }
         },
         relatedSongs = { artist ->
-            runCatching { artists.profile(artist.provider, artist.id).topTracks }.getOrDefault(emptyList())
+            val profile = runCatching { artists.profile(artist.provider, artist.id) }.getOrNull()
+            if (profile == null || (_settings.value.filterAiSlop && AiSlopFilter.isSlopProfile(profile))) {
+                emptyList()
+            } else {
+                profile.topTracks
+            }
         },
         artistTop = { name ->
-            runCatching { (artists.kept(name) ?: artists.open(name)).popular }.getOrDefault(emptyList())
+            val currentTaste = taste()
+            val knownTitles = currentTaste.knownTitlesFor(name)
+            val view = runCatching {
+                val cached = artists.kept(name)
+                if (cached != null && (knownTitles.isEmpty() || cached.popular.any { songTitleKey(it.title) in knownTitles })) {
+                    cached
+                } else {
+                    artists.open(name, knownTitles = knownTitles)
+                }
+            }.getOrNull()
+            val popular = view?.popular.orEmpty()
+            if (!_settings.value.filterAiSlop || popular.isEmpty()) {
+                popular
+            } else {
+                val allowedScripts = SmartMixer.allowedScriptsFor(listOf(name), emptyList(), currentTaste)
+                popular.filter { track ->
+                    val scripts = SmartMixer.scriptsOf(track.title) + SmartMixer.scriptsOf(track.artist)
+                    scripts.all { it in allowedScripts } && !AiSlopFilter.isSlopTrack(track)
+                }
+            }
         },
         cloudForYou = { limit -> cloudForYou(limit) },
         cloudArtistRadio = { name, limit -> cloudArtistRadio(name, limit) },
         connectedProviders = { connectedServiceIds() },
+        filterAiSlop = { _settings.value.filterAiSlop },
+        hasArtistPages = providers.any { it is ArtistCatalog },
     )
 
     private fun connectedServiceIds(): Set<ProviderId> =
@@ -815,6 +845,25 @@ class PlaybackCoordinator(
         return priorityOrder().mapNotNull { id ->
             if (id in connected) byId[id] as? RecommendationCatalog else null
         }
+    }
+
+    /**
+     * Services eligible to answer track/artist radio: connected accounts first, then public-API
+     * radio catalogs ([RecommendationCatalog.supportsAnonymousRadio], such as YouTube Music and
+     * SoundCloud) that are active in priority order. Never queries signed-out account-only catalogs.
+     */
+    private fun radioRecommendationCatalogs(): List<RecommendationCatalog> {
+        val connected = connectedServiceIds()
+        val ordered = priorityOrder()
+        val live = ordered.mapNotNull { id ->
+            if (id in connected) byId[id] as? RecommendationCatalog else null
+        }
+        val publicRadio = ordered.mapNotNull { id ->
+            if (id in connected) return@mapNotNull null
+            val cat = byId[id] as? RecommendationCatalog ?: return@mapNotNull null
+            if (cat.supportsAnonymousRadio) cat else null
+        }
+        return live + publicRadio
     }
 
     private suspend fun connectedFollows(): List<String> {
@@ -864,36 +913,47 @@ class PlaybackCoordinator(
 
     private suspend fun cloudTrackRadio(seeds: List<Track>, limit: Int = 30): List<Track> {
         if (limit <= 0 || seeds.isEmpty()) return emptyList()
-        val catalogs = connectedRecommendationCatalogs()
+        val catalogs = radioRecommendationCatalogs()
         if (catalogs.isEmpty()) return emptyList()
+        val radioSeeds = seeds.distinctBy { recordingKey(it.title, it.artist) }.take(3)
+        val perSeedLimit = ((limit / radioSeeds.size.coerceAtLeast(1)) + 8).coerceIn(minOf(12, limit), limit)
         val lists = coroutineScope {
             catalogs.map { catalog ->
                 async {
                     runCatching {
                         withTimeoutOrNull(CLOUD_REC_TIMEOUT_MS) {
-                            val direct = seeds.firstOrNull { it.provider == catalog.provider }
-                            val seedOnProvider = direct ?: run {
-                                val firstSeed = seeds.first()
-                                val provider = byId[catalog.provider] ?: return@run null
-                                val hits = provider.search(TrackMatcher.query(firstSeed), 10)
-                                    .filter { it.provider == catalog.provider }
-                                TrackMatcher.best(firstSeed, hits)
+                            val perSeed = coroutineScope {
+                                radioSeeds.map { seed ->
+                                    async {
+                                        val seedOnProvider = if (seed.provider == catalog.provider) {
+                                            seed
+                                        } else {
+                                            val provider = byId[catalog.provider] ?: return@async emptyList()
+                                            val hits = provider.search(TrackMatcher.query(seed), 10)
+                                                .filter { it.provider == catalog.provider }
+                                            TrackMatcher.best(seed, hits) ?: return@async emptyList()
+                                        }
+                                        catalog.trackRadio(seedOnProvider, perSeedLimit)
+                                    }
+                                }.awaitAll()
+                            }.filter { it.isNotEmpty() }
+                            if (perSeed.isNotEmpty()) {
+                                return@withTimeoutOrNull interleaveCloud(perSeed, limit)
                             }
-                            val radio = if (seedOnProvider != null) {
-                                catalog.trackRadio(seedOnProvider, limit)
+                            val primaryArtist = artistsIn(radioSeeds.first().artist).firstOrNull()?.let(Taste::cleanName)
+                                ?: return@withTimeoutOrNull emptyList()
+                            val artistCatalog = byId[catalog.provider] as? ArtistCatalog
+                            if (artistCatalog != null) {
+                                val wantedKey = Taste.artistKey(primaryArtist)
+                                val artist = artistCatalog.findArtists(primaryArtist, 5)
+                                    .firstOrNull { Taste.artistKey(it.name) == wantedKey }
+                                    ?: return@withTimeoutOrNull emptyList()
+                                catalog.artistRadio(artist.id, limit)
+                            } else if (catalog.provider == ProviderId.SOUNDCLOUD) {
+                                catalog.artistRadio(primaryArtist, limit)
                             } else {
                                 emptyList()
                             }
-                            if (radio.isNotEmpty()) return@withTimeoutOrNull radio
-                            val primaryArtist = artistsIn(seeds.first().artist).firstOrNull()?.let(Taste::cleanName)
-                                ?: return@withTimeoutOrNull emptyList()
-                            val artistCatalog = byId[catalog.provider] as? ArtistCatalog
-                                ?: return@withTimeoutOrNull emptyList()
-                            val wantedKey = Taste.artistKey(primaryArtist)
-                            val artist = artistCatalog.findArtists(primaryArtist, 5)
-                                .firstOrNull { Taste.artistKey(it.name) == wantedKey }
-                                ?: return@withTimeoutOrNull emptyList()
-                            catalog.artistRadio(artist.id, limit)
                         }.orEmpty()
                     }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
                 }
@@ -904,22 +964,81 @@ class PlaybackCoordinator(
 
     private suspend fun cloudArtistRadio(artistName: String, limit: Int = 20): List<Track> {
         if (limit <= 0 || artistName.isBlank()) return emptyList()
-        val catalogs = connectedRecommendationCatalogs()
+        val catalogs = radioRecommendationCatalogs()
         if (catalogs.isEmpty()) return emptyList()
         val kept = artists.kept(artistName)
         val wantedKey = Taste.artistKey(artistName)
+        val currentTaste = taste()
+        val knownTitles = currentTaste.knownTitlesFor(artistName)
+        val allowedScripts = SmartMixer.allowedScriptsFor(listOf(artistName), emptyList(), currentTaste)
+        val hasScriptContext = currentTaste.favouriteArtists.isNotEmpty() ||
+            currentTaste.favouriteTracks.isNotEmpty() ||
+            currentTaste.topArtists(1).isNotEmpty()
+        val aiFilterOn = _settings.value.filterAiSlop
         val lists = coroutineScope {
             catalogs.map { catalog ->
                 async {
                     runCatching {
                         withTimeoutOrNull(CLOUD_REC_TIMEOUT_MS) {
-                            val knownId = kept?.sources?.firstOrNull { it.provider == catalog.provider }?.id
-                            val artistId = knownId ?: run {
-                                val artistCatalog = byId[catalog.provider] as? ArtistCatalog ?: return@run null
-                                artistCatalog.findArtists(artistName, 5)
-                                    .firstOrNull { Taste.artistKey(it.name) == wantedKey }?.id
-                            } ?: return@withTimeoutOrNull emptyList()
-                            catalog.artistRadio(artistId, limit)
+                            val artistCatalog = byId[catalog.provider] as? ArtistCatalog
+                            val resolvedProfile: ArtistProfile? = if (artistCatalog != null) {
+                                val knownId = kept?.sources?.firstOrNull { it.provider == catalog.provider }?.id
+                                if (knownId != null) {
+                                    runCatching { artists.profile(catalog.provider, knownId) }.getOrNull()
+                                } else {
+                                    val matches = artistCatalog.findArtists(artistName, 8)
+                                        .filter { Taste.artistKey(it.name) == wantedKey }
+                                        .distinctBy { it.id }
+                                        .take(3)
+                                    val profiles = matches.mapNotNull { m ->
+                                        runCatching { artists.profile(catalog.provider, m.id) }.getOrNull()
+                                    }
+                                    profiles.firstOrNull { p ->
+                                        knownTitles.isNotEmpty() && (p.topTracks.any { songTitleKey(it.title) in knownTitles } || p.releases.any { songTitleKey(it.title) in knownTitles })
+                                    } ?: profiles.filterNot { aiFilterOn && AiSlopFilter.isSlopProfile(it) }
+                                        .maxByOrNull { it.monthlyListeners ?: it.followers ?: it.topTracks.size.toLong() }
+                                }
+                            } else {
+                                null
+                            }
+                            if (artistCatalog != null) {
+                                val profile = resolvedProfile ?: return@withTimeoutOrNull emptyList()
+                                if (profile.topTracks.isEmpty() && profile.releases.isEmpty()) {
+                                    return@withTimeoutOrNull emptyList()
+                                }
+                                // Short/ambiguous names (<= 4 chars like "kys") must match at least one
+                                // known track when we already have listening history for that artist.
+                                if (knownTitles.isNotEmpty() && wantedKey.length <= 4) {
+                                    val matched = profile.topTracks.any { songTitleKey(it.title) in knownTitles } ||
+                                        profile.releases.any { songTitleKey(it.title) in knownTitles }
+                                    if (!matched) return@withTimeoutOrNull emptyList()
+                                }
+                                if (aiFilterOn && AiSlopFilter.isSlopProfile(profile)) {
+                                    return@withTimeoutOrNull emptyList()
+                                }
+                                if (hasScriptContext && profile.topTracks.isNotEmpty()) {
+                                    val foreignCount = profile.topTracks.count { t ->
+                                        (SmartMixer.scriptsOf(t.title) + SmartMixer.scriptsOf(t.artist))
+                                            .any { it !in allowedScripts }
+                                    }
+                                    if (foreignCount * 2 >= profile.topTracks.size) {
+                                        return@withTimeoutOrNull emptyList()
+                                    }
+                                }
+                                catalog.artistRadio(profile.artist.id, limit)
+                            } else if (catalog.provider == ProviderId.SOUNDCLOUD) {
+                                // Only query SoundCloud by bare artist name if the name is distinctive
+                                // (>= 5 chars) or the user has actually played this artist on SoundCloud.
+                                val playedOnSoundcloud = stats.log.value.songs.values.any { s ->
+                                    s.provider == ProviderId.SOUNDCLOUD && wantedKey in Taste.creditsOf(s.artist)
+                                }
+                                if (wantedKey.length < 5 && !playedOnSoundcloud) {
+                                    return@withTimeoutOrNull emptyList()
+                                }
+                                catalog.artistRadio(artistName, limit)
+                            } else {
+                                emptyList()
+                            }
                         }.orEmpty()
                     }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
                 }
@@ -1117,9 +1236,38 @@ class PlaybackCoordinator(
 
     @Volatile private var latestSession: SavedSession? = initial.session
 
+    /**
+     * Optional observer notified whenever local user settings change (never on [applySyncedSettings]),
+     * allowing Wi-Fi Sync to record per-field LWW timestamps and item tombstones without echo loops.
+     */
+    @Volatile
+    var onLocalSettingsChanged: ((previous: AppSettings, next: AppSettings) -> Unit)? = null
+
     private fun updateSettings(change: (AppSettings) -> AppSettings) {
         // One atomic step: a change made at the same moment elsewhere (a song starting writes the
         // last service) is never lost, nor does it undo this one.
+        val pair = synchronized(settingsLock) {
+            val prev = _settings.value
+            val next = _settings.updateAndGet { current ->
+                change(current.copy(session = latestSession))
+            }
+            latestSession = next.session
+            settingsStore.save(next)
+            prev to next
+        }
+        if (pair.first != pair.second) {
+            runCatching { onLocalSettingsChanged?.invoke(pair.first, pair.second) }
+        }
+    }
+
+    /** Updates device-local Wi-Fi Sync preferences. */
+    fun updateSyncPrefs(change: (SyncPrefs) -> SyncPrefs) = updateSettings { it.copy(sync = change(it.sync)) }
+
+    /**
+     * Applies merged settings received from Wi-Fi Sync without firing [onLocalSettingsChanged],
+     * preserving device-local playback session state.
+     */
+    fun applySyncedSettings(change: (AppSettings) -> AppSettings) {
         synchronized(settingsLock) {
             val next = _settings.updateAndGet { current ->
                 change(current.copy(session = latestSession))
@@ -1127,6 +1275,128 @@ class PlaybackCoordinator(
             latestSession = next.session
             settingsStore.save(next)
         }
+    }
+
+    /** Exposes queue metadata cleanly for Wi-Fi Sync live playback mirroring. */
+    fun queueSyncMeta(): QueueSyncMeta = synchronized(queueLock) {
+        val list = _queue.value
+        val at = _index.value
+        val repeat = _settings.value.repeat
+        val canPrev = list.isNotEmpty() && (at > 0 || repeat != RepeatMode.OFF)
+        val canNext = list.isNotEmpty() && (at < list.lastIndex || repeat != RepeatMode.OFF || _keepPlaying.value.isNotEmpty())
+        QueueSyncMeta(
+            from = playingFrom,
+            generated = queueGenerated,
+            canSkipPrevious = canPrev,
+            canSkipNext = canNext,
+            lent = lent != null,
+        )
+    }
+
+    /**
+     * Releases active playback cleanly before handing off to a paired peer: pauses locally and,
+     * for Spotify, stops the local engine (e.g. Android `NativeEngine`) so it immediately yields
+     * Spotify Connect and cannot keep playing on this device while the peer pulls playback.
+     */
+    suspend fun releaseForHandoff() {
+        val activeId = _active.value
+        val curSnap = _snapshot.value
+        if (activeId == ProviderId.SPOTIFY) {
+            commands.withLock {
+                startGen++
+                startJob?.cancel()
+                val at = curSnap?.positionMs?.coerceAtLeast(0L) ?: 0L
+                runCatching { byId[ProviderId.SPOTIFY]?.stop() }
+                if (curSnap != null) {
+                    resumeAtMs = at
+                    _snapshot.value = curSnap.copy(isPlaying = false, isBuffering = false, positionMs = at)
+                }
+            }
+        } else {
+            runCatching { pause() }
+        }
+    }
+
+    /**
+     * Accepts a playback handoff from a paired peer: loads [queue] at [index] and [positionMs],
+     * automatically matching the target track onto a playable service (or local copy on this
+     * device) if its original service/file is unavailable here.
+     *
+     * Set [waitForStart] to `false` for remote RPC handoffs so the caller gets immediate
+     * confirmation once the queue is loaded and playback starts buffering, instead of blocking
+     * the RPC until audio resolution finishes.
+     */
+    suspend fun acceptHandoff(
+        queue: List<Track>,
+        index: Int,
+        positionMs: Long,
+        playing: Boolean,
+        from: String? = null,
+        generated: Boolean = false,
+        shuffle: Boolean = false,
+        repeat: RepeatMode = RepeatMode.OFF,
+        waitForStart: Boolean = true,
+    ): Boolean {
+        if (queue.isEmpty() || lent != null) return false
+        val targetIndex = index.coerceIn(0, queue.lastIndex)
+        val wanted = queue[targetIndex]
+        val finalQueue = if (canPlayNow(wanted)) {
+            queue
+        } else {
+            val copy = playableCopy(wanted)
+            if (copy == null) {
+                say(
+                    if (wanted.provider == ProviderId.LOCAL) {
+                        "Couldn't find a playable match for \"${wanted.title}\" here"
+                    } else {
+                        "Sign in to ${wanted.provider.label} to continue this song here"
+                    },
+                )
+                return false
+            }
+            confirm("Continuing from ${copy.provider.label}")
+            queue.mapIndexed { i, t -> if (i == targetIndex) copy else t }
+        }
+        val fallbackProvider = priorityOrder().firstOrNull { it != ProviderId.LOCAL && canUseProvider(it) }
+        radioFrom = null
+        radioSeedTrack = null
+        applySyncedSettings { it.copy(shuffle = shuffle, repeat = repeat) }
+        val startMs = positionMs.coerceAtLeast(0L)
+        val job = commands.withLock {
+            synchronized(queueLock) {
+                playingFrom = from
+                queueGenerated = generated
+                offered.clear()
+                pendingRoute.clear()
+                if (fallbackProvider != null) {
+                    for (t in finalQueue) {
+                        if (!canPlayNow(t)) pendingRoute[t.key] = fallbackProvider
+                    }
+                }
+                forgetKeepPlaying()
+                unshuffled = null
+                _queue.value = finalQueue
+                if (playing) {
+                    begin(targetIndex, startMs = startMs)
+                } else {
+                    _index.value = targetIndex
+                    resumeAtMs = startMs
+                    val shown = finalQueue[targetIndex]
+                    _snapshot.value = PlayerSnapshot(
+                        track = shown,
+                        isPlaying = false,
+                        isBuffering = false,
+                        positionMs = startMs,
+                        durationMs = shown.durationMs,
+                        volume = _settings.value.volume,
+                    )
+                    saveSession()
+                    null
+                }
+            }
+        }
+        if (waitForStart) job?.join()
+        return true
     }
 
     fun setPriority(priority: List<ProviderId>) {
@@ -1241,6 +1511,95 @@ class PlaybackCoordinator(
         synchronized(queueLock) { if (on) findMoreToKeepPlaying() else forgetKeepPlaying() }
     }
 
+    /** [AppSettings.filterAiSlop]: on, filters AI-generated tracks and content farms from mixes and radio. */
+    fun setFilterAiSlop(on: Boolean) {
+        updateSettings { it.copy(filterAiSlop = on) }
+        synchronized(queueLock) {
+            forgetKeepPlaying()
+            if (_settings.value.keepPlaying) findMoreToKeepPlaying()
+        }
+    }
+
+    @Volatile private var likedRecordingsSource: () -> Set<String> = { emptySet() }
+
+    /** Supplies the user's Liked Songs recording keys so Auto Skip's Liked / Not Liked rules stay exact. */
+    fun setLikedRecordingsProvider(provider: () -> Set<String>) {
+        likedRecordingsSource = provider
+    }
+
+    private fun currentLikedRecordings(): Set<String> {
+        val fromLibrary = runCatching { likedRecordingsSource() }.getOrDefault(emptySet())
+        val fromFavourites = _settings.value.favouriteSongs.mapNotNull { recordingKey(it.title, it.artist).ifEmpty { null } }
+        return if (fromFavourites.isEmpty()) fromLibrary else fromLibrary + fromFavourites
+    }
+
+    /** Master switch for the quick Auto Skip dropdown. */
+    fun setAutoSkipEnabled(on: Boolean) {
+        updateSettings { it.copy(autoSkip = it.autoSkip.copy(enabled = on)) }
+    }
+
+    /** Toggles one Auto Skip category rule (turns Auto Skip on automatically when adding a rule). */
+    fun toggleAutoSkipRule(rule: AutoSkipRule) {
+        updateSettings { s ->
+            val current = s.autoSkip
+            val adding = rule !in current.rules
+            val nextRules = if (adding) current.rules + rule else current.rules - rule
+            // Liked & Not Liked are mutually exclusive.
+            val cleaned = when {
+                adding && rule == AutoSkipRule.LIKED -> nextRules - AutoSkipRule.NOT_LIKED
+                adding && rule == AutoSkipRule.NOT_LIKED -> nextRules - AutoSkipRule.LIKED
+                else -> nextRules
+            }
+            s.copy(autoSkip = current.copy(enabled = if (adding) true else current.enabled, rules = cleaned))
+        }
+    }
+
+    /** Toggles a genre in Auto Skip (turns Auto Skip on automatically when adding a genre). */
+    fun toggleAutoSkipGenre(genre: String) {
+        val clean = genre.trim()
+        if (clean.isEmpty()) return
+        updateSettings { s ->
+            val current = s.autoSkip
+            val existing = current.skippedGenres.firstOrNull { it.equals(clean, ignoreCase = true) }
+            val next = if (existing != null) current.skippedGenres - existing else current.skippedGenres + clean
+            s.copy(autoSkip = current.copy(enabled = if (existing == null) true else current.enabled, skippedGenres = next))
+        }
+    }
+
+    /** Adds [track] to Auto Skip's skipped songs list and skips it immediately if currently playing. */
+    fun addAutoSkipSong(track: Track) {
+        val rec = recordingKey(track.title, track.artist)
+        if (rec.isEmpty()) return
+        updateSettings { s ->
+            val current = s.autoSkip
+            if (current.skippedSongs.any { it.recordingKey == rec }) {
+                s.copy(autoSkip = current.copy(enabled = true))
+            } else {
+                val entry = SkippedSongEntry(rec, track.title, track.artist)
+                s.copy(autoSkip = current.copy(enabled = true, skippedSongs = (listOf(entry) + current.skippedSongs).take(100)))
+            }
+        }
+        val playing = _snapshot.value?.track
+        if (playing != null && recordingKey(playing.title, playing.artist) == rec) {
+            scope.launch { next(auto = true) }
+        }
+    }
+
+    fun removeAutoSkipSong(recKey: String) {
+        updateSettings { s ->
+            s.copy(autoSkip = s.autoSkip.copy(skippedSongs = s.autoSkip.skippedSongs.filterNot { it.recordingKey == recKey }))
+        }
+    }
+
+    fun clearAutoSkip() {
+        updateSettings { it.copy(autoSkip = AutoSkipConfig()) }
+    }
+
+    /** Tracks early-skipped by hand during this session, for live adaptive Smart Auto-Skip. */
+    private val sessionSkippedArtists = HashMap<String, Int>()
+    private val sessionSkippedRecordings = HashSet<String>()
+    private var consecutiveManualSkips = 0
+
     /**
      * Songs like the last ones in the queue, found while its last songs play, to follow it when it
      * runs out ([AppSettings.keepPlaying]). They are not in the queue yet: a song added now still
@@ -1291,13 +1650,15 @@ class PlaybackCoordinator(
                 limit = KEEP_PLAYING_SONGS,
                 avoidRecordings = avoidRec,
                 avoidKeys = avoidKeys,
+                seedTracks = seedTracks,
             )
-            val combined = if (cloud.size >= KEEP_PLAYING_SONGS / 2) {
+            val unheardCloud = cloud.count { !currentTaste.heard(it) }
+            val combined = if (cloud.size >= KEEP_PLAYING_SONGS / 2 && unheardCloud >= KEEP_PLAYING_SONGS / 3) {
                 cloud
             } else {
-                val spec = SmartSpec(sources = setOf(SmartSource.Artists), artists = artists, size = KEEP_PLAYING_SONGS, discovery = 0.6f)
-                val fallback = runCatching { mixEngine.build(spec, currentTaste, avoid = avoidKeys) }.getOrDefault(emptyList())
-                (cloud + fallback).distinctBy { recordingKey(it.title, it.artist) }.take(KEEP_PLAYING_SONGS)
+                val spec = SmartSpec(sources = setOf(SmartSource.Artists), artists = artists, size = KEEP_PLAYING_SONGS, discovery = 0.72f)
+                val fallback = runCatching { mixEngine.build(spec, currentTaste, avoid = avoidKeys + avoidRec) }.getOrDefault(emptyList())
+                interleaveCloud(listOf(cloud, fallback), KEEP_PLAYING_SONGS)
             }
             synchronized(queueLock) {
                 if (keepPlayingFor != endKey) return@launch
@@ -1673,7 +2034,7 @@ class PlaybackCoordinator(
         // The new song is on show at once, starting: never "nothing" between two songs. A null here
         // read as "the session is over" on Android, which ended its playback service at every song
         // change and, with the screen off, could not start it again for the next one.
-        _snapshot.value = _snapshot.value?.takeIf { it.track?.key == track.key }?.copy(positionMs = startMs)
+        _snapshot.value = _snapshot.value?.takeIf { it.track?.key == track.key }?.copy(positionMs = startMs, isBuffering = true)
             ?: PlayerSnapshot(
                 track = track,
                 isPlaying = false,
@@ -1755,15 +2116,31 @@ class PlaybackCoordinator(
         return true
     }
 
-    /** The same recording as [track] from another service that can play now, if one has it. */
+    /** The same recording as [track] from another service (or a real local file here) that can play now. */
     private suspend fun playableCopy(track: Track, excludeProviders: Set<ProviderId> = setOf(track.provider)): Track? {
+        val key = recordingKey(track.title, track.artist)
+        val query = TrackMatcher.query(track).ifBlank { "${track.title} ${track.artist}".trim() }
+        if (query.isBlank()) return null
+
+        // When a remote peer hands off a local file, check if THIS device already has the same
+        // local recording on disk before falling back to streaming services.
+        if (track.provider == ProviderId.LOCAL) {
+            val localMatches = runCatching { byId[ProviderId.LOCAL]?.search(query, 8).orEmpty() }
+                .getOrDefault(emptyList())
+                .filter { it.id.isNotBlank() && java.io.File(it.id).isFile }
+            val localBest = if (key.isNotEmpty()) {
+                localMatches.firstOrNull { recordingKey(it.title, it.artist) == key }
+            } else {
+                null
+            } ?: TrackMatcher.best(track, localMatches, TrackMatcher.ACCEPT)
+            if (localBest != null) return localBest
+        }
+
         val order = priorityOrder()
         val able = order.mapNotNull { byId[it] }
             .filter { it.id != ProviderId.LOCAL && it.id !in excludeProviders && (it.playsSignedOut || it.session.value is SessionState.Connected) }
         if (able.isEmpty()) return null
-        val key = recordingKey(track.title, track.artist)
-        val query = TrackMatcher.query(track).ifBlank { "${track.title} ${track.artist}".trim() }
-        if (query.isBlank()) return null
+        val safeFallbackArt = track.artworkUrl?.takeUnless { it.startsWith("file:", ignoreCase = true) }
         return try {
             val found = unifiedSearch(query, able.map { it.id }.toSet()).tracks
             val exact = if (key.isNotEmpty()) {
@@ -1774,7 +2151,7 @@ class PlaybackCoordinator(
             }
             val match = exact ?: TrackMatcher.best(track, found, TrackMatcher.ACCEPT) ?: return null
             match.copy(
-                artworkUrl = match.artworkUrl ?: track.artworkUrl,
+                artworkUrl = match.artworkUrl ?: safeFallbackArt,
                 album = match.album ?: track.album,
             )
         } catch (e: CancellationException) {
@@ -1869,6 +2246,11 @@ class PlaybackCoordinator(
     fun canPlayNow(track: Track): Boolean {
         if (isKept(track)) return true
         if (isKilled(track.provider)) return false
+        if (track.provider == ProviderId.LOCAL) {
+            // A local file path synced or handed off from another device is only playable here if
+            // that file actually exists on THIS device's filesystem.
+            return byId[ProviderId.LOCAL] != null && track.id.isNotBlank() && java.io.File(track.id).isFile
+        }
         val provider = byId[track.provider] ?: return false
         return provider.playsSignedOut || provider.session.value is SessionState.Connected
     }
@@ -2187,7 +2569,24 @@ class PlaybackCoordinator(
         val leaving = snap?.track
         if (!auto && leaving != null && lent == null && !_settings.value.privateMode) {
             val early = minOf(30_000L, (snap.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE) * 2 / 5)
-            if (snap.positionMs < early) stats.skip(leaving)
+            if (snap.positionMs < early) {
+                stats.skip(leaving)
+                recordingKey(leaving.title, leaving.artist).takeIf { it.isNotEmpty() }?.let { sessionSkippedRecordings += it }
+                Taste.creditsOf(leaving.artist).forEach { credit ->
+                    sessionSkippedArtists[credit] = (sessionSkippedArtists[credit] ?: 0) + 1
+                }
+                consecutiveManualSkips++
+                if (consecutiveManualSkips >= 2 && (queueGenerated || radioFrom != null)) {
+                    forgetKeepPlaying()
+                    findMoreToKeepPlaying()
+                }
+            } else {
+                consecutiveManualSkips = 0
+                Taste.creditsOf(leaving.artist).forEach { sessionSkippedArtists.remove(it) }
+            }
+        } else if (auto && leaving != null) {
+            consecutiveManualSkips = 0
+            Taste.creditsOf(leaving.artist).forEach { sessionSkippedArtists.remove(it) }
         }
         // A sleep timer set to the end of the song stops here: the next song waits, paused at its start.
         if (auto && _sleep.value == SleepTimer.EndOfSong) {
@@ -2210,18 +2609,68 @@ class PlaybackCoordinator(
         if (auto && !failed && _settings.value.repeat == RepeatMode.ONE && _index.value in _queue.value.indices) {
             return begin(_index.value)
         }
-        val next = _index.value + 1
+        val list = _queue.value
+        var next = _index.value + 1
+        // Auto Skip (user's quick dropdown rules) + always-on default queue hygiene.
+        if (auto && !failed && next in list.indices) {
+            val currentTaste = taste()
+            val settingsNow = _settings.value
+            val generated = queueGenerated || radioFrom != null
+            val seeds = listOfNotNull(radioSeedTrack?.artist, leaving?.artist)
+            val likedRecs = if (settingsNow.autoSkip.enabled &&
+                (AutoSkipRule.LIKED in settingsNow.autoSkip.rules || AutoSkipRule.NOT_LIKED in settingsNow.autoSkip.rules)
+            ) {
+                currentLikedRecordings()
+            } else {
+                emptySet()
+            }
+            val sourceFrom = settingsNow.session?.from
+            var skippedCount = 0
+            var lastSkippedTrack: Track? = null
+            var lastReason: String? = null
+            while (next in list.indices && skippedCount < SmartAutoSkip.MAX_CONSECUTIVE_SKIPS) {
+                val candidate = list[next]
+                if (!canPlayInQueue(candidate)) {
+                    next++
+                    continue
+                }
+                val decision = SmartAutoSkip.decide(
+                    track = candidate,
+                    previousTrack = leaving,
+                    taste = currentTaste,
+                    settings = settingsNow,
+                    sessionSkippedArtists = sessionSkippedArtists,
+                    sessionSkippedRecordings = sessionSkippedRecordings,
+                    generatedQueue = generated,
+                    seedArtists = seeds,
+                    likedRecordingKeys = likedRecs,
+                    sourceFrom = sourceFrom,
+                ) ?: break
+                lastSkippedTrack = candidate
+                lastReason = decision.reason
+                skippedCount++
+                next++
+            }
+            if (skippedCount > 0 && lastSkippedTrack != null) {
+                val notice = if (skippedCount == 1) {
+                    "Skipped · ${lastSkippedTrack.title} ($lastReason)"
+                } else {
+                    "Skipped $skippedCount songs ($lastReason)"
+                }
+                confirm(notice)
+            }
+        }
         val blendMs = if (!auto && !failed) shouldBlendSkip() else 0
-        if (next in _queue.value.indices && _queue.value.drop(next).any(::canPlayInQueue)) {
-            if (blendMs > 0 && canBlendTo(_queue.value[next])) {
+        if (next in list.indices && list.drop(next).any(::canPlayInQueue)) {
+            if (blendMs > 0 && canBlendTo(list[next])) {
                 crossfadedKey = leaving?.key
                 crossfadeJob?.cancel()
                 crossfadeJob = scope.launch { crossfadeToIndex(next, blendMs, fromPlan = false) }
                 return crossfadeJob
             }
             return begin(next, skipUnplayable = true)
-        } else if (_settings.value.repeat != RepeatMode.OFF && _queue.value.any(::canPlayInQueue)) {
-            if (blendMs > 0 && canBlendTo(_queue.value.firstOrNull())) {
+        } else if (_settings.value.repeat != RepeatMode.OFF && list.any(::canPlayInQueue)) {
+            if (blendMs > 0 && canBlendTo(list.firstOrNull())) {
                 crossfadedKey = leaving?.key
                 crossfadeJob?.cancel()
                 crossfadeJob = scope.launch { crossfadeToIndex(0, blendMs, fromPlan = false) }
@@ -2547,6 +2996,8 @@ class PlaybackCoordinator(
 
     fun setNowPlayingMusicVideo(on: Boolean) = updateSettings { it.copy(nowPlayingMusicVideo = on) }
 
+    fun setNowPlayingVisualizer(on: Boolean) = updateSettings { it.copy(nowPlayingVisualizer = on) }
+
     fun setNavigationStyle(style: NavigationStyle) = updateSettings { it.copy(navigationStyle = style) }
 
     fun setStageChromeMode(mode: StageChromeMode) = updateSettings { it.copy(stageChromeMode = mode) }
@@ -2792,14 +3243,16 @@ class PlaybackCoordinator(
             limit = 45,
             avoidRecordings = setOf(own),
             avoidKeys = setOf(track.key),
+            seedTracks = listOf(track),
         )
-        val found = if (cloud.size >= 20) {
+        val unheardCloud = cloud.count { !currentTaste.heard(it) }
+        val found = if (cloud.size >= 20 && unheardCloud >= 8) {
             cloud
         } else {
             // The artist and, through their related artists, others like them: a radio, not a discography.
-            val spec = SmartSpec(sources = setOf(SmartSource.Artists), artists = artistsIn(track.artist), size = 50, discovery = 0.6f)
-            val fallback = runCatching { mixEngine.build(spec, currentTaste, avoid = setOf(track.key)) }.getOrDefault(emptyList())
-            (cloud + fallback).distinctBy { recordingKey(it.title, it.artist) }.take(50)
+            val spec = SmartSpec(sources = setOf(SmartSource.Artists), artists = artistsIn(track.artist), size = 50, discovery = 0.7f)
+            val fallback = runCatching { mixEngine.build(spec, currentTaste, avoid = setOf(track.key, own)) }.getOrDefault(emptyList())
+            interleaveCloud(listOf(cloud, fallback), 50)
         }
         val rest = found.filter { recordingKey(it.title, it.artist) != own && it.key != track.key && canPlayNow(it) }
         synchronized(queueLock) {
@@ -2850,7 +3303,8 @@ class PlaybackCoordinator(
         val recentPlayed = list.take(_index.value + 1)
             .filter { currentTaste.skips(it) == 0 }
             .takeLast(RADIO_SEED_SONGS)
-        val seedTracks = (listOfNotNull(radioSeedTrack) + recentPlayed).distinctBy { it.key }.take(RADIO_SEED_SONGS)
+        // Lead with recently played unskipped tracks so long radios evolve instead of repeating seed #1.
+        val seedTracks = (recentPlayed.asReversed() + listOfNotNull(radioSeedTrack)).distinctBy { it.key }.take(RADIO_SEED_SONGS)
         val recent = seedTracks.flatMap { artistsIn(it.artist) }.distinctBy(Taste::artistKey)
         val avoidRec = list.mapTo(HashSet()) { recordingKey(it.title, it.artist) }
         val avoidKeys = list.mapTo(HashSet()) { it.key }
@@ -2862,13 +3316,15 @@ class PlaybackCoordinator(
                 limit = RADIO_REFILL_SONGS,
                 avoidRecordings = avoidRec,
                 avoidKeys = avoidKeys,
+                seedTracks = seedTracks,
             )
-            val found = if (cloud.size >= RADIO_REFILL_SONGS / 2) {
+            val unheardCloud = cloud.count { !currentTaste.heard(it) }
+            val found = if (cloud.size >= RADIO_REFILL_SONGS / 2 && unheardCloud >= RADIO_REFILL_SONGS / 3) {
                 cloud
             } else {
-                val spec = SmartSpec(sources = setOf(SmartSource.Artists), artists = recent, size = RADIO_REFILL_SONGS, discovery = 0.7f)
-                val fallback = runCatching { mixEngine.build(spec, currentTaste, avoid = avoidKeys) }.getOrDefault(emptyList())
-                (cloud + fallback).distinctBy { recordingKey(it.title, it.artist) }.take(RADIO_REFILL_SONGS)
+                val spec = SmartSpec(sources = setOf(SmartSource.Artists), artists = recent, size = RADIO_REFILL_SONGS, discovery = 0.78f)
+                val fallback = runCatching { mixEngine.build(spec, currentTaste, avoid = avoidKeys + avoidRec) }.getOrDefault(emptyList())
+                interleaveCloud(listOf(cloud, fallback), RADIO_REFILL_SONGS)
             }
             val added = synchronized(queueLock) {
                 val now = _queue.value
@@ -2953,6 +3409,79 @@ class PlaybackCoordinator(
         _queue.value = list
         if (current != null) _index.value = list.indexOfFirst { it.key == current.key }
         saveSession()
+        }
+    }
+
+    fun toggleFavouriteArtist(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        val key = Taste.artistKey(clean)
+        val currently = _settings.value.favouriteArtists.any { Taste.artistKey(it) == key }
+        updateSettings { s ->
+            val next = if (currently) {
+                s.favouriteArtists.filterNot { Taste.artistKey(it) == key }
+            } else {
+                (listOf(clean) + s.favouriteArtists.filterNot { Taste.artistKey(it) == key }).take(50)
+            }
+            s.copy(favouriteArtists = next)
+        }
+        confirm(if (currently) "Unfollowed $clean" else "Following $clean")
+        return !currently
+    }
+
+    fun recordRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        updateSettings { s ->
+            val next = (listOf(clean) + s.recentSearches.filterNot { it.equals(clean, ignoreCase = true) }).take(8)
+            if (next == s.recentSearches) s else s.copy(recentSearches = next)
+        }
+    }
+
+    fun clearRecentSearches() {
+        updateSettings { s ->
+            if (s.recentSearches.isEmpty()) s else s.copy(recentSearches = emptyList())
+        }
+    }
+
+    fun clearUpNext() {
+        synchronized(queueLock) {
+            val idx = _index.value
+            val list = _queue.value
+            if (idx < 0 || idx >= list.lastIndex) return
+            val kept = list.take(idx + 1)
+            val droppedKeys = list.drop(idx + 1).mapTo(HashSet()) { it.key }
+            _queue.value = kept
+            unshuffled = unshuffled?.filterNot { it.key in droppedKeys }
+            confirm("Cleared up next")
+            saveSession()
+        }
+    }
+
+    fun shuffleUpNext() {
+        synchronized(queueLock) {
+            val idx = _index.value
+            val list = _queue.value
+            if (idx < 0 || list.size - idx - 1 <= 1) return
+            val head = list.take(idx + 1)
+            val tail = list.drop(idx + 1).shuffled()
+            _queue.value = head + tail
+            confirm("Shuffled up next")
+            saveSession()
+        }
+    }
+
+    fun clearHistory() {
+        synchronized(queueLock) {
+            val idx = _index.value
+            val list = _queue.value
+            if (idx <= 0 || idx !in list.indices) return
+            val droppedKeys = list.take(idx).mapTo(HashSet()) { it.key }
+            _queue.value = list.drop(idx)
+            _index.value = 0
+            unshuffled = unshuffled?.filterNot { it.key in droppedKeys }
+            confirm("Cleared played history")
+            saveSession()
         }
     }
 

@@ -14,7 +14,9 @@ import kotlin.math.roundToInt
 internal actual object GlassBlur {
     actual val supported: Boolean =
         System.getProperty("skiko.renderApi")?.startsWith("SOFTWARE", ignoreCase = true) != true
-    actual val downscale: Float = 1f
+    // Half-res blur (4x fewer shaded pixels): visually identical behind a 30dp Gaussian blur and
+    // dramatically smoother on integrated GPUs and low-end laptops.
+    actual val downscale: Float = 2f
 
     private val lens: RuntimeEffect? by lazy {
         runCatching { RuntimeEffect.makeForShader(LensShader) }

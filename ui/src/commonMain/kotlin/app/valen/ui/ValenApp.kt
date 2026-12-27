@@ -98,6 +98,10 @@ import app.valen.ui.components.PageMemory
 import app.valen.ui.components.SidebarPlaylist
 import app.valen.ui.menu.LocalSongMenu
 import app.valen.ui.menu.LocalPlaylistMenu
+import app.valen.ui.menu.AutoSkipButton
+import app.valen.ui.menu.AutoSkipMenuHost
+import app.valen.ui.menu.AutoSkipMenuState
+import app.valen.ui.menu.LocalAutoSkipMenu
 import app.valen.ui.menu.LocalProviderPicker
 import app.valen.ui.menu.PlaylistMenuHost
 import app.valen.ui.menu.PlaylistMenuState
@@ -254,11 +258,31 @@ fun ValenApp(
     keys: KeyShortcuts? = null,
     /** Post-update "What's new" showcase state; can be opened manually from Settings or captures. */
     whatsNew: app.valen.ui.update.WhatsNewState = remember { app.valen.ui.update.WhatsNewState() },
+    /** Synced devices remote control sheet state; captures can open it directly. */
+    syncRemote: app.valen.ui.sync.SyncRemoteSheetState = remember { app.valen.ui.sync.SyncRemoteSheetState() },
     /** Suppresses automatic post-update "What's new" modal (used by normal screenshot captures). */
     suppressWhatsNew: Boolean = false,
+    /** Whether the desktop Picture-in-Picture mini player window is currently open. */
+    miniPlayerOpen: Boolean = false,
+    /** Toggles the desktop Picture-in-Picture mini player window; null on platforms without one. */
+    onToggleMiniPlayer: (() -> Unit)? = null,
 ) {
     ValenTheme(reducedMotion = systemReducedMotion()) {
-        val scope = rememberCoroutineScope()
+        val scope = rememberCoroutineScope {
+            kotlinx.coroutines.CoroutineExceptionHandler { _, err ->
+                System.err.println("valen-ui: uncaught coroutine error: ${err::class.simpleName}: ${err.message}")
+                err.printStackTrace()
+            }
+        }
+        LaunchedEffect(coordinator, playlists) {
+            coordinator.setLikedRecordingsProvider {
+                playlists.library.playlists.value
+                    .firstOrNull { it.isLiked }
+                    ?.tracks
+                    ?.mapNotNullTo(HashSet()) { app.valen.core.recordingKey(it.title, it.artist).ifEmpty { null } }
+                    .orEmpty()
+            }
+        }
         val nav = remember(startRoute) { Nav(Route.from(startRoute)) }
         val search = remember(startQuery) { SearchState(startQuery.orEmpty()) }
         val playingArtFlow = remember(coordinator) {
@@ -324,26 +348,39 @@ fun ValenApp(
         LaunchedEffect(openKillOnStart) {
             if (openKillOnStart) spotifyKillSheet.show()
         }
-        if (keys != null) KeyCommands(keys, coordinator, playlists, nav, search, browser, keysShown, dismissNavOverlay, spotifyKillSheet, scope)
+        if (keys != null) KeyCommands(keys, coordinator, playlists, nav, search, browser, keysShown, dismissNavOverlay, spotifyKillSheet, onToggleMiniPlayer, scope)
         val focusManager = LocalFocusManager.current
         // Where every page was left (above the width switch, so a resize keeps it too): [pageMemory].
+        val haptics = app.valen.ui.util.rememberPlatformHaptics()
+        val lowEnd = app.valen.ui.util.rememberLowEndDevice()
+        val effectiveReduced = LocalReducedMotion.current || motionSpeed == 0f
+        val effectiveElementBlur = elementBlur && !lowEnd
         CompositionLocalProvider(
             LocalAppScope provides scope,
+            app.valen.ui.util.LocalHaptics provides haptics,
+            LocalReducedMotion provides effectiveReduced,
+            app.valen.ui.theme.LocalLowEndDevice provides lowEnd,
             app.valen.ui.theme.LocalMotionSpeed provides motionSpeed,
-            app.valen.ui.theme.LocalElementBlur provides elementBlur,
+            app.valen.ui.theme.LocalElementBlur provides effectiveElementBlur,
             LocalPlayingTones provides tones,
             LocalHomeFeed provides homeFeed,
             LocalPageMemory provides pageMemory,
             LocalSongMenu provides songMenu,
             LocalPlaylistMenu provides playlistMenu,
             LocalProviderPicker provides remember { ProviderPickerState() },
+            LocalAutoSkipMenu provides remember { AutoSkipMenuState() },
             LocalBrowser provides browser,
             LocalRecap provides recap,
             app.valen.ui.update.LocalUpdateSheet provides remember { app.valen.ui.update.UpdateSheetState() },
+            app.valen.ui.sync.LocalSyncRemoteSheet provides syncRemote,
+            app.valen.ui.sync.LocalSyncScanner provides remember { app.valen.ui.sync.SyncScannerState() },
             app.valen.ui.components.LocalSpotifyKillSheet provides spotifyKillSheet,
             app.valen.ui.update.LocalWhatsNew provides whatsNew,
             app.valen.ui.components.LocalWarm provides remember(coordinator) { { t: app.valen.core.Track -> coordinator.warm(t) } },
             app.valen.ui.components.LocalFlights provides remember { app.valen.ui.components.Flights() },
+            app.valen.ui.components.LocalMiniPlayer provides remember(miniPlayerOpen, onToggleMiniPlayer) {
+                onToggleMiniPlayer?.let { app.valen.ui.components.MiniPlayerHost(miniPlayerOpen, it) }
+            },
         ) {
             if (onboarded) {
                 app.valen.ui.screens.SyncHomeFeed(coordinator)
@@ -360,9 +397,12 @@ fun ValenApp(
                     .noteReach(),
             ) {
                 if (onboarded) {
+                    // Require sufficient height (>= 500dp) for WideApp so rotating a phone to
+                    // landscape keeps PhoneApp mounted instead of tearing down the whole tree.
+                    val tallEnoughForWide = maxHeight >= 500.dp
                     when {
-                        maxWidth >= Layout.wideFrom -> WideApp(coordinator, playlists, nav, search, rail = false, dismissNavOverlay = dismissNavOverlay)
-                        maxWidth >= Layout.railFrom -> WideApp(coordinator, playlists, nav, search, rail = true, dismissNavOverlay = dismissNavOverlay)
+                        tallEnoughForWide && maxWidth >= Layout.wideFrom -> WideApp(coordinator, playlists, nav, search, rail = false, dismissNavOverlay = dismissNavOverlay)
+                        tallEnoughForWide && maxWidth >= Layout.railFrom -> WideApp(coordinator, playlists, nav, search, rail = true, dismissNavOverlay = dismissNavOverlay)
                         else -> PhoneApp(coordinator, playlists, nav, search)
                     }
                 }
@@ -418,11 +458,12 @@ private fun KeyCommands(
     keysShown: MutableState<Boolean>,
     dismissNavOverlay: MutableState<(() -> Boolean)?>,
     spotifyKillSheet: app.valen.ui.components.SpotifyKillSheetState,
+    onToggleMiniPlayer: (() -> Unit)?,
     scope: CoroutineScope,
 ) {
     val focus = LocalFocusManager.current
     val steps = remember(coordinator, scope) { KeySteps(coordinator, scope) }
-    DisposableEffect(keys, coordinator, nav, search, browser, steps, focus, dismissNavOverlay, spotifyKillSheet) {
+    DisposableEffect(keys, coordinator, nav, search, browser, steps, focus, dismissNavOverlay, spotifyKillSheet, onToggleMiniPlayer) {
         keys.perform = perform@{ shortcut ->
             val settings = coordinator.settings.value
             // The welcome has the keyboard to itself: it asks for a name.
@@ -489,6 +530,10 @@ private fun KeyCommands(
                 Shortcut.Lyrics -> coordinator.setLyricsShown(!coordinator.settings.value.lyrics)
                 Shortcut.Sound -> if (nav.top == Route.Sound) nav.close(Route.Sound) else nav.open(Route.Sound)
                 Shortcut.Playlists -> nav.open(Route.Playlists)
+                Shortcut.MiniPlayer -> {
+                    val toggle = onToggleMiniPlayer ?: return@perform false
+                    toggle()
+                }
                 Shortcut.TabHome -> nav.open(Route.Home)
                 Shortcut.TabSearch -> {
                     nav.open(Route.Search)
@@ -528,6 +573,7 @@ private data class WideChromeSettings(
     val privateMode: Boolean,
     val navigationStyle: NavigationStyle,
     val stageChromeMode: StageChromeMode,
+    val nowPlayingStyle: app.valen.core.NowPlayingStyle,
     val navShowQuickSearch: Boolean,
     val navShowPlaylists: Boolean,
 )
@@ -538,6 +584,7 @@ private fun app.valen.core.AppSettings.wideChromeSlice() = WideChromeSettings(
     privateMode = privateMode,
     navigationStyle = navigationStyle,
     stageChromeMode = stageChromeMode,
+    nowPlayingStyle = nowPlayingStyle,
     navShowQuickSearch = navShowQuickSearch,
     navShowPlaylists = navShowPlaylists,
 )
@@ -554,9 +601,14 @@ private fun WideApp(
 ) {
     val scope = LocalAppScope.current
     val browser = LocalBrowser.current
-    val hasTrack by remember(coordinator) {
+    val hasLocalTrack by remember(coordinator) {
         coordinator.nowPlaying.map { it?.track != null }.distinctUntilChanged()
     }.collectAsState(coordinator.nowPlaying.value?.track != null)
+    val hasRemoteTrack by remember(coordinator) {
+        coordinator.sync?.activeRemote?.map { it?.track != null }?.distinctUntilChanged()
+            ?: kotlinx.coroutines.flow.flowOf(false)
+    }.collectAsState(coordinator.sync?.activeRemote?.value?.track != null)
+    val hasTrack = hasLocalTrack || hasRemoteTrack
     val chromeSettingsFlow = remember(coordinator) {
         coordinator.settings.map { it.wideChromeSlice() }.distinctUntilChanged()
     }
@@ -828,6 +880,7 @@ private fun WideApp(
                         activePlaylistKey = activePlaylistKey,
                         onOpenPlaylist = navModel.onOpenPlaylist,
                         condensed = rail,
+                        syncSlot = { app.valen.ui.sync.SyncDevicesIconButton(coordinator) },
                         modifier = Modifier.padding(
                             start = Layout.chromeInset,
                             top = Layout.chromeInset,
@@ -908,6 +961,7 @@ private fun WideApp(
             }
 
             NavigationStyle.UNIFIED_DOCK -> {
+                val roomStageActive = onStage && chromeSettings.nowPlayingStyle == app.valen.core.NowPlayingStyle.ROOM
                 AnimatedVisibility(
                     visible = showMainNav,
                     enter = fadeIn(Motion.fade()) + slideInVertically(Motion.liquid()) { it },
@@ -919,6 +973,7 @@ private fun WideApp(
                         crate = crate,
                         docked = docked,
                         onStage = onStage,
+                        alignEnd = roomStageActive,
                         playerContent = {
                             WidePlayerDock(
                                 coordinator = coordinator,
@@ -978,6 +1033,13 @@ private fun WideApp(
             bottom = chrome.bottom,
             modifier = Modifier.fillMaxSize(),
         )
+        AutoSkipMenuHost(
+            coordinator = coordinator,
+            compact = false,
+            start = chrome.start,
+            bottom = chrome.bottom,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // A new release: by itself once it is ready, or from Settings → About.
         app.valen.ui.update.UpdateSheetHost(
@@ -1007,6 +1069,28 @@ private fun WideApp(
             bottom = chrome.bottom,
             modifier = Modifier.fillMaxSize(),
         )
+        val wideMemory = LocalPageMemory.current
+        val openSyncSettings = {
+            wideMemory.value<String?>("settings:part", null).value = "Sync"
+            nav.open(Route.Settings)
+        }
+        app.valen.ui.sync.SyncRemoteSheetHost(
+            coordinator = coordinator,
+            playlists = playlists,
+            compact = false,
+            onOpenSyncSettings = openSyncSettings,
+            start = chrome.start,
+            bottom = chrome.bottom,
+            modifier = Modifier.fillMaxSize(),
+        )
+        coordinator.sync?.let { syncEngine ->
+            val scanner = app.valen.ui.sync.LocalSyncScanner.current
+            app.valen.ui.sync.SyncScannerHost(
+                sync = syncEngine,
+                visible = scanner.open,
+                onDismiss = { scanner.close() },
+            )
+        }
 
         NoticeBanner(
             coordinator = coordinator,
@@ -1029,52 +1113,113 @@ private fun WidePlayerDock(
     nav: Nav,
 ) {
     val scope = LocalAppScope.current
-    val snapshot by coordinator.nowPlaying.collectAsState()
+    val unified = app.valen.ui.sync.rememberUnifiedBarState(coordinator)
     val position = rememberPosition(coordinator)
     val settings by remember(coordinator) {
         coordinator.settings.map { it.wideSlice() }.distinctUntilChanged()
     }.collectAsState(coordinator.settings.value.wideSlice())
     val queueSize = remember(coordinator) { coordinator.queue.map { it.size }.distinctUntilChanged() }
         .collectAsState(coordinator.queue.value.size)
-    val shown = rememberLast(snapshot?.track) ?: return
+    val shown = rememberLast(unified.track) ?: return
     val liked by remember(playlists, shown.key) {
         playlists.library.playlists.map { list ->
             list.firstOrNull { it.isLiked }?.tracks?.any { it.key == shown.key } == true
         }.distinctUntilChanged()
-    }.collectAsState(playlists.library.playlists.value.firstOrNull { it.isLiked }?.tracks?.any { it.key == shown.key } == true)
+    }.collectAsState(
+        remember(playlists, shown.key) {
+            playlists.library.playlists.value.firstOrNull { it.isLiked }?.tracks?.any { it.key == shown.key } == true
+        },
+    )
     val sound by coordinator.sound.collectAsState()
     val soundSupported = coordinator.effectSupport(shown) !is EffectSupport.None
     val soundActive = soundSupported && sound.on && !sound.isFlat
+    val sync = coordinator.sync
+    val syncSheet = app.valen.ui.sync.LocalSyncRemoteSheet.current
+    val syncPeersFlow = remember(sync) { sync?.peers ?: kotlinx.coroutines.flow.flowOf(emptyList()) }
+    val syncPeers by syncPeersFlow.collectAsState(initial = sync?.peers?.value ?: emptyList())
+    val syncRemote = unified.remote
+    val isRemote = syncRemote != null && sync != null
+    val hasConnectedSync = syncPeers.any { it.connected }
+    // Single PlayerBar call site so switching between local and synced-peer playback updates
+    // props in place instead of tearing down and recreating GlassSurface/animations.
     PlayerBar(
         track = shown,
-        isPlaying = snapshot?.isPlaying == true,
-        isBuffering = snapshot?.isBuffering == true,
-        canSkipPrevious = snapshot?.canSkip != false,
-        canSkipNext = snapshot?.canSkip != false,
-        positionMs = { position.value },
-        durationMs = snapshot?.durationMs ?: shown.durationMs,
-        volume = settings.volume,
+        isPlaying = unified.isPlaying,
+        isBuffering = unified.isBuffering,
+        canSkipPrevious = unified.canSkipPrevious,
+        canSkipNext = unified.canSkipNext,
+        positionMs = { if (isRemote) unified.remotePositionMs else position.value },
+        durationMs = unified.durationMs,
+        volume = if (isRemote) syncRemote!!.volume else settings.volume,
         tones = ArtworkPalette.tones(shown.artworkUrl),
-        onOpen = { nav.open(Route.NowPlaying) },
-        onPrevious = { scope.launch { coordinator.previous() } },
-        onToggle = { scope.launch { coordinator.toggle() } },
-        onNext = { scope.launch { coordinator.next() } },
-        onSeek = { pos -> scope.launch { coordinator.seek(pos) } },
-        onVolume = { value -> scope.launch { coordinator.setVolume(value) } },
-        onQueue = { nav.open(Route.Queue) },
-        queueSize = { queueSize.value },
+        onOpen = { if (isRemote) syncSheet.show(syncRemote!!.deviceId) else nav.open(Route.NowPlaying) },
+        onPrevious = {
+            scope.launch {
+                if (isRemote) sync!!.sendCommand(syncRemote!!.deviceId, app.valen.core.RemoteCommand.Previous)
+                else coordinator.previous()
+            }
+        },
+        onToggle = {
+            scope.launch {
+                if (isRemote) sync!!.sendCommand(syncRemote!!.deviceId, app.valen.core.RemoteCommand.Toggle)
+                else coordinator.toggle()
+            }
+        },
+        onNext = {
+            scope.launch {
+                if (isRemote) sync!!.sendCommand(syncRemote!!.deviceId, app.valen.core.RemoteCommand.Next)
+                else coordinator.next()
+            }
+        },
+        onSeek = { pos ->
+            scope.launch {
+                if (isRemote) sync!!.sendCommand(syncRemote!!.deviceId, app.valen.core.RemoteCommand.Seek(pos))
+                else coordinator.seek(pos)
+            }
+        },
+        onVolume = { value ->
+            scope.launch {
+                if (isRemote) sync!!.sendCommand(syncRemote!!.deviceId, app.valen.core.RemoteCommand.SetVolume(value))
+                else coordinator.setVolume(value)
+            }
+        },
+        onQueue = { if (isRemote) syncSheet.show(syncRemote!!.deviceId) else nav.open(Route.Queue) },
+        queueSize = { if (isRemote) syncRemote!!.queue.size else queueSize.value },
         liked = liked,
         onToggleLike = { scope.launch { playlists.library.toggleLiked(shown) } },
-        lyricsOn = settings.lyrics,
-        onLyrics = { coordinator.setLyricsShown(true); nav.open(Route.NowPlaying) },
-        soundActive = soundActive,
-        soundSupported = soundSupported,
-        onSound = { if (route == Route.Sound) nav.close(Route.Sound) else nav.open(Route.Sound) },
+        lyricsOn = if (isRemote) false else settings.lyrics,
+        onLyrics = if (isRemote) null else ({
+            if (route == Route.NowPlaying) {
+                coordinator.setLyricsShown(!settings.lyrics)
+            } else {
+                coordinator.setLyricsShown(true)
+                nav.open(Route.NowPlaying)
+            }
+        }),
+        soundActive = if (isRemote) false else soundActive,
+        soundSupported = if (isRemote) false else soundSupported,
+        onSound = if (isRemote) null else ({ if (route == Route.Sound) nav.close(Route.Sound) else nav.open(Route.Sound) }),
+        miniPlayerOpen = if (isRemote) false else app.valen.ui.components.LocalMiniPlayer.current?.open == true,
+        onMiniPlayer = if (isRemote) null else app.valen.ui.components.LocalMiniPlayer.current?.toggle,
+        syncRemotePlaying = isRemote,
+        onSyncRemote = when {
+            isRemote -> ({ syncSheet.show(syncRemote!!.deviceId) })
+            hasConnectedSync -> ({ syncSheet.show() })
+            else -> null
+        },
+        detailOverride = if (isRemote) "${syncRemote!!.deviceName}  ·  ${shown.artist}" else null,
+        autoSkipSlot = if (isRemote) null else ({ AutoSkipButton(coordinator = coordinator, currentTrack = shown) }),
         modes = PlayModes(
-            shuffle = settings.shuffle,
-            repeat = settings.repeat,
-            onShuffle = { coordinator.setShuffle(!settings.shuffle) },
-            onRepeat = { coordinator.cycleRepeat() },
+            shuffle = if (isRemote) syncRemote!!.shuffle else settings.shuffle,
+            repeat = if (isRemote) syncRemote!!.repeat else settings.repeat,
+            onShuffle = {
+                if (isRemote) scope.launch { sync!!.sendCommand(syncRemote!!.deviceId, app.valen.core.RemoteCommand.SetShuffle(!syncRemote.shuffle)) }
+                else coordinator.setShuffle(!settings.shuffle)
+            },
+            onRepeat = {
+                if (isRemote) scope.launch { sync!!.sendCommand(syncRemote!!.deviceId, app.valen.core.RemoteCommand.CycleRepeat) }
+                else coordinator.cycleRepeat()
+            },
         ),
     )
 }
@@ -1098,9 +1243,14 @@ private fun PhoneApp(
     nav: Nav,
     search: SearchState,
 ) {
-    val hasTrack by remember(coordinator) {
+    val hasLocalTrack by remember(coordinator) {
         coordinator.nowPlaying.map { it?.track != null }.distinctUntilChanged()
     }.collectAsState(coordinator.nowPlaying.value?.track != null)
+    val hasRemoteTrack by remember(coordinator) {
+        coordinator.sync?.activeRemote?.map { it?.track != null }?.distinctUntilChanged()
+            ?: kotlinx.coroutines.flow.flowOf(false)
+    }.collectAsState(coordinator.sync?.activeRemote?.value?.track != null)
+    val hasTrack = hasLocalTrack || hasRemoteTrack
 
     val bars = Layout.bottomNavHeight + Layout.chromeInset +
         (if (hasTrack) Layout.islandPlayerHeight + Layout.islandSeamHeight else 0.dp)
@@ -1143,9 +1293,21 @@ private fun PhoneApp(
         }
 
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
+        var openId by rememberPageValue<String?>("playlists.open", null)
+        var openRef by rememberPageValue<PlaylistRef?>("playlists.openRef", null)
         PhoneIsland(
             current = nav.top,
             onNavigate = nav::open,
+            onRetap = { retapped ->
+                when (retapped) {
+                    Route.Search -> search.focusAsk++
+                    Route.Playlists -> {
+                        openId = null
+                        openRef = null
+                    }
+                    else -> Unit
+                }
+            },
             coordinator = coordinator,
             playlists = playlists,
             modifier = Modifier
@@ -1187,6 +1349,8 @@ private fun PhoneApp(
                     coordinator = coordinator,
                     onBrowse = { nav.open(Route.Search) },
                     onClose = { nav.close(Route.Queue) },
+                    playlists = playlists,
+                    onOpenStage = { nav.open(Route.NowPlaying) },
                 )
             }
             FullScreenSheet(
@@ -1234,10 +1398,30 @@ private fun PhoneApp(
         SongMenuHost(coordinator = coordinator, playlists = playlists, onSound = { nav.open(Route.Sound) }, compact = true, modifier = Modifier.fillMaxSize())
         AppPlaylistMenuHost(coordinator = coordinator, playlists = playlists, nav = nav, compact = true, modifier = Modifier.fillMaxSize())
         ProviderPickerHost(compact = true, modifier = Modifier.fillMaxSize())
+        AutoSkipMenuHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.update.UpdateSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.update.WhatsNewHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.signin.SignInSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
         app.valen.ui.components.SpotifyKillSheetHost(coordinator = coordinator, compact = true, modifier = Modifier.fillMaxSize())
+        val phoneMemory = LocalPageMemory.current
+        app.valen.ui.sync.SyncRemoteSheetHost(
+            coordinator = coordinator,
+            playlists = playlists,
+            compact = true,
+            onOpenSyncSettings = {
+                phoneMemory.value<String?>("settings:part", null).value = "Sync"
+                nav.open(Route.Settings)
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        coordinator.sync?.let { syncEngine ->
+            val scanner = app.valen.ui.sync.LocalSyncScanner.current
+            app.valen.ui.sync.SyncScannerHost(
+                sync = syncEngine,
+                visible = scanner.open,
+                onDismiss = { scanner.close() },
+            )
+        }
     }
 }
 
@@ -1253,47 +1437,65 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
     val reduced = LocalReducedMotion.current
     val compact = LocalChrome.current.compact
     val pourSpec = if (compact) tween<Float>(Motion.CompactPourMs, easing = Motion.Pour) else Motion.pour()
-    var pours by remember { mutableIntStateOf(0) }
+    val pours = remember { IntArray(1) }
+    val zCounter = remember { IntArray(1) }
     AnimatedContent(
         targetState = route,
         transitionSpec = {
+            val z = (++zCounter[0]).toFloat()
             if (reduced) {
-                fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+                androidx.compose.animation.ContentTransform(
+                    targetContentEnter = fadeIn(Motion.fade()),
+                    initialContentExit = fadeOut(Motion.fade()),
+                    targetContentZIndex = z,
+                )
             } else {
                 // The new page shows at once and is revealed by the pour below; the old one waits
-                // underneath until the paint has covered it.
-                fadeIn(tween(1)) togetherWith
-                    (scaleOut(pourSpec, targetScale = Motion.PouredOverScale) +
-                        fadeOut(pourSpec, targetAlpha = Motion.PouredOverAlpha))
+                // underneath until the paint has covered it, darkened by a scrim instead of alpha
+                // transparency so earlier pages never bleed through during rapid tab switches.
+                androidx.compose.animation.ContentTransform(
+                    targetContentEnter = fadeIn(tween(1)),
+                    initialContentExit = scaleOut(pourSpec, targetScale = Motion.PouredOverScale),
+                    targetContentZIndex = z,
+                )
             }
         },
         modifier = Modifier.fillMaxSize(),
         label = "pages",
     ) { shown ->
-        val first = remember { pours == 0 }
-        val seed = remember { ++pours }
-        // A page that was still arriving when another took its place rewinds the same arrival as it
-        // leaves (the same tool, the same curve), so two half-arrived pages never sit painted over
-        // one another; one that had settled stays painted under the new paint.
-        val arrived = remember { mutableStateOf(false) }
-        app.valen.ui.theme.HighRefreshWhile { !arrived.value && !reduced && !first }
+        val first = remember { pours[0] == 0 }
+        val seed = remember { ++pours[0] }
+        val skipArrival = reduced || first
+        val arrived = remember { mutableStateOf(skipArrival) }
+        app.valen.ui.theme.HighRefreshWhile { !arrived.value && !skipArrival }
         val pourState = transition.animateFloat(
             transitionSpec = { if (reduced) Motion.fade() else pourSpec },
             label = "pour",
         ) { state ->
             when {
-                reduced || first -> 1f
+                skipArrival -> 1f
                 state == EnterExitState.PreEnter -> 0f
-                state == EnterExitState.PostExit && !arrived.value -> 0f
+                // Never rewind an exiting page back to 0f: peeling an interrupted page open
+                // exposed the previous screen underneath.
                 else -> 1f
             }
+        }
+        val dimState = transition.animateFloat(
+            transitionSpec = { if (reduced) Motion.fade() else pourSpec },
+            label = "dim",
+        ) { state ->
+            if (!reduced && state == EnterExitState.PostExit) 1f else 0f
         }
         // Observed via snapshotFlow instead of reading pourState.value in composition: reading an
         // animated float in the AnimatedContent body recomposed BOTH the entering and exiting
         // screens on every single frame of the transition.
-        LaunchedEffect(transition) {
-            snapshotFlow { pourState.value >= 1f }.first { it }
-            arrived.value = true
+        LaunchedEffect(transition, skipArrival) {
+            if (skipArrival) {
+                arrived.value = true
+            } else {
+                snapshotFlow { pourState.value >= 1f }.first { it }
+                arrived.value = true
+            }
         }
         val entrance = rememberPageEntrance(shown)
         val paint = LocalPlayingTones.current.bright
@@ -1308,25 +1510,30 @@ private fun Pages(route: Route, content: @Composable (Route) -> Unit) {
                 modifier = Modifier
                     .fillMaxSize()
                     .onGloballyPositioned { at.value = it.positionInRoot() }
-                    .arriving(arrival, active = !first && !reduced, seed = seed) { pourState.value }
+                    .arriving(arrival, active = !skipArrival, seed = seed) { pourState.value }
                     .drawWithContent {
                         val p = pourState.value
-                        if (p >= 1f) {
+                        val dim = dimState.value
+                        if (skipArrival || p >= 1f) {
+                            drawRect(ValenColors.Background)
                             drawContent()
-                            return@drawWithContent
+                        } else {
+                            // The page's own spot is about where its title is, at the top of its column.
+                            val origin = Offset(chrome.start.toPx() + chrome.gutter.toPx() + 60.dp.toPx(), chrome.top.toPx() + 90.dp.toPx())
+                            drawArrival(
+                                arrival = arrival,
+                                progress = p,
+                                seed = seed,
+                                paint = paint,
+                                origin = origin,
+                                reach = reached?.let { it - at.value },
+                                buffers = buffers,
+                                fastClip = chrome.compact || isAndroid,
+                            )
                         }
-                        // The page's own spot is about where its title is, at the top of its column.
-                        val origin = Offset(chrome.start.toPx() + chrome.gutter.toPx() + 60.dp.toPx(), chrome.top.toPx() + 90.dp.toPx())
-                        drawArrival(
-                            arrival = arrival,
-                            progress = p,
-                            seed = seed,
-                            paint = paint,
-                            origin = origin,
-                            reach = reached?.let { it - at.value },
-                            buffers = buffers,
-                            fastClip = chrome.compact,
-                        )
+                        if (dim > 0.001f && (skipArrival || p > 0f)) {
+                            drawRect(ValenColors.Background.copy(alpha = (1f - Motion.PouredOverAlpha) * dim))
+                        }
                     },
             ) {
                 content(shown)
@@ -1348,13 +1555,14 @@ private fun Wall(backdrop: Backdrop, content: @Composable BoxScope.() -> Unit) {
     val visible = LocalWallVisible.current
     val reduced = LocalReducedMotion.current
     val blurOn = app.valen.ui.theme.LocalElementBlur.current
+    val lowEnd = app.valen.ui.theme.LocalLowEndDevice.current
     val recordBackdrop = visible && app.valen.ui.components.GlassBlur.supported && !reduced && blurOn
     Box(
         modifier = Modifier
             .fillMaxSize()
             .then(if (recordBackdrop) Modifier.backdropSource(backdrop) else Modifier)
             .background(ValenColors.Background)
-            .wallGrain(),
+            .then(if (!isAndroid && !lowEnd && blurOn) Modifier.wallGrain() else Modifier),
         content = content,
     )
 }
@@ -1382,11 +1590,17 @@ private fun Screen(
             manager = playlists,
             onClose = onClose ?: { onRoute(Route.Playlists) },
         )
-        Route.Search -> SearchScreen(
-            coordinator = coordinator,
-            state = search,
-            onOpenSettings = { onRoute(Route.Settings) },
-        )
+        Route.Search -> {
+            val memory = LocalPageMemory.current
+            SearchScreen(
+                coordinator = coordinator,
+                state = search,
+                onOpenSettings = {
+                    memory.value<String?>("settings:part", null).value = "Services"
+                    onRoute(Route.Settings)
+                },
+            )
+        }
         Route.NowPlaying -> NowPlayingScreen(
             coordinator = coordinator,
             onOpenQueue = { onRoute(Route.Queue) },
@@ -1399,6 +1613,8 @@ private fun Screen(
             coordinator = coordinator,
             onBrowse = { onRoute(Route.Search) },
             onClose = onClose,
+            playlists = playlists,
+            onOpenStage = { onRoute(Route.NowPlaying) },
         )
         Route.Settings -> SettingsScreen(
             coordinator = coordinator,
@@ -1410,7 +1626,7 @@ private fun Screen(
         Route.About -> AboutScreen(version = coordinator.version)
         Route.Artist -> BrowseScreen(coordinator = coordinator, playlists = playlists)
         Route.Sound -> SoundScreen(coordinator = coordinator, playlists = playlists, onClose = onClose ?: { onRoute(Route.NowPlaying) })
-        Route.Profile -> ProfileScreen(coordinator = coordinator)
+        Route.Profile -> ProfileScreen(coordinator = coordinator, onOpenSettings = { onRoute(Route.Settings) })
         Route.Mix -> MixScreen(
             coordinator = coordinator,
             manager = playlists,
@@ -1549,6 +1765,7 @@ private fun WideSidebar(
             }
         },
         condensed = condensed,
+        syncSlot = { app.valen.ui.sync.SyncDevicesIconButton(coordinator) },
         modifier = modifier,
     )
 }
@@ -1557,14 +1774,17 @@ private fun WideSidebar(
 private fun PhoneIsland(
     current: Route,
     onNavigate: (Route) -> Unit,
+    onRetap: (Route) -> Unit,
     coordinator: PlaybackCoordinator,
     playlists: PlaylistManager,
     modifier: Modifier = Modifier,
 ) {
     val scope = LocalAppScope.current
-    val snapshot by coordinator.nowPlaying.collectAsState()
+    val unified = app.valen.ui.sync.rememberUnifiedBarState(coordinator)
     val position = rememberPosition(coordinator)
-    val track = snapshot?.track
+    val sync = coordinator.sync
+    val syncSheet = app.valen.ui.sync.LocalSyncRemoteSheet.current
+    val track = unified.track
     val trackKey = track?.key
     val liked by remember(playlists, trackKey) {
         if (trackKey == null) kotlinx.coroutines.flow.flowOf(false)
@@ -1572,25 +1792,51 @@ private fun PhoneIsland(
             list.firstOrNull { it.isLiked }?.tracks?.any { it.key == trackKey } == true
         }.distinctUntilChanged()
     }.collectAsState(
-        trackKey != null && playlists.library.playlists.value.firstOrNull { it.isLiked }?.tracks?.any { it.key == trackKey } == true,
+        remember(playlists, trackKey) {
+            trackKey != null && playlists.library.playlists.value.firstOrNull { it.isLiked }?.tracks?.any { it.key == trackKey } == true
+        },
     )
-    val canSkipPrevious = snapshot?.canSkip != false
+    val remote = unified.remote
+    val isRemote = remote != null && sync != null && track != null
+    // Single BottomIsland call site so local <-> remote transitions never tear down GlassSurface,
+    // AndroidGlassEffect shaders, Animatables, or active touch/swipe gestures.
     BottomIsland(
         current = current,
         onNavigate = onNavigate,
         track = track,
-        isPlaying = snapshot?.isPlaying == true,
-        isBuffering = snapshot?.isBuffering == true,
-        canSkipNext = snapshot?.canSkip != false,
+        isPlaying = unified.isPlaying,
+        isBuffering = unified.isBuffering,
+        canSkipNext = unified.canSkipNext,
         liked = liked,
-        positionMs = { position.value },
-        durationMs = snapshot?.durationMs ?: track?.durationMs ?: 0L,
+        positionMs = { if (isRemote) unified.remotePositionMs else position.value },
+        durationMs = unified.durationMs,
         tones = track?.let { ArtworkPalette.tones(it.artworkUrl) },
-        onOpen = { onNavigate(Route.NowPlaying) },
-        onToggle = { scope.launch { coordinator.toggle() } },
-        onNext = { scope.launch { coordinator.next() } },
+        onOpen = { if (isRemote) syncSheet.show(remote!!.deviceId) else onNavigate(Route.NowPlaying) },
+        onToggle = {
+            scope.launch {
+                if (isRemote) sync!!.sendCommand(remote!!.deviceId, app.valen.core.RemoteCommand.Toggle)
+                else coordinator.toggle()
+            }
+        },
+        onNext = {
+            scope.launch {
+                if (isRemote) sync!!.sendCommand(remote!!.deviceId, app.valen.core.RemoteCommand.Next)
+                else coordinator.next()
+            }
+        },
         onToggleLike = { track?.let { t -> scope.launch { playlists.library.toggleLiked(t) } } },
-        onPrevious = if (canSkipPrevious) ({ scope.launch { coordinator.previous() } }) else null,
+        onPrevious = if (unified.canSkipPrevious) {
+            {
+                scope.launch {
+                    if (isRemote) sync!!.sendCommand(remote!!.deviceId, app.valen.core.RemoteCommand.Previous)
+                    else coordinator.previous()
+                }
+            }
+        } else {
+            null
+        },
+        onRetap = onRetap,
+        detailOverride = if (isRemote) "${remote!!.deviceName} · ${track!!.artist}" else null,
         modifier = modifier,
     )
 }

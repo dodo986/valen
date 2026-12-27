@@ -37,7 +37,7 @@ android {
             applicationIdSuffix = customAppIdSuffix
         }
         manifestPlaceholders["appName"] = customAppName.ifEmpty { "@string/app_name" }
-        minSdk = 29
+        minSdk = 26
         targetSdk = 36
         versionCode = rootProject.extra["valenVersionCode"] as Int
         versionName = rootProject.extra["valenVersion"] as String
@@ -97,6 +97,7 @@ dependencies {
     implementation(project(":providers:native"))
     implementation(project(":providers:lyrics"))
     implementation(project(":libs:update"))
+    implementation(project(":libs:sync"))
     implementation(project(":host:android"))
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.compose.ui:ui")

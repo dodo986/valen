@@ -18,12 +18,18 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class NativeEngineValenTest {
 
-    private class FakeHttp(var stateMachineJson: String) : Http {
+    private class FakeHttp(
+        var stateMachineJson: String,
+        var melodyStatus: Int = 200,
+    ) : Http {
         val requests = CopyOnWriteArrayList<HttpRequest>()
 
         override suspend fun request(request: HttpRequest): HttpResponse {
             requests += request
             val url = request.url
+            if ("/melody/" in url && melodyStatus != 200) {
+                return HttpResponse(melodyStatus, emptyMap(), """{"error":"bad_request"}""".encodeToByteArray())
+            }
             val body = when {
                 "apresolve.spotify.com" in url ->
                     """{"dealer-g2":["dealer.spotify.com:443"],"spclient":["spclient.wg.spotify.com:443"]}"""
@@ -206,6 +212,59 @@ class NativeEngineValenTest {
 
                     assertTrue(player.loaded.isEmpty())
                     assertFalse(events.any { it is EngineEvent.TrackLoading })
+                    collector.cancel()
+                    engine.close()
+                } finally {
+                    scope.cancel()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `melody HTTP 400 does not crash engine or break track playback and end`() {
+        runBlocking {
+            withTimeout(5_000) {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val smJson = """
+                        {
+                          "state_machine_id": "sm-melody-400",
+                          "tracks": [
+                            {
+                              "content_type": "TRACK",
+                              "metadata": { "uri": "spotify:track:t1", "name": "Song 1", "duration": 180000, "context_uri": "spotify:track:t1" },
+                              "manifest": { "file_ids_mp4": [{ "file_id": "file1", "bitrate": 128000, "format": "10" }] }
+                            }
+                          ],
+                          "states": [
+                            { "state_id": "s1", "track": 0, "transitions": {} }
+                          ]
+                        }
+                    """.trimIndent()
+                    val http = FakeHttp(smJson, melodyStatus = 400)
+                    val ws = FakeWebSockets()
+                    val player = FakeDrmPlayer()
+                    val engine = NativeEngine(http, FakeTokens(), ws, player, FakeEnv(), EngineConfig(), scope, autoAdvance = false)
+                    val events = CopyOnWriteArrayList<EngineEvent>()
+                    val collector = scope.launch { engine.events.collect { events += it } }
+
+                    engine.start()
+                    engine.play("spotify:track:t1")
+                    ws.incoming.trySend(
+                        """{"type":"message","uri":"hm://track-playback/v1/command","payloads":[""" +
+                            """{"type":"replace_state","state_machine":$smJson,"state_ref":{"state_index":0,"paused":false}}]}""",
+                    )
+                    kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                        while ("spotify:track:t1" !in player.loaded) delay(10)
+                    }
+                    assertTrue("spotify:track:t1" in player.loaded, "Track must still load even when melody returns 400")
+
+                    player.emitEnded(180_000L)
+                    kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                        while (events.none { it is EngineEvent.ContextEnded }) delay(10)
+                    }
+                    assertTrue(events.any { it is EngineEvent.ContextEnded }, "Track end must still emit ContextEnded when melody returns 400")
                     collector.cancel()
                     engine.close()
                 } finally {

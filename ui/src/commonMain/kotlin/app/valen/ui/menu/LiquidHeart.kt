@@ -54,6 +54,7 @@ fun LiquidHeart(
     tint: Color = ValenColors.Text2,
 ) {
     val reduced = LocalReducedMotion.current
+    val haptics = app.valen.ui.util.LocalHaptics.current
     val source = rememberInteraction()
     val level = remember { Animatable(if (liked) 1f else 0f) }
     val slosh = remember { Animatable(0f) }
@@ -93,7 +94,14 @@ fun LiquidHeart(
             .size(Layout.hitTarget)
             .semantics { contentDescription = if (liked) "Liked" else "Like" }
             .pressScale(source)
-            .tap(onClick = onToggle, shape = CircleShape, source = source),
+            .tap(
+                onClick = {
+                    haptics.play(if (liked) app.valen.ui.util.HapticCue.PaintDrain else app.valen.ui.util.HapticCue.PaintHeart)
+                    onToggle()
+                },
+                shape = CircleShape,
+                source = source,
+            ),
     ) {
         Canvas(
             Modifier
@@ -108,6 +116,11 @@ fun LiquidHeart(
             val ink = if (liked || l > 0.02f) primary else tint
             with(outline) { draw(size, colorFilter = ColorFilter.tint(ink)) }
             if (l <= 0.001f) return@Canvas
+            // Fast path when settled full: skip Path allocation, 16 sin() calls, and clipPath.
+            if (l >= 0.999f && kotlin.math.abs(slosh.value) < 0.005f) {
+                with(filled) { draw(size, colorFilter = ColorFilter.tint(primary)) }
+                return@Canvas
+            }
             // The liquid: everything below a surface that rises with [level] and sways with [slosh].
             val w = size.width
             val h = size.height

@@ -14,6 +14,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,8 +40,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -98,9 +102,12 @@ import app.valen.ui.components.arrive
 import app.valen.ui.components.bleed
 import app.valen.ui.components.glyph
 import app.valen.ui.components.hoverLift
+import app.valen.ui.components.IconTap
 import app.valen.ui.components.markerSwipe
 import app.valen.ui.components.pasted
+import app.valen.ui.components.pressScale
 import app.valen.ui.components.rememberInteraction
+import app.valen.ui.components.tap
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
@@ -119,7 +126,11 @@ import kotlin.math.hypot
  * a connected social service, Top artists, Public playlists, and personal listening statistics.
  */
 @Composable
-fun ProfileScreen(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier) {
+fun ProfileScreen(
+    coordinator: PlaybackCoordinator,
+    modifier: Modifier = Modifier,
+    onOpenSettings: (() -> Unit)? = null,
+) {
     val settings by coordinator.settings.collectAsState()
     val log by coordinator.stats.log.collectAsState()
     val sessions by coordinator.sessions.collectAsState()
@@ -217,6 +228,7 @@ fun ProfileScreen(coordinator: PlaybackCoordinator, modifier: Modifier = Modifie
                         ),
                     )
                 },
+                onOpenSettings = onOpenSettings,
             )
             is ProfileDest.Follows -> FollowsPage(
                 dest = dest,
@@ -261,6 +273,7 @@ private fun MyProfilePage(
     canConnectSpotify: Boolean,
     onSelectProvider: (ProviderId) -> Unit,
     onOpenFollows: (FollowTab, ProviderId, SocialProfile?) -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val chrome = LocalChrome.current
     val scope = LocalAppScope.current
@@ -282,7 +295,30 @@ private fun MyProfilePage(
         val cardSize = if (compact) 140.dp else 168.dp
 
         ScrollPage(key = "profile", modifier = Modifier.fillMaxSize()) {
-            Banner(url = banner, tones = tones, modifier = Modifier.fillMaxWidth().height(bannerHeight))
+            Box(modifier = Modifier.fillMaxWidth().height(bannerHeight)) {
+                Banner(url = banner, tones = tones, modifier = Modifier.fillMaxSize())
+                if (compact && onOpenSettings != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = chrome.top + Space.step4, end = chrome.gutter)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.42f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+                    ) {
+                        IconTap(
+                            icon = Icons.Rounded.Settings,
+                            label = "Settings",
+                            onClick = onOpenSettings,
+                            tint = ValenColors.Text,
+                            iconSize = 20.dp,
+                            size = 40.dp,
+                        )
+                    }
+                }
+            }
 
             Box(modifier = Modifier.fillMaxWidth().pullUp(overlap)) {
                 ContentColumn {
@@ -408,7 +444,7 @@ private fun MyProfilePage(
             }
 
             ContentColumn {
-                Stats(log = log, privateMode = privateMode)
+                Stats(coordinator = coordinator, log = log, privateMode = privateMode)
                 // "Your week" beside the listening it is told from, once it is turned on.
                 app.valen.ui.recap.WeekCard(coordinator = coordinator, modifier = Modifier.padding(top = Space.step8))
             }
@@ -448,6 +484,14 @@ private fun EditorialIdentity(
     modifier: Modifier = Modifier,
 ) {
     var typed by remember { mutableStateOf(name) }
+    LaunchedEffect(name) {
+        if (name != typed) typed = name
+    }
+    LaunchedEffect(typed) {
+        if (typed == name) return@LaunchedEffect
+        kotlinx.coroutines.delay(350L)
+        onName(typed)
+    }
     val compact = LocalChrome.current.compact
     val style = (if (compact) MaterialTheme.typography.displaySmall else MaterialTheme.typography.displayLarge)
         .copy(color = ValenColors.Text, textAlign = if (centered) TextAlign.Center else TextAlign.Start)
@@ -456,24 +500,33 @@ private fun EditorialIdentity(
         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Text(
-            text = "Profile",
-            style = MaterialTheme.typography.bodyMedium,
-            color = ValenColors.Text2,
-            maxLines = 1,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.step1),
             modifier = Modifier.arrive(1),
-        )
+        ) {
+            Text(
+                text = "Profile",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ValenColors.Text2,
+                maxLines = 1,
+            )
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "Editable name",
+                tint = ValenColors.Text3,
+                modifier = Modifier.size(13.dp),
+            )
+        }
         Spacer(Modifier.height(Space.step1))
         BasicTextField(
             value = typed,
-            onValueChange = {
-                typed = it.take(40)
-                onName(typed)
-            },
+            onValueChange = { typed = it.take(40) },
             singleLine = true,
             textStyle = style,
             cursorBrush = SolidColor(ValenColors.Primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onName(typed) }),
             modifier = Modifier
                 .typing()
                 .width(IntrinsicSize.Max)
@@ -542,7 +595,9 @@ private fun EditorialIdentity(
  * here, so before that the section says so instead of showing zeros.
  */
 @Composable
-private fun Stats(log: ListeningLog, privateMode: Boolean) {
+private fun Stats(coordinator: PlaybackCoordinator, log: ListeningLog, privateMode: Boolean) {
+    val scope = LocalAppScope.current
+    val browser = LocalBrowser.current
     KineticText(
         text = "Your listening",
         style = if (LocalChrome.current.compact) MaterialTheme.typography.displaySmall else MaterialTheme.typography.displayMedium,
@@ -600,14 +655,47 @@ private fun Stats(log: ListeningLog, privateMode: Boolean) {
 
     // The four favourites, as pasted cards.
     val artist = log.topArtists(1).firstOrNull()
-    val song = log.topSongs(1).firstOrNull()
+    val topSongEntry = remember(log) { log.songs.entries.maxByOrNull { it.value.ms } }
     val album = log.topAlbums(1).firstOrNull()
     val playlist = log.topPlaylists(1).firstOrNull()
     val cards = listOfNotNull(
-        artist?.let { Favourite("Most played artist", it.first, listenedFor(it.second), log.artworkFor(it.first)) },
-        song?.let { Favourite("Most played song", it.title, "${it.artist} · ${listenedFor(it.ms)}", it.artworkUrl) },
-        album?.let { Favourite("Most played album", it.first, listenedFor(it.second), log.artworkForAlbum(it.first)) },
-        playlist?.let { Favourite("Most played playlist", it.first, listenedFor(it.second), null) },
+        artist?.let {
+            Favourite(
+                label = "Most played artist",
+                name = it.first,
+                detail = listenedFor(it.second),
+                artwork = log.artworkFor(it.first),
+                onClick = { browser.open(BrowsePage.Artist(it.first)) },
+            )
+        },
+        topSongEntry?.let { (key, listened) ->
+            val track = listened.track(key)
+            Favourite(
+                label = "Most played song",
+                name = listened.title,
+                detail = "${listened.artist} · ${listenedFor(listened.ms)}",
+                artwork = listened.artworkUrl,
+                onClick = track?.let { t -> { scope.launch { coordinator.play(t) } } },
+            )
+        },
+        album?.let {
+            Favourite(
+                label = "Most played album",
+                name = it.first,
+                detail = listenedFor(it.second),
+                artwork = log.artworkForAlbum(it.first),
+                onClick = null,
+            )
+        },
+        playlist?.let {
+            Favourite(
+                label = "Most played playlist",
+                name = it.first,
+                detail = listenedFor(it.second),
+                artwork = null,
+                onClick = null,
+            )
+        },
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = if (maxWidth >= 900.dp) 4 else 2
@@ -625,15 +713,34 @@ private fun Stats(log: ListeningLog, privateMode: Boolean) {
     }
     Spacer(Modifier.height(Space.step10))
 
-    // The top five of each, ranked.
+    // The top five of each, ranked and tappable.
+    val topSongRows = remember(log) {
+        log.songs.entries.sortedByDescending { it.value.ms }.take(5).map { (key, listened) ->
+            val track = listened.track(key)
+            Rank(
+                name = listened.title,
+                detail = listened.artist,
+                ms = listened.ms,
+                artwork = listened.artworkUrl,
+                onClick = track?.let { t -> { scope.launch { coordinator.play(t) } } },
+            )
+        }
+    }
+    val topArtistRows = remember(log) {
+        log.topArtists(5).map { (name, ms) ->
+            Rank(
+                name = name,
+                detail = null,
+                ms = ms,
+                artwork = log.artworkFor(name),
+                onClick = { browser.open(BrowsePage.Artist(name)) },
+            )
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val side = maxWidth >= 900.dp
-        val songs: @Composable () -> Unit = {
-            Ranked(title = "Top songs", rows = log.topSongs(5).map { Rank(it.title, it.artist, it.ms, it.artworkUrl) })
-        }
-        val artists: @Composable () -> Unit = {
-            Ranked(title = "Top artists", rows = log.topArtists(5).map { Rank(it.first, null, it.second, log.artworkFor(it.first)) })
-        }
+        val songs: @Composable () -> Unit = { Ranked(title = "Top songs", rows = topSongRows) }
+        val artists: @Composable () -> Unit = { Ranked(title = "Top artists", rows = topArtistRows) }
         if (side) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.step10)) {
                 Box(Modifier.weight(1f)) { Column { songs() } }
@@ -649,7 +756,13 @@ private fun Stats(log: ListeningLog, privateMode: Boolean) {
     }
 }
 
-private class Favourite(val label: String, val name: String, val detail: String, val artwork: String?)
+private class Favourite(
+    val label: String,
+    val name: String,
+    val detail: String,
+    val artwork: String?,
+    val onClick: (() -> Unit)? = null,
+)
 
 /** One favourite as a cover pasted to the wall, with what it is under it. */
 @Composable
@@ -660,8 +773,7 @@ private fun FavouriteCard(card: Favourite, width: Dp, modifier: Modifier = Modif
             .width(width)
             .pasted(seed = card.name.hashCode(), source = source)
             .hoverLift(source)
-            .clip(Radii.cardShape)
-            .background(ValenColors.Surface)
+            .then(if (card.onClick != null) Modifier.pressScale(source).tap(onClick = card.onClick, shape = Radii.cardShape, rest = ValenColors.Surface, source = source) else Modifier.clip(Radii.cardShape).background(ValenColors.Surface))
             .padding(Space.step3),
     ) {
         Box(
@@ -685,7 +797,13 @@ private fun FavouriteCard(card: Favourite, width: Dp, modifier: Modifier = Modif
     }
 }
 
-private class Rank(val name: String, val detail: String?, val ms: Long, val artwork: String?)
+private class Rank(
+    val name: String,
+    val detail: String?,
+    val ms: Long,
+    val artwork: String?,
+    val onClick: (() -> Unit)? = null,
+)
 
 /** A ranked five: the rank in the app's voice, the cover, the name, and a bar of the time. */
 @Composable
@@ -699,6 +817,8 @@ private fun Ranked(title: String, rows: List<Rank>) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
+                .then(if (row.onClick != null) Modifier.tap(onClick = row.onClick, shape = Radii.rowShape) else Modifier)
+                .padding(horizontal = Space.step1)
                 .arrive(6 + i),
         ) {
             app.valen.ui.components.OdometerNumber(
@@ -746,7 +866,7 @@ private val DayNames = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 /** The last seven days as bars that grow up from their line, today in the one colour. */
 @Composable
 private fun Week(log: ListeningLog, modifier: Modifier = Modifier) {
-    val today = System.currentTimeMillis() / 86_400_000L
+    val today = app.valen.core.localEpochDay()
     val days = log.lastDays(today, 7)
     val most = days.maxOrNull()?.coerceAtLeast(1) ?: 1
     val reduced = LocalReducedMotion.current
@@ -857,9 +977,10 @@ private fun Banner(url: String?, tones: ArtworkTones, modifier: Modifier = Modif
 private fun Screentone(modifier: Modifier = Modifier, pitch: Dp = 14.dp) {
     val dot = ValenColors.Container.copy(alpha = 0.72f)
     Spacer(
-        modifier.drawBehind {
+        modifier.drawWithCache {
             val step = pitch.toPx()
-            val reach = hypot(size.width, size.height)
+            val reach = hypot(size.width, size.height).coerceAtLeast(1f)
+            val dots = ArrayList<Float>(192)
             var row = 0
             var y = 0f
             while (y < size.height + step) {
@@ -867,11 +988,22 @@ private fun Screentone(modifier: Modifier = Modifier, pitch: Dp = 14.dp) {
                 while (x < size.width + step) {
                     val near = 1f - (hypot(size.width - x, y) / reach)
                     val r = step * 0.5f * (near * near * 1.15f).coerceIn(0f, 0.95f)
-                    if (r > 0.4f) drawCircle(dot, radius = r, center = Offset(x, y))
+                    if (r > 0.4f) {
+                        dots.add(x)
+                        dots.add(y)
+                        dots.add(r)
+                    }
                     x += step
                 }
                 y += step * 0.87f
                 row++
+            }
+            onDrawBehind {
+                var i = 0
+                while (i + 2 < dots.size) {
+                    drawCircle(dot, radius = dots[i + 2], center = Offset(dots[i], dots[i + 1]))
+                    i += 3
+                }
             }
         },
     )

@@ -63,6 +63,10 @@ object AndroidPlayback {
         service?.publish()
     }
 
+    fun trimMemory() {
+        service?.trimCovers()
+    }
+
     /** How many seconds of song pass per second (the effects' speed): the lock screen's clock runs at it. */
     @Volatile
     var rate: Float = 1f

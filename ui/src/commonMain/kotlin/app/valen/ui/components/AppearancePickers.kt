@@ -58,6 +58,8 @@ import app.valen.core.NavigationStyle
 import app.valen.core.NowPlayingStyle
 import app.valen.core.PenFrequency
 import app.valen.ui.profile.rememberResourceGifPainter
+import app.valen.ui.theme.LocalChrome
+import app.valen.ui.theme.LocalLowEndDevice
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
@@ -147,7 +149,10 @@ private fun NavigationPreviewCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val painter = rememberResourceGifPainter(style.previewGifPath(), maxEdge = 560)
+    val compact = LocalChrome.current.compact
+    val lowEnd = LocalLowEndDevice.current
+    val animate = selected || (!compact && !lowEnd)
+    val painter = rememberResourceGifPainter(style.previewGifPath(), maxEdge = if (compact) 420 else 560, animate = animate)
     PreviewGalleryCard(
         title = title,
         subtitle = subtitle,

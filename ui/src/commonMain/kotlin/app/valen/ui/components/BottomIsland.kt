@@ -5,6 +5,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,15 +40,21 @@ import androidx.compose.runtime.snapshotFlow
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.valen.core.Track
 import app.valen.ui.Route
@@ -56,7 +68,10 @@ import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
+import app.valen.ui.util.HapticCue
+import app.valen.ui.util.LocalHaptics
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -88,9 +103,16 @@ fun BottomIsland(
     modifier: Modifier = Modifier,
     /** Swiped right: the song before. Without it only a swipe left (next) is taken. */
     onPrevious: (() -> Unit)? = null,
+    /** Tapping the already-selected tab (e.g. re-tap Search to focus the field). */
+    onRetap: ((Route) -> Unit)? = null,
+    /** Optional subtitle override (e.g. `"Desk Linux · Artist"` when mirroring a synced peer). */
+    detailOverride: String? = null,
 ) {
     val reduced = LocalReducedMotion.current
     val flights = LocalFlights.current
+    val haptics = LocalHaptics.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     var last by remember { mutableStateOf(track) }
     if (track != null) last = track
@@ -112,6 +134,15 @@ fun BottomIsland(
         }
     }
 
+    // Play a soft gulp haptic when a queued song drop lands inside the island.
+    var seenLanded by remember { mutableStateOf(flights.landed) }
+    LaunchedEffect(flights.landed) {
+        if (flights.landed != seenLanded) {
+            seenLanded = flights.landed
+            haptics.play(HapticCue.GlassGulp)
+        }
+    }
+
     val swipe = rememberSwipe(
         canNext = track != null && canSkipNext,
         canPrevious = track != null && onPrevious != null,
@@ -119,6 +150,12 @@ fun BottomIsland(
         onPrevious = { onPrevious?.invoke() },
         song = track?.key.orEmpty(),
     )
+
+    // Pulling the top half upward lifts and stretches the glass slightly before blooming into Stage.
+    val pullUpPx = remember { Animatable(0f) }
+    val pullCommitPx = with(density) { Motion.IslandPullCommit.toPx() }
+    val pullFlingPx = with(density) { Motion.IslandPullFlingDp.dp.toPx() }
+    val cOnOpen by rememberUpdatedState(onOpen)
 
     val islandShape = remember { RoundedCornerShape(Layout.islandCorner) }
     val targetTint = if (track != null && tones != null) tones.chrome else Color.Transparent
@@ -137,9 +174,15 @@ fun BottomIsland(
             .graphicsLayer {
                 if (track != null || expand.value > 0.005f) {
                     val pulled = swipe.reach(size.width)
-                    scaleX = 1f + Motion.SwipeStretch * pulled
-                    scaleY = 1f - Motion.SwipeStretch * Motion.IslandSwipeSquash * pulled
-                    transformOrigin = TransformOrigin(if (swipe.offset.value < 0f) 1f else 0f, 0.35f)
+                    val lifted = (pullUpPx.value / pullCommitPx.coerceAtLeast(1f)).coerceIn(0f, 1.35f)
+                    scaleX = 1f + Motion.SwipeStretch * pulled - Motion.IslandPullStretchY * 0.35f * lifted
+                    scaleY = 1f - Motion.SwipeStretch * Motion.IslandSwipeSquash * pulled + Motion.IslandPullStretchY * lifted
+                    translationY = -pullUpPx.value * 0.42f
+                    transformOrigin = if (lifted > 0.01f) {
+                        TransformOrigin(0.5f, 1f)
+                    } else {
+                        TransformOrigin(if (swipe.offset.value < 0f) 1f else 0f, 0.35f)
+                    }
                 }
             },
     ) {
@@ -166,14 +209,21 @@ fun BottomIsland(
                     ) {
                         IslandPlayerRow(
                             track = shown,
+                            detail = detailOverride ?: shown.artist,
                             isPlaying = isPlaying,
                             isBuffering = isBuffering,
                             canSkipNext = canSkipNext,
                             canSkipPrevious = onPrevious != null,
                             liked = liked,
                             swipe = swipe,
+                            pullUpPx = pullUpPx,
+                            pullCommitPx = pullCommitPx,
+                            pullFlingPx = pullFlingPx,
                             flights = flights,
-                            onOpen = onOpen,
+                            onOpen = {
+                                haptics.play(HapticCue.GlassGulp)
+                                cOnOpen()
+                            },
                             onToggle = onToggle,
                             onNext = onNext,
                             onToggleLike = onToggleLike,
@@ -188,13 +238,14 @@ fun BottomIsland(
                             positionMs = positionMs,
                             durationMs = durationMs,
                             isPlaying = isPlaying,
+                            isBuffering = isBuffering,
                             tones = tones,
                             expand = { expand.value.coerceIn(0f, 1f) },
                         )
                     }
                 }
             }
-            BottomNavRow(current = current, onNavigate = onNavigate)
+            BottomNavRow(current = current, onNavigate = onNavigate, onRetap = onRetap)
         }
     }
 }
@@ -202,12 +253,16 @@ fun BottomIsland(
 @Composable
 private fun IslandPlayerRow(
     track: Track,
+    detail: String,
     isPlaying: Boolean,
     isBuffering: Boolean,
     canSkipNext: Boolean,
     canSkipPrevious: Boolean,
     liked: Boolean,
     swipe: MiniSwipe,
+    pullUpPx: Animatable<Float, *>,
+    pullCommitPx: Float,
+    pullFlingPx: Float,
     flights: Flights,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
@@ -216,6 +271,24 @@ private fun IslandPlayerRow(
     modifier: Modifier = Modifier,
 ) {
     val reduced = LocalReducedMotion.current
+    val haptics = LocalHaptics.current
+    val scope = rememberCoroutineScope()
+    val cOnOpen by rememberUpdatedState(onOpen)
+
+    val committed by remember { derivedStateOf { swipe.commitProgress(swipe.width) >= 1f } }
+    var wasCommitted by remember { mutableStateOf(false) }
+    LaunchedEffect(committed) {
+        if (committed && !wasCommitted) haptics.play(HapticCue.GlassSnap)
+        wasCommitted = committed
+    }
+
+    val pullLipReady by remember(pullCommitPx) { derivedStateOf { pullUpPx.value >= pullCommitPx } }
+    val pullLipColor by animateColorAsState(
+        targetValue = if (pullLipReady) ValenColors.Primary else ValenColors.GlassSpecular.copy(alpha = 0.28f),
+        animationSpec = Motion.press(),
+        label = "pullLipColor",
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -223,8 +296,86 @@ private fun IslandPlayerRow(
             .clipToBounds()
             .flightDoor(flights)
             .onSizeChanged { swipe.width = it.width.toFloat() }
-            .then(swipe.gesture),
+            .pointerInput(swipe, pullCommitPx, pullFlingPx, reduced) {
+                val slop = viewConfiguration.touchSlop
+                val tracker = VelocityTracker()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    tracker.resetTracking()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    var totalX = 0f
+                    var totalY = 0f
+                    var axis = 0 // 0 = undecided, 1 = horizontal skip, 2 = vertical pull-up
+                    var pullCrossed = false
+                    var bumped = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            when (axis) {
+                                1 -> swipe.release(tracker.calculateVelocity().x)
+                                2 -> {
+                                    val vy = tracker.calculateVelocity().y
+                                    val open = pullUpPx.value >= pullCommitPx || vy <= -pullFlingPx
+                                    scope.launch {
+                                        pullUpPx.animateTo(0f, if (reduced) Motion.fade() else Motion.liquid())
+                                    }
+                                    if (open) cOnOpen()
+                                }
+                            }
+                            break
+                        }
+                        val delta = change.positionChange()
+                        if (delta == Offset.Zero) continue
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        totalX += delta.x
+                        totalY += delta.y
+                        if (axis == 0) {
+                            if (abs(totalX) > slop && abs(totalX) >= abs(totalY) * 1.15f) {
+                                axis = 1
+                                swipe.start()
+                            } else if (totalY < -slop && abs(totalY) > abs(totalX) * 1.2f) {
+                                axis = 2
+                            }
+                        }
+                        when (axis) {
+                            1 -> {
+                                change.consume()
+                                val blocked = (totalX < 0f && !canSkipNext) || (totalX > 0f && !canSkipPrevious)
+                                if (blocked && !bumped && abs(totalX) > slop * 2.2f) {
+                                    bumped = true
+                                    haptics.play(HapticCue.Bump)
+                                }
+                                swipe.drag(delta.x)
+                            }
+                            2 -> {
+                                change.consume()
+                                val raw = (-totalY).coerceAtLeast(0f)
+                                val eased = if (raw <= pullCommitPx) raw else pullCommitPx + (raw - pullCommitPx) * 0.35f
+                                val clamped = eased.coerceAtMost(pullCommitPx * 1.45f)
+                                if (!pullCrossed && clamped >= pullCommitPx) {
+                                    pullCrossed = true
+                                    haptics.play(HapticCue.GlassSnap)
+                                } else if (pullCrossed && clamped < pullCommitPx * 0.85f) {
+                                    pullCrossed = false
+                                }
+                                scope.launch { pullUpPx.snapTo(clamped) }
+                            }
+                        }
+                    }
+                }
+            },
     ) {
+        // Subtle specular pull-up lip centered at the top rim of the glass island.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 4.dp)
+                .width(if (pullLipReady) 34.dp else 26.dp)
+                .height(2.5.dp)
+                .background(pullLipColor, Radii.pillShape),
+        )
+
         val peekDir by remember(canSkipNext, canSkipPrevious) {
             derivedStateOf {
                 val off = swipe.offset.value
@@ -237,14 +388,13 @@ private fun IslandPlayerRow(
         }
         if (peekDir != 0) {
             val forwardPeek = peekDir > 0
-            val committed by remember { derivedStateOf { swipe.commitProgress(swipe.width) >= 1f } }
             val peekTint by animateColorAsState(
                 targetValue = if (committed) ValenColors.Primary else ValenColors.Text2,
                 animationSpec = Motion.press(),
                 label = "peekTint",
             )
             val commitPop by animateFloatAsState(
-                targetValue = if (committed && !reduced) 1.16f else 1f,
+                targetValue = if (committed && !reduced) 1.18f else 1f,
                 animationSpec = Motion.squish(),
                 label = "peekPop",
             )
@@ -267,6 +417,7 @@ private fun IslandPlayerRow(
             )
         }
 
+        val openMenu = rememberSongMenuOpener(track, MenuOrigin.Player)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -285,14 +436,24 @@ private fun IslandPlayerRow(
                     .tap(
                         onClick = onOpen,
                         shape = Radii.rowShape,
-                        onLongClick = rememberSongMenuOpener(track, MenuOrigin.Player),
+                        onLongClick = {
+                            haptics.play(HapticCue.PaperLift)
+                            openMenu()
+                        },
                     )
                     .padding(end = Space.step1),
             ) {
-                PlayerCover(url = track.artworkUrl, size = 40.dp, playing = isPlaying)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(Radii.coverShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), Radii.coverShape),
+                ) {
+                    PlayerCover(url = track.artworkUrl, size = 40.dp, playing = isPlaying)
+                }
                 SongLines(
                     track = track,
-                    detail = track.artist,
+                    detail = detail,
                     modifier = Modifier
                         .weight(1f)
                         .padding(start = Space.step3),
@@ -333,15 +494,18 @@ private fun IslandSeam(
     positionMs: () -> Long,
     durationMs: Long,
     isPlaying: Boolean,
+    isBuffering: Boolean,
     tones: ArtworkTones?,
     expand: () -> Float,
 ) {
     val reduced = LocalReducedMotion.current
+    val wallVisible = app.valen.ui.LocalWallVisible.current
     val initialProgress = if (durationMs > 0L) (positionMs().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val paint = remember { Animatable(initialProgress) }
     val runs = rememberCoroutineScope()
     val run = remember { arrayOfNulls<Job>(1) }
-    LaunchedEffect(durationMs, reduced) {
+    LaunchedEffect(durationMs, reduced, wallVisible) {
+        if (!wallVisible) return@LaunchedEffect
         snapshotFlow {
             if (durationMs > 0L) (positionMs().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
         }.collect { progress ->
@@ -362,6 +526,19 @@ private fun IslandSeam(
         }
     }
 
+    // Stepped buffering droplet along the seam — only ticks while actively buffering and visible.
+    var bufferPhase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isBuffering, reduced, wallVisible) {
+        if (!isBuffering || reduced || !wallVisible) {
+            bufferPhase = 0f
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(45L)
+            bufferPhase = (bufferPhase + 0.045f) % 1f
+        }
+    }
+
     val bar by animateColorAsState(tones?.bright ?: ValenColors.Primary, Motion.tint(), label = "islandBar")
     val playAlpha by animateFloatAsState(
         targetValue = if (isPlaying) 1f else Motion.SeamPausedAlpha,
@@ -376,6 +553,7 @@ private fun IslandSeam(
             .height(Layout.islandSeamHeight)
             .graphicsLayer(),
     ) {
+        if (size.width <= 1f || size.height <= 0f) return@Canvas
         val e = expand()
         val hairlineW = size.width * e
         if (hairlineW > 0f) {
@@ -387,6 +565,24 @@ private fun IslandSeam(
                 size = Size(hairlineW, hairH),
                 cornerRadius = CornerRadius(hairH / 2f, hairH / 2f),
             )
+        }
+        if (isBuffering && !reduced && e > 0.25f) {
+            val bandW = (size.width * 0.28f).coerceAtLeast(1f)
+            val startX = (size.width + bandW) * bufferPhase - bandW
+            val track = size.height
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    0f to Color.Transparent,
+                    0.5f to bar.copy(alpha = 0.85f),
+                    1f to Color.Transparent,
+                    startX = startX,
+                    endX = startX + bandW,
+                ),
+                topLeft = Offset(startX.coerceAtLeast(0f), 0f),
+                size = Size(bandW.coerceAtMost(size.width), track),
+                cornerRadius = CornerRadius(track / 2f, track / 2f),
+            )
+            return@Canvas
         }
         val shown = paint.value.coerceIn(0f, 1f)
         val filled = size.width * shown
@@ -402,13 +598,12 @@ private fun IslandSeam(
                 cornerRadius = corner,
             )
             val bead = (abs(paint.velocity) / Motion.BeadSpeed).coerceIn(0f, 1f)
-            if (bead > 0.02f) {
-                drawCircle(
-                    color = ink,
-                    radius = track / 2f * (1f + Motion.BeadSwell * bead),
-                    center = Offset(reach - track / 2f, size.height / 2f),
-                )
-            }
+            val tipRadius = track / 2f * (1f + Motion.BeadSwell * bead + if (isPlaying) 0.25f else 0f)
+            drawCircle(
+                color = if (isPlaying) ValenColors.GlassSpecular.copy(alpha = 0.75f * playAlpha) else ink,
+                radius = tipRadius,
+                center = Offset(reach - track / 2f, size.height / 2f),
+            )
         }
     }
 }

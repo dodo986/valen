@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.screens
 
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.itemsIndexed
 import app.valen.ui.components.rise
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -18,30 +22,42 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import app.valen.ui.components.PageScrollbar
 import app.valen.ui.components.pageScrollbar
 import app.valen.ui.components.rememberPageList
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ClearAll
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.VerticalAlignTop
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.valen.core.PlaybackCoordinator
+import app.valen.core.PlaylistManager
 import app.valen.core.Track
 import app.valen.ui.LocalAppScope
+import app.valen.ui.artist.LocalBrowser
 import app.valen.ui.artwork.ArtworkPalette
 import app.valen.ui.components.Artwork
 import app.valen.ui.components.ArtworkSquare
@@ -51,7 +67,9 @@ import app.valen.ui.components.PageTitle
 import app.valen.ui.components.PlayingBars
 import app.valen.ui.components.QueueRow
 import app.valen.ui.components.QueueRowHeight
+import app.valen.ui.components.QuietButton
 import app.valen.ui.components.bleed
+import app.valen.ui.components.rememberInteraction
 import app.valen.ui.components.tap
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.Motion
@@ -59,6 +77,8 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.TrackType
 import app.valen.ui.theme.ValenColors
+import app.valen.ui.util.HapticCue
+import app.valen.ui.util.LocalHaptics
 import app.valen.ui.util.queueSummary
 import kotlinx.coroutines.launch
 
@@ -75,9 +95,13 @@ fun QueueScreen(
     onBrowse: () -> Unit,
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
+    playlists: PlaylistManager? = null,
+    onOpenStage: (() -> Unit)? = null,
 ) {
     val chrome = LocalChrome.current
     val scope = LocalAppScope.current
+    val haptics = LocalHaptics.current
+    val browser = LocalBrowser.current
     val queue by coordinator.queue.collectAsState()
     val index by coordinator.index.collectAsState()
     val snapshot by coordinator.nowPlaying.collectAsState()
@@ -94,11 +118,13 @@ fun QueueScreen(
         val current = coordinator.index.value
         while (dragTravel >= rowPx && from > current && from < coordinator.queue.value.lastIndex) {
             coordinator.move(from, from + 1)
+            haptics.play(HapticCue.PaperTick)
             dragTravel -= rowPx
             from += 1
         }
         while (dragTravel <= -rowPx && from > current + 1) {
             coordinator.move(from, from - 1)
+            haptics.play(HapticCue.PaperTick)
             dragTravel += rowPx
             from -= 1
         }
@@ -110,6 +136,10 @@ fun QueueScreen(
     val playing = snapshot?.isPlaying == true
     val accent = ArtworkPalette.tones(currentTrack?.artworkUrl).bright
     val toggle: () -> Unit = { scope.launch { coordinator.toggle() } }
+    val queueList = rememberPageList("queue")
+    val scrolledDown by remember(queueList) {
+        derivedStateOf { queueList.firstVisibleItemIndex > 2 }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -142,6 +172,70 @@ fun QueueScreen(
                     color = ValenColors.Text2,
                     modifier = Modifier.padding(top = Space.step1, bottom = Space.step2),
                 )
+                val hasActions = upNext.isNotEmpty() || playlists != null || scrolledDown
+                if (hasActions) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = Space.step1, bottom = Space.step2),
+                    ) {
+                        if (upNext.size > 1) {
+                            QuietButton(
+                                label = "Shuffle up next",
+                                icon = Icons.Rounded.Shuffle,
+                                small = true,
+                                onClick = {
+                                    haptics.play(HapticCue.PaperSlap)
+                                    coordinator.shuffleUpNext()
+                                },
+                            )
+                        }
+                        if (upNext.isNotEmpty()) {
+                            QuietButton(
+                                label = "Clear up next",
+                                icon = Icons.Rounded.ClearAll,
+                                small = true,
+                                onClick = {
+                                    haptics.play(HapticCue.PaintDrain)
+                                    coordinator.clearUpNext()
+                                },
+                            )
+                        }
+                        if (playlists != null && queue.isNotEmpty()) {
+                            QuietButton(
+                                label = "Save as playlist",
+                                icon = Icons.Rounded.PlaylistAdd,
+                                small = true,
+                                onClick = {
+                                    val seedName = currentTrack?.title?.let { "Queue · $it" } ?: "Saved queue"
+                                    val tracksToSave = if (index >= 0) queue.drop(index) else queue
+                                    if (tracksToSave.isNotEmpty()) {
+                                        haptics.play(HapticCue.PaintDip)
+                                        scope.launch {
+                                            playlists.library.add(
+                                                name = seedName,
+                                                tracks = tracksToSave,
+                                                artworkUrl = currentTrack?.artworkUrl,
+                                            )
+                                            coordinator.confirm("Saved ${tracksToSave.size} songs to playlists")
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        if (scrolledDown) {
+                            QuietButton(
+                                label = "Jump to playing",
+                                icon = Icons.Rounded.VerticalAlignTop,
+                                small = true,
+                                onClick = { scope.launch { queueList.animateScrollToItem(0) } },
+                            )
+                        }
+                    }
+                }
             }
         }
         Box(modifier = Modifier.fillMaxSize()) {
@@ -164,6 +258,8 @@ fun QueueScreen(
                         playing = playing,
                         accent = accent,
                         onToggle = toggle,
+                        onOpenArtist = { browser.openArtistOf(currentTrack.artist) },
+                        onOpenStage = onOpenStage,
                         modifier = Modifier
                             .width(300.dp)
                             .fillMaxHeight(),
@@ -171,7 +267,6 @@ fun QueueScreen(
                     Spacer(Modifier.width(Space.step12))
                 }
                 // The queue keeps its place too, so a long one is not back at its top each time.
-                val queueList = rememberPageList("queue")
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     LazyColumn(
                         state = queueList,
@@ -216,7 +311,8 @@ fun QueueScreen(
 
                         if (upNext.isNotEmpty()) {
                             item(key = "queue_next_label", contentType = "label") { QueueSectionLabel("Up next", first = beside) }
-                            itemsIndexed(upNext, key = { _, it -> "queue_next_${it.key}" }, contentType = { _, _ -> "row" }) { i, track ->
+                            val keyedUpNext = uniqueQueueItems(upNext, "queue_next")
+                            itemsIndexed(keyedUpNext, key = { _, (rowKey, _) -> rowKey }, contentType = { _, _ -> "row" }) { i, (_, track) ->
                                 QueueRow(
                                     track = track,
                                     dimmed = false,
@@ -228,17 +324,22 @@ fun QueueScreen(
                                         .rise(i + 1),
                                     onPlay = { scope.launch { coordinator.play(track, coordinator.queue.value) } },
                                     onRemove = {
-                                        val at = coordinator.queue.value.indexOfFirst { it.key == track.key }
+                                        val curQueue = coordinator.queue.value
+                                        val exact = index + 1 + i
+                                        val at = if (exact in curQueue.indices && curQueue[exact].key == track.key) exact
+                                        else curQueue.indexOfFirst { it.key == track.key }
                                         if (at >= 0) coordinator.removeAt(at)
                                     },
                                     menuIndex = index + 1 + i,
                                     onDragStarted = {
                                         dragKey = track.key
                                         dragTravel = 0f
+                                        haptics.play(HapticCue.PaperLift)
                                     },
                                     onDragStopped = {
                                         dragKey = null
                                         dragTravel = 0f
+                                        haptics.play(HapticCue.PaperSlap)
                                     },
                                     dragDelta = ::dragDelta,
                                 )
@@ -268,7 +369,8 @@ fun QueueScreen(
                                     )
                                 }
                             }
-                            itemsIndexed(following, key = { _, it -> "queue_following_${it.key}" }) { i, track ->
+                            val keyedFollowing = uniqueQueueItems(following, "queue_following")
+                            itemsIndexed(keyedFollowing, key = { _, (rowKey, _) -> rowKey }, contentType = { _, _ -> "row" }) { i, (_, track) ->
                                 QueueRow(
                                     track = track,
                                     dimmed = false,
@@ -280,14 +382,40 @@ fun QueueScreen(
                         }
 
                         if (history.isNotEmpty()) {
-                            item(key = "queue_history_label", contentType = "label") { QueueSectionLabel("Played") }
-                            itemsIndexed(history, key = { _, it -> "queue_history_${it.key}" }, contentType = { _, _ -> "row" }) { i, track ->
+                            item(key = "queue_history_label", contentType = "label") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = Space.step6, bottom = Space.step2),
+                                ) {
+                                    Text(
+                                        text = "Played",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = ValenColors.Text,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    QuietButton(
+                                        label = "Clear",
+                                        small = true,
+                                        onClick = {
+                                            haptics.play(HapticCue.PaintDrain)
+                                            coordinator.clearHistory()
+                                        },
+                                    )
+                                }
+                            }
+                            val keyedHistory = uniqueQueueItems(history, "queue_history")
+                            itemsIndexed(keyedHistory, key = { _, (rowKey, _) -> rowKey }, contentType = { _, _ -> "row" }) { i, (_, track) ->
                                 QueueRow(
                                     track = track,
                                     dimmed = true,
                                     onPlay = { scope.launch { coordinator.play(track, coordinator.queue.value) } },
                                     onRemove = {
-                                        val at = coordinator.queue.value.indexOfFirst { it.key == track.key }
+                                        val curQueue = coordinator.queue.value
+                                        val exact = index - 1 - i
+                                        val at = if (exact in curQueue.indices && curQueue[exact].key == track.key) exact
+                                        else curQueue.indexOfFirst { it.key == track.key }
                                         if (at >= 0) coordinator.removeAt(at)
                                     },
                                     menuIndex = (index - 1 - i).coerceAtLeast(0),
@@ -300,6 +428,17 @@ fun QueueScreen(
                 }
             }
         }
+    }
+}
+
+/** Assigns stable per-occurrence keys so duplicate tracks in a queue never crash LazyColumn. */
+private fun uniqueQueueItems(tracks: List<Track>, prefix: String): List<Pair<String, Track>> {
+    val seen = HashMap<String, Int>(tracks.size)
+    return tracks.map { track ->
+        val count = seen[track.key] ?: 0
+        seen[track.key] = count + 1
+        val key = if (count == 0) "${prefix}_${track.key}" else "${prefix}_${track.key}#$count"
+        key to track
     }
 }
 
@@ -321,19 +460,52 @@ private fun NowBeside(
     playing: Boolean,
     accent: Color,
     onToggle: () -> Unit,
+    onOpenArtist: () -> Unit,
+    onOpenStage: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val coverSource = rememberInteraction()
+    val coverHovered by coverSource.collectIsHoveredAsState()
     Column(modifier = modifier) {
-        Artwork(
-            url = track.artworkUrl,
-            shape = Radii.artworkShape,
-            contentDescription = null,
-            measure = true,
-            iconSize = 48.dp,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(300.dp)
-                .tap(onClick = onToggle, shape = Radii.artworkShape),
-        )
+                .clip(Radii.artworkShape)
+                .tap(onClick = onToggle, shape = Radii.artworkShape, source = coverSource),
+        ) {
+            Artwork(
+                url = track.artworkUrl,
+                shape = Radii.artworkShape,
+                contentDescription = null,
+                measure = true,
+                iconSize = 48.dp,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (coverHovered) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.42f)),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(ValenColors.Primary),
+                    ) {
+                        Icon(
+                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playing) "Pause" else "Play",
+                            tint = ValenColors.OnPrimary,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(Space.step5))
         Row(verticalAlignment = Alignment.CenterVertically) {
             PlayingBars(playing = playing, tint = accent, modifier = Modifier.size(14.dp))
@@ -353,6 +525,7 @@ private fun NowBeside(
             color = ValenColors.Text,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = if (onOpenStage != null) Modifier.tap(onClick = onOpenStage, shape = Radii.rowShape) else Modifier,
         )
         Spacer(Modifier.height(Space.step1))
         Text(
@@ -361,7 +534,12 @@ private fun NowBeside(
             color = ValenColors.Text2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.tap(onClick = onOpenArtist, shape = Radii.rowShape),
         )
+        if (onOpenStage != null) {
+            Spacer(Modifier.height(Space.step4))
+            QuietButton(label = "Open stage", small = true, onClick = onOpenStage)
+        }
     }
 }
 

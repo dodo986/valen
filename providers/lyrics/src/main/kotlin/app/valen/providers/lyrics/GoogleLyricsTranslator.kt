@@ -15,7 +15,7 @@ import kotlinx.serialization.json.jsonArray
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.ConcurrentHashMap
+import java.util.LinkedHashMap
 
 /**
  * Keyless lyrics translator using the Google Translate web widget endpoint (`client=gtx`).
@@ -24,7 +24,14 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class GoogleLyricsTranslator(private val http: OkHttpClient) : app.valen.core.LyricsTranslator {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val cache = ConcurrentHashMap<String, List<String>>()
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<String, List<String>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    /** Drops cached translations (used on low-memory trim). */
+    fun clearCache() = synchronized(cacheLock) { cache.clear() }
 
     override suspend fun translate(
         lines: List<String>,
@@ -34,7 +41,7 @@ class GoogleLyricsTranslator(private val http: OkHttpClient) : app.valen.core.Ly
     ): List<String>? = withContext(Dispatchers.IO) {
         if (lines.isEmpty() || targetLanguage.isBlank()) return@withContext null
         val fullKey = cacheKey?.let { "$it|$targetLanguage" }
-        fullKey?.let { cache[it] }?.takeIf { it.size == lines.size }?.let { return@withContext it }
+        fullKey?.let { synchronized(cacheLock) { cache[it] } }?.takeIf { it.size == lines.size }?.let { return@withContext it }
 
         val out = ArrayList<String>(lines.size)
         var batch = ArrayList<String>()
@@ -61,7 +68,7 @@ class GoogleLyricsTranslator(private val http: OkHttpClient) : app.valen.core.Ly
         if (!flush()) return@withContext null
 
         if (out.size == lines.size) {
-            fullKey?.let { cache[it] = out }
+            fullKey?.let { synchronized(cacheLock) { cache[it] = out } }
             out
         } else null
     }
@@ -120,6 +127,7 @@ class GoogleLyricsTranslator(private val http: OkHttpClient) : app.valen.core.Ly
     }
 
     private companion object {
+        const val MAX_CACHE_ENTRIES = 64
         const val LINE_MARKER = "\n@@@\n"
         const val BATCH_CHAR_BUDGET = 1_500
         val MARKER_SPLIT = Regex("\\s*@@@\\s*")

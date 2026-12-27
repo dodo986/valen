@@ -54,7 +54,15 @@ private class BytesUpload(private val bytes: ByteArray) : UploadDataProvider() {
 @RequiresApi(34)
 internal object PlatformStack {
     @Volatile private var engine: HttpEngine? = null
-    private val executor = Executors.newFixedThreadPool(4) { r -> Thread(r, "valen-platform-http").apply { isDaemon = true } }
+    private val executor = java.util.concurrent.ThreadPoolExecutor(
+        2,
+        4,
+        30L,
+        java.util.concurrent.TimeUnit.SECONDS,
+        java.util.concurrent.LinkedBlockingQueue(),
+    ) { r -> Thread(r, "valen-platform-http").apply { isDaemon = true } }.apply {
+        allowCoreThreadTimeOut(true)
+    }
     private val timeouts = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "valen-platform-timeout").apply { isDaemon = true } }
 
     private fun engine(context: Context): HttpEngine =

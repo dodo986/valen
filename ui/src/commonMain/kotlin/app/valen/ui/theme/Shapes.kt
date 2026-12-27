@@ -33,10 +33,10 @@ data class Squircle(val reach: Dp) : Shape {
         val minDim = minOf(size.width, size.height)
         val r = with(density) { reach.toPx() }.coerceAtMost(minDim / 2f)
         if (r <= 0.5f) return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
-        // For small covers/thumbnails (e.g. 48dp list rows), a superellipse and a matched rounded
-        // rectangle differ by < 1px at the corner, while Outline.Rounded uses the GPU's fast
-        // hardware RenderNode outline clip instead of stencil/path rasterization per scrolling row.
-        if (reach <= 16.dp && minDim <= 200f) {
+        // On Android (phones & tablets) and for small desktop covers/thumbnails, use hardware
+        // Outline.Rounded with the superellipse-matched visual radius (~0.78*r) so HWUI clips via
+        // its fast RenderNode outline path instead of stencil/path rasterization per scrolling item.
+        if (app.valen.ui.isAndroid || (reach <= 16.dp && minDim <= 200f)) {
             val cr = CornerRadius(r * 0.78f, r * 0.78f)
             return Outline.Rounded(RoundRect(0f, 0f, size.width, size.height, cr))
         }

@@ -366,6 +366,16 @@ data class AppSettings(
      * would; off, the music stops with the last song.
      */
     val keepPlaying: Boolean = true,
+    /**
+     * Keeps AI-generated music, Suno/Udio content farms, and release-flood slop out of mixes,
+     * radio, autoplay, and Home recommendations. On by default.
+     */
+    val filterAiSlop: Boolean = true,
+    /**
+     * Quick-toggle Auto Skip rules (Spicetify-style categories, skipped genres, and skipped songs)
+     * accessible directly from the player and stage dropdown.
+     */
+    val autoSkip: AutoSkipConfig = AutoSkipConfig(),
     /** The queue and the place in it when Valen last closed, so the next start picks up there. */
     val session: SavedSession? = null,
     /** Keep the screen awake while the player is open (where the platform allows it). */
@@ -410,6 +420,8 @@ data class AppSettings(
     val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.IMMERSIVE,
     /** Whether lightweight music videos play on the Immersive Now Playing stage when available. */
     val nowPlayingMusicVideo: Boolean = true,
+    /** Whether the beat-reactive graffiti visualizer sprays across Now Playing backgrounds. */
+    val nowPlayingVisualizer: Boolean = true,
     /** Wide-window navigation layout (Sidebar default, Top bar, Studio frame, or Unified dock). */
     val navigationStyle: NavigationStyle = NavigationStyle.SIDEBAR,
     /** How navigation behaves while on the Now Playing stage. */
@@ -432,6 +444,10 @@ data class AppSettings(
     val updates: UpdatePrefs = UpdatePrefs(),
     /** Last app version whose What's New showcase was seen or completed at onboarding. */
     val lastSeenVersion: String? = null,
+    /** Persisted recent search queries, newest first. */
+    val recentSearches: List<String> = emptyList(),
+    /** Device-local Wi-Fi Sync preferences (keys/peers stay in `sync.json`, never here). */
+    val sync: SyncPrefs = SyncPrefs(),
 ) {
     fun effectiveCrossfadeMode(): CrossfadeMode = when {
         crossfadeMode != CrossfadeMode.OFF -> crossfadeMode
@@ -470,6 +486,40 @@ enum class RepeatMode { OFF, ALL, ONE }
  * Where listening stopped: the queue, the song in it and how far in, plus the order the list had
  * before it was shuffled (so turning shuffle off after a restart still puts it back).
  */
+@kotlinx.serialization.Serializable
+enum class AutoSkipRule(val label: String) {
+    ACOUSTIC("Acoustic songs"),
+    ACAPELLA("Acapella songs"),
+    COVERS("Cover songs"),
+    INSTRUMENTAL("Instrumental songs"),
+    REMIXES("Remix songs"),
+    LIVE("Live songs"),
+    SPED_UP("Sped up songs"),
+    SLOWED_DOWN("Slowed down songs"),
+    RADIO_CENSORED("Radio / Censored songs"),
+    CHRISTMAS("Christmas songs"),
+    LIKED("Liked songs"),
+    NOT_LIKED("Not liked songs"),
+}
+
+@kotlinx.serialization.Serializable
+data class SkippedSongEntry(
+    val recordingKey: String,
+    val title: String,
+    val artist: String,
+)
+
+@kotlinx.serialization.Serializable
+data class AutoSkipConfig(
+    val enabled: Boolean = false,
+    val rules: Set<AutoSkipRule> = emptySet(),
+    val skippedGenres: List<String> = emptyList(),
+    val skippedSongs: List<SkippedSongEntry> = emptyList(),
+) {
+    val activeCount: Int
+        get() = if (!enabled) 0 else rules.size + skippedGenres.size + skippedSongs.size
+}
+
 @kotlinx.serialization.Serializable
 data class SavedSession(
     val queue: List<Track>,

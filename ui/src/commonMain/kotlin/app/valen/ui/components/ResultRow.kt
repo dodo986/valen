@@ -73,15 +73,31 @@ fun ResultRow(
     val compact = LocalChrome.current.compact
     val flights = LocalFlights.current
     val reducedMotion = LocalReducedMotion.current
+    val haptics = app.valen.ui.util.LocalHaptics.current
     // Where the row is, for the drop that flies from its cover into the queue. Taken on the row
     // itself (the item's root), as the song menu's right click does: a layout callback on the
     // cover, nested inside a lazy list's item, upset Compose's own index of node rectangles and
     // it threw when the page was left. The cover's place in the row is fixed (below).
     val rowAt = androidx.compose.runtime.remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val enqueueWithFlight: () -> Unit = {
+        rowAt[0]?.takeIf { it.isAttached }?.let { row ->
+            val at = row.positionInRoot()
+            with(density) {
+                val side = CoverSize.toPx()
+                val left = at.x + Space.step2.toPx()
+                val top = at.y + (row.size.height - side) / 2f
+                flights.launch(androidx.compose.ui.geometry.Rect(left, top, left + side, top + side), track.artworkUrl, reducedMotion)
+            }
+        }
+        haptics.play(app.valen.ui.util.HapticCue.PaintDip)
+        onEnqueue()
+    }
+    val menuOpener = if (menu != null) rememberSongMenuOpener(track, menu) else null
+    val rowContent: @Composable () -> Unit = {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .height(Layout.rowHeight)
             .onPlaced { rowAt[0] = it }
@@ -89,7 +105,12 @@ fun ResultRow(
             .tap(
                 onClick = onPlay,
                 shape = Radii.rowShape,
-                onLongClick = if (menu != null) rememberSongMenuOpener(track, menu) else null,
+                onLongClick = menuOpener?.let { open ->
+                    {
+                        haptics.play(app.valen.ui.util.HapticCue.PaperLift)
+                        open()
+                    }
+                },
                 onIntent = LocalWarm.current.let { warm -> { warm(track) } },
             )
             .padding(start = Space.step2),
@@ -177,18 +198,7 @@ fun ResultRow(
         IconTap(
             icon = if (queued) Icons.Rounded.Check else Icons.Rounded.Add,
             label = if (queued) "In the queue" else "Add to queue",
-            onClick = {
-                rowAt[0]?.takeIf { it.isAttached }?.let { row ->
-                    val at = row.positionInRoot()
-                    with(density) {
-                        val side = CoverSize.toPx()
-                        val left = at.x + Space.step2.toPx()
-                        val top = at.y + (row.size.height - side) / 2f
-                        flights.launch(androidx.compose.ui.geometry.Rect(left, top, left + side, top + side), track.artworkUrl, reducedMotion)
-                    }
-                }
-                onEnqueue()
-            },
+            onClick = enqueueWithFlight,
             enabled = !queued,
             modifier = Modifier
                 .padding(end = if (menu != null) 0.dp else Space.step1)
@@ -207,6 +217,17 @@ fun ResultRow(
         if (menu != null) {
             MoreButton(track = track, origin = menu, modifier = Modifier.padding(end = Space.step1))
         }
+    }
+    }
+    if (compact && !queued) {
+        SongSwipeRow(
+            onSwipeRight = enqueueWithFlight,
+            rightLabel = "Add to queue",
+            modifier = modifier,
+            content = rowContent,
+        )
+    } else {
+        Box(modifier = modifier.fillMaxWidth()) { rowContent() }
     }
 }
 

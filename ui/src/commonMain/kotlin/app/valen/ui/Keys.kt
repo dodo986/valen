@@ -54,6 +54,7 @@ enum class Shortcut {
     Lyrics,
     Sound,
     Playlists,
+    MiniPlayer,
     TabHome,
     TabSearch,
     TabPlaylists,
@@ -118,6 +119,7 @@ internal fun shortcutOf(press: Press, typing: Boolean = false): Shortcut? {
         'y' -> Shortcut.Lyrics
         'e' -> Shortcut.Sound
         'p' -> Shortcut.Playlists
+        'i' -> Shortcut.MiniPlayer
         '1' -> Shortcut.TabHome
         '2' -> Shortcut.TabSearch
         '3' -> Shortcut.TabPlaylists
@@ -137,6 +139,7 @@ private fun letterOf(key: Key, shift: Boolean): Char? = when (key) {
     Key.Y -> 'y'
     Key.E -> 'e'
     Key.P -> 'p'
+    Key.I -> 'i'
     Key.One -> '1'
     Key.Two -> '2'
     Key.Three -> '3'

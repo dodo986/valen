@@ -16,12 +16,14 @@ import app.valen.core.ProviderId
 import app.valen.core.ProviderSignIn
 import app.valen.core.SessionState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * A sign-in the app must show: the service's own page, full screen, with a close action. Built by
@@ -109,22 +111,28 @@ class AndroidSignIn private constructor(
 ) : ProviderSignIn {
     private val _state = MutableStateFlow<SessionState>(SessionState.SignedOut)
     override val state: StateFlow<SessionState> = _state.asStateFlow()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
     init {
-        // A session made before this run (the cookies are on disk) shows from the first second, and
-        // a session lost elsewhere (a sign-out on the site) is not claimed.
+        // Check saved cookies once shortly after first frame renders, poll rapidly ONLY while
+        // actively signing in (Connecting), and otherwise check calmly every 60s so 3 providers
+        // never hammer Chromium's main-thread CookieManager lock every 4 seconds during playback.
         scope.launch {
+            delay(INITIAL_PROBE_DELAY_MS)
             while (isActive) {
-                delay(if (_state.value is SessionState.Connecting) CONNECTING_POLL_MS else IDLE_POLL_MS)
-                val now = runCatching { probe() }.getOrNull() ?: continue
-                when {
-                    now is SessionState.Connected -> {
-                        if (_state.value != now) _state.value = now
-                        AndroidSignInHub.close(provider)
+                val now = runCatching { probe() }.getOrNull()
+                if (now != null) {
+                    when {
+                        now is SessionState.Connected -> {
+                            if (_state.value != now) _state.value = now
+                            AndroidSignInHub.close(provider)
+                        }
+                        _state.value is SessionState.Connected -> _state.value = now
+                        _state.value is SessionState.Connecting && now is SessionState.Unavailable -> _state.value = now
                     }
-                    _state.value is SessionState.Connected -> _state.value = now
-                    _state.value is SessionState.Connecting && now is SessionState.Unavailable -> _state.value = now
                 }
+                val waitMs = if (_state.value is SessionState.Connecting) CONNECTING_POLL_MS else IDLE_POLL_MS
+                withTimeoutOrNull(waitMs) { wake.receive() }
             }
         }
     }
@@ -132,6 +140,7 @@ class AndroidSignIn private constructor(
     override suspend fun connect() {
         if (_state.value is SessionState.Connected) return
         _state.value = SessionState.Connecting
+        wake.trySend(Unit)
         open()
     }
 
@@ -140,21 +149,25 @@ class AndroidSignIn private constructor(
         _state.value = SessionState.SignedOut
         runCatching { signOut() }
         _state.value = SessionState.SignedOut
+        wake.trySend(Unit)
     }
 
     /** The sign-in page finished with an account: no need to wait for the next poll. */
     internal fun markConnected() {
         _state.value = SessionState.Connected(null)
+        wake.trySend(Unit)
     }
 
     /** The sign-in page was closed without an account. */
     internal fun cancelConnect() {
         if (_state.value is SessionState.Connecting) _state.value = SessionState.SignedOut
+        wake.trySend(Unit)
     }
 
     companion object {
+        private const val INITIAL_PROBE_DELAY_MS = 1_200L
         private const val CONNECTING_POLL_MS = 700L
-        private const val IDLE_POLL_MS = 4_000L
+        private const val IDLE_POLL_MS = 60_000L
 
         /**
          * Spotify: the sp_dc cookie of open.spotify.com is the account, as on the desktop. Reading

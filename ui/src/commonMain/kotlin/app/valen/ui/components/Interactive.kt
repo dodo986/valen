@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RectangleShape
@@ -266,6 +267,8 @@ private class ValenTapIndicationNode(
     private var hoverIntentJob: Job? = null
     private var alphaAnim: Animatable<Float, *>? = null
     private var overlayAlpha = 0f
+    private var pressOrigin: Offset = Offset.Unspecified
+    private var pressWeight = 0f
 
     private var cachedSize = Size.Unspecified
     private var cachedDirection: LayoutDirection? = null
@@ -281,11 +284,14 @@ private class ValenTapIndicationNode(
                 when (interaction) {
                     is PressInteraction.Press -> {
                         presses++
+                        pressOrigin = interaction.pressPosition
+                        pressWeight = 1f
                         hoverIntentJob?.cancel()
                         onIntent?.invoke()
                     }
                     is PressInteraction.Release, is PressInteraction.Cancel -> {
                         presses = (presses - 1).coerceAtLeast(0)
+                        if (presses == 0) pressWeight = 0f
                     }
                     is HoverInteraction.Enter -> {
                         if (!compact) {
@@ -349,11 +355,23 @@ private class ValenTapIndicationNode(
     }
 
     override fun ContentDrawScope.draw() {
-        val a = overlayAlpha
+        val a = overlayAlpha.coerceIn(0f, 1f)
         if (a > 0.001f) {
+            val localized = pressWeight > 0f && pressOrigin != Offset.Unspecified && size.minDimension >= 40.dp.toPx()
+            val brush = if (localized) {
+                Brush.radialGradient(
+                    0f to Color.White.copy(alpha = (a * 1.15f).coerceAtMost(0.12f)),
+                    0.65f to Color.White.copy(alpha = a * 0.72f),
+                    1f to Color.White.copy(alpha = a * 0.45f),
+                    center = pressOrigin,
+                    radius = maxOf(size.width, size.height).coerceAtLeast(1f) * 0.85f,
+                )
+            } else {
+                null
+            }
             val fill = Color.White.copy(alpha = a)
             if (shape === RectangleShape) {
-                drawRect(fill)
+                if (brush != null) drawRect(brush) else drawRect(fill)
             } else {
                 val outline = if (cachedSize == size && cachedDirection == layoutDirection && cachedOutline != null) {
                     cachedOutline!!
@@ -364,7 +382,7 @@ private class ValenTapIndicationNode(
                         cachedOutline = it
                     }
                 }
-                drawOutline(outline, fill)
+                if (brush != null) drawOutline(outline, brush) else drawOutline(outline, fill)
             }
         }
         drawContent()

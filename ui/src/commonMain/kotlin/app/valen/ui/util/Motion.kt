@@ -11,3 +11,11 @@ import androidx.compose.runtime.Composable
  */
 @Composable
 internal expect fun systemReducedMotion(): Boolean
+
+/**
+ * True on low-RAM Android devices (`isLowRamDevice` or <= 3 GiB RAM) or software-rendered / very
+ * low-core desktop environments, allowing heavy shaders, film grain, and multi-pass blur to scale
+ * down automatically without changing the user's persisted preferences.
+ */
+@Composable
+internal expect fun rememberLowEndDevice(): Boolean

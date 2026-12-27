@@ -86,7 +86,7 @@ fun Modifier.rise(index: Int = 0): Modifier {
 /** A card under the pointer comes up toward it, and settles back with a spring when it leaves. */
 @Composable
 fun Modifier.hoverLift(source: MutableInteractionSource): Modifier {
-    if (LocalReducedMotion.current || LocalChrome.current.compact) return this
+    if (LocalReducedMotion.current || LocalChrome.current.compact || app.valen.ui.isAndroid) return this
     val hovered by source.collectIsHoveredAsState()
     val scale = animateFloatAsState(
         targetValue = if (hovered) Motion.HoverScale else 1f,
@@ -108,9 +108,9 @@ fun Modifier.hoverLift(source: MutableInteractionSource): Modifier {
 fun Modifier.cardTransform(seed: Int, source: MutableInteractionSource): Modifier {
     val reduced = LocalReducedMotion.current
     if (reduced) return this
-    val compact = LocalChrome.current.compact
+    val mobile = LocalChrome.current.compact || app.valen.ui.isAndroid
     val rest = remember(seed) { (Random(seed).nextFloat() * 2f - 1f) * Motion.PasteDegrees }
-    if (compact) {
+    if (mobile) {
         return pressScale(source).graphicsLayer { rotationZ = rest }
     }
     val pressed by source.collectIsPressedAsState()
@@ -145,15 +145,7 @@ fun Modifier.cardTransform(seed: Int, source: MutableInteractionSource): Modifie
 @Composable
 fun Modifier.tilt(): Modifier {
     val reduced = LocalReducedMotion.current
-    if (reduced) return this
-    if (LocalChrome.current.compact) {
-        val gyro = rememberGyroTilt(enabled = true)
-        return this.graphicsLayer {
-            rotationY = gyro.x * Motion.TiltDegrees
-            rotationX = -gyro.y * Motion.TiltDegrees
-            cameraDistance = 14f * density
-        }
-    }
+    if (reduced || app.valen.ui.isAndroid) return this
     val scope = rememberCoroutineScope()
     val x = remember { Animatable(0f) }
     val y = remember { Animatable(0f) }

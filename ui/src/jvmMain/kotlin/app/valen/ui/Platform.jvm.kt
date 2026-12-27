@@ -14,9 +14,17 @@ import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.concurrent.thread
 
+@Composable
+actual fun rememberSurfaceEpoch(): Int = 0
+
+@Composable
+actual fun rememberCrashLogAccess(): CrashLogAccess? = null
+
 /** No share sheet on the desktop: the link is copied instead. */
 @Composable
 actual fun rememberSystemShare(): (subject: String, text: String) -> Boolean = { _, _ -> false }
+
+actual val isAndroid: Boolean = false
 
 actual val canKeepScreenOn: Boolean = false
 

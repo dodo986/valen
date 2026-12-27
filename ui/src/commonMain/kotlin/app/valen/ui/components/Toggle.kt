@@ -46,6 +46,7 @@ fun Toggle(
     modifier: Modifier = Modifier,
 ) {
     val reduced = LocalReducedMotion.current
+    val haptics = app.valen.ui.util.LocalHaptics.current
     val source = rememberInteraction()
     val pressed by source.collectIsPressedAsState()
     // The ends, as fractions of the run from the left rest to the right rest.
@@ -75,7 +76,10 @@ fun Toggle(
                 interactionSource = source,
                 indication = null,
                 role = Role.Switch,
-                onValueChange = onChange,
+                onValueChange = { next ->
+                    haptics.play(app.valen.ui.util.HapticCue.GlassSnap)
+                    onChange(next)
+                },
             ),
     ) {
         Canvas(Modifier.size(TrackWidth, TrackHeight)) {

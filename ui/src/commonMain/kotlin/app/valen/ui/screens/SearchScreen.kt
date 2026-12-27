@@ -98,6 +98,7 @@ import app.valen.ui.components.rise
 import app.valen.ui.components.touchDragScroll
 import app.valen.ui.menu.MenuOrigin
 import app.valen.ui.theme.Layout
+import app.valen.ui.components.tap
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
@@ -114,6 +115,15 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 private const val DebounceMs = 320L
+
+/** Result-type filter inside [SearchResultsContent]. */
+private enum class SearchResultFilter(val label: String) {
+    EVERYTHING("Everything"),
+    SONGS("Songs"),
+    ARTISTS("Artists"),
+    ALBUMS("Albums"),
+    PLAYLISTS("Playlists"),
+}
 
 /** What the Search browse/results pane is currently displaying. */
 private sealed interface SearchPane {
@@ -229,6 +239,12 @@ fun SearchScreen(
     val favouriteSongs by remember(coordinator) {
         coordinator.settings.map { it.favouriteSongs }.distinctUntilChanged()
     }.collectAsState(coordinator.settings.value.favouriteSongs)
+    val persistedRecents by remember(coordinator) {
+        coordinator.settings.map { it.recentSearches }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.recentSearches)
+    val recentQueries = remember(persistedRecents, state.recentQueries) {
+        (state.recentQueries + persistedRecents).distinctBy { it.lowercase() }.take(8)
+    }
     val nowPlayingSlice by remember(coordinator) {
         coordinator.nowPlaying.map { Triple(it?.track?.key, it?.track?.artworkUrl, it?.isPlaying == true) }.distinctUntilChanged()
     }.collectAsState(
@@ -236,7 +252,12 @@ fun SearchScreen(
     )
     val queue by coordinator.queue.collectAsState()
     val queueIndex by coordinator.index.collectAsState()
-    val log by coordinator.stats.log.collectAsState()
+    // Only recompose SearchScreen when discrete plays/songs change, not every 5s listening tick.
+    val log by remember(coordinator) {
+        coordinator.stats.log.distinctUntilChanged { a, b ->
+            a.plays == b.plays && a.songs.size == b.songs.size && a.daily.size == b.daily.size
+        }
+    }.collectAsState(coordinator.stats.log.value)
     val focus = remember { FocusRequester() }
 
     val trimmed = state.query.trim()
@@ -257,6 +278,7 @@ fun SearchScreen(
                 state.answer = coordinator.unifiedSearch(trimmed, state.enabled, priority)
                 state.answered = question
                 state.recordQuery(trimmed)
+                coordinator.recordRecentSearch(trimmed)
             }
         }
     }
@@ -425,6 +447,10 @@ fun SearchScreen(
         }
     }
 
+    val pastedLink = remember(trimmed) {
+        if (trimmed.length >= 10) app.valen.core.parsePlaylistLink(trimmed) else null
+    }
+
     val onQueryChange: (String) -> Unit = { next ->
         if (next.isNotEmpty() && state.selectedCategory != null) {
             state.selectedCategory = null
@@ -486,12 +512,32 @@ fun SearchScreen(
                     )
                     Spacer(Modifier.height(Space.step6))
 
-                    if (trimmed.isEmpty() && state.recentQueries.isNotEmpty()) {
-                        Text(
-                            text = "Recent",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = ValenColors.Text2,
-                        )
+                    if (trimmed.isEmpty() && recentQueries.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Recent",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ValenColors.Text2,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ValenColors.Text3,
+                                modifier = Modifier
+                                    .tap(
+                                        onClick = {
+                                            state.recentQueries = emptyList()
+                                            coordinator.clearRecentSearches()
+                                        },
+                                        shape = app.valen.ui.theme.Radii.pillShape,
+                                    )
+                                    .padding(horizontal = Space.step2, vertical = 2.dp),
+                            )
+                        }
                         Spacer(Modifier.height(Space.step1))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(Space.step2),
@@ -499,7 +545,7 @@ fun SearchScreen(
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                         ) {
-                            state.recentQueries.forEach { recentQ ->
+                            recentQueries.forEach { recentQ ->
                                 FilterPill(
                                     label = recentQ,
                                     selected = false,
@@ -658,6 +704,26 @@ fun SearchScreen(
                                             .padding(start = Space.step3, end = chrome.gutter),
                                     ) {
                                         PageTop()
+                                        if (pastedLink != null) {
+                                            PastedLinkBanner(
+                                                link = pastedLink,
+                                                onOpen = {
+                                                    browser.open(
+                                                        BrowsePage.Listing(
+                                                            ServicePlaylist(
+                                                                provider = pastedLink.provider,
+                                                                id = pastedLink.playlistId ?: pastedLink.url,
+                                                                title = "${pastedLink.provider.label} playlist",
+                                                                owner = null,
+                                                                artworkUrl = null,
+                                                                link = pastedLink,
+                                                            ),
+                                                        ),
+                                                    )
+                                                },
+                                            )
+                                            Spacer(Modifier.height(Space.step4))
+                                        }
                                         SearchResultsContent(
                                             trimmed = pane.query,
                                             searching = isSearching,
@@ -753,6 +819,51 @@ fun SearchScreen(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             when (pane) {
                                 SearchPane.Browse -> {
+                                    if (recentQueries.isNotEmpty()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = "Recent",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = ValenColors.Text2,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = "Clear",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ValenColors.Text3,
+                                                modifier = Modifier
+                                                    .tap(
+                                                        onClick = {
+                                                            state.recentQueries = emptyList()
+                                                            coordinator.clearRecentSearches()
+                                                        },
+                                                        shape = app.valen.ui.theme.Radii.pillShape,
+                                                    )
+                                                    .padding(horizontal = Space.step2, vertical = 2.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.height(Space.step1))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .bleed(chrome.gutter)
+                                                .horizontalScroll(rememberScrollState())
+                                                .padding(horizontal = chrome.gutter),
+                                        ) {
+                                            recentQueries.forEach { recentQ ->
+                                                FilterPill(
+                                                    label = recentQ,
+                                                    selected = false,
+                                                    onClick = { onQueryChange(recentQ) },
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(Space.step5))
+                                    }
                                     if (recommended.isNotEmpty()) {
                                         SectionHeader(title = "Recommended for you")
                                         Spacer(Modifier.height(Space.step1))
@@ -821,6 +932,26 @@ fun SearchScreen(
                                 }
 
                                 is SearchPane.Results -> {
+                                    if (pastedLink != null) {
+                                        PastedLinkBanner(
+                                            link = pastedLink,
+                                            onOpen = {
+                                                browser.open(
+                                                    BrowsePage.Listing(
+                                                        ServicePlaylist(
+                                                            provider = pastedLink.provider,
+                                                            id = pastedLink.playlistId ?: pastedLink.url,
+                                                            title = "${pastedLink.provider.label} playlist",
+                                                            owner = null,
+                                                            artworkUrl = null,
+                                                            link = pastedLink,
+                                                        ),
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                        Spacer(Modifier.height(Space.step4))
+                                    }
                                     SearchResultsContent(
                                         trimmed = pane.query,
                                         searching = isSearching,
@@ -890,7 +1021,57 @@ private fun SearchResultsContent(
         return
     }
 
-    if (artistsFound.isNotEmpty()) {
+    var filter by remember(trimmed) { mutableStateOf(SearchResultFilter.EVERYTHING) }
+    val availableFilters = remember(hits.size, artistsFound.size, releases.size, lists.size) {
+        buildList {
+            if (hits.isNotEmpty()) add(SearchResultFilter.SONGS)
+            if (artistsFound.isNotEmpty()) add(SearchResultFilter.ARTISTS)
+            if (releases.isNotEmpty()) add(SearchResultFilter.ALBUMS)
+            if (lists.isNotEmpty()) add(SearchResultFilter.PLAYLISTS)
+        }
+    }
+    val activeFilter = if (filter == SearchResultFilter.EVERYTHING || filter in availableFilters) {
+        filter
+    } else {
+        SearchResultFilter.EVERYTHING
+    }
+    LaunchedEffect(availableFilters, filter) {
+        if (filter != SearchResultFilter.EVERYTHING && filter !in availableFilters) {
+            filter = SearchResultFilter.EVERYTHING
+        }
+    }
+    if (availableFilters.size > 1) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bleed(shelfBleed)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = shelfBleed),
+        ) {
+            FilterPill(
+                label = SearchResultFilter.EVERYTHING.label,
+                selected = activeFilter == SearchResultFilter.EVERYTHING,
+                onClick = { filter = SearchResultFilter.EVERYTHING },
+            )
+            availableFilters.forEach { tab ->
+                FilterPill(
+                    label = tab.label,
+                    selected = activeFilter == tab,
+                    onClick = { filter = tab },
+                )
+            }
+        }
+        Spacer(Modifier.height(Space.step4))
+    }
+
+    val showArtists = activeFilter == SearchResultFilter.EVERYTHING || activeFilter == SearchResultFilter.ARTISTS
+    val showSongs = activeFilter == SearchResultFilter.EVERYTHING || activeFilter == SearchResultFilter.SONGS
+    val showAlbums = activeFilter == SearchResultFilter.EVERYTHING || activeFilter == SearchResultFilter.ALBUMS
+    val showPlaylists = activeFilter == SearchResultFilter.EVERYTHING || activeFilter == SearchResultFilter.PLAYLISTS
+    val displayedHits = if (activeFilter == SearchResultFilter.SONGS) hits else shownHits
+
+    if (showArtists && artistsFound.isNotEmpty()) {
         SectionHeader(title = "Artists", modifier = Modifier.arrive(0, ItemArrival.Swing))
         Spacer(Modifier.height(Space.step2))
         val artistsRowState = rememberLazyListState()
@@ -903,7 +1084,7 @@ private fun SearchResultsContent(
                 .bleed(shelfBleed)
                 .touchDragScroll(artistsRowState, Orientation.Horizontal),
         ) {
-            itemsIndexed(artistsFound, key = { _, it -> it.key }) { i, artist ->
+            itemsIndexed(artistsFound, key = { i, it -> "${it.key}#$i" }, contentType = { _, _ -> "artist" }) { i, artist ->
                 ArtistBubble(
                     name = artist.name,
                     artwork = artist.imageUrl,
@@ -916,6 +1097,7 @@ private fun SearchResultsContent(
         Spacer(Modifier.height(Space.step6))
     }
 
+    if (showSongs) {
     if (artistsFound.isNotEmpty() || releases.isNotEmpty() || lists.isNotEmpty()) {
         SectionHeader(title = "Songs")
     }
@@ -946,7 +1128,7 @@ private fun SearchResultsContent(
                 .bleed(Space.step2)
                 .then(if (reduced) Modifier else Modifier.animateContentSize(Motion.liquid())),
         ) {
-            shownHits.forEachIndexed { i, hit ->
+            displayedHits.forEachIndexed { i, hit ->
                 val trackKey = hit.track.key
                 key(trackKey) {
                     ResultRow(
@@ -964,7 +1146,7 @@ private fun SearchResultsContent(
                 }
             }
         }
-        if (hits.size > SongsAtFirst + 2) {
+        if (activeFilter == SearchResultFilter.EVERYTHING && hits.size > SongsAtFirst + 2) {
             Spacer(Modifier.height(Space.step2))
             QuietButton(
                 label = if (folded) "All ${hits.size} songs" else "Fewer songs",
@@ -974,9 +1156,10 @@ private fun SearchResultsContent(
             )
         }
     }
+    }
 
-    if (releases.isNotEmpty()) {
-        Spacer(Modifier.height(Space.step8))
+    if (showAlbums && releases.isNotEmpty()) {
+        if (showSongs || showArtists) Spacer(Modifier.height(Space.step8))
         SectionHeader(title = "Albums")
         Spacer(Modifier.height(Space.step3))
         CoverShelf(releases, shelfBleed = shelfBleed, key = { it.key + "|" + it.artist + "|" + it.kind }) { i, release ->
@@ -996,8 +1179,8 @@ private fun SearchResultsContent(
         }
     }
 
-    if (lists.isNotEmpty()) {
-        Spacer(Modifier.height(Space.step8))
+    if (showPlaylists && lists.isNotEmpty()) {
+        if (showSongs || showArtists || showAlbums) Spacer(Modifier.height(Space.step8))
         SectionHeader(title = "Playlists")
         Spacer(Modifier.height(Space.step3))
         CoverShelf(lists, shelfBleed = shelfBleed, key = { it.provider.name + it.id }) { i, list ->
@@ -1014,6 +1197,35 @@ private fun SearchResultsContent(
                 modifier = Modifier.arrive(i, ItemArrival.Slap),
             )
         }
+    }
+}
+
+@Composable
+private fun PastedLinkBanner(
+    link: app.valen.core.PlaylistLink,
+    onOpen: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+        modifier = Modifier
+            .fillMaxWidth()
+            .tap(onClick = onOpen, shape = app.valen.ui.theme.Radii.cardShape, rest = ValenColors.Surface)
+            .padding(horizontal = Space.step4, vertical = Space.step3),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "${link.provider.label} playlist link",
+                style = MaterialTheme.typography.titleMedium,
+                color = ValenColors.Text,
+            )
+            Text(
+                text = "Open this playlist directly in Valen",
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text2,
+            )
+        }
+        app.valen.ui.components.PrimaryButton(label = "Open", small = true, onClick = onOpen)
     }
 }
 
@@ -1035,6 +1247,6 @@ private fun <T> CoverShelf(
             .bleed(shelfBleed)
             .touchDragScroll(rowState, Orientation.Horizontal),
     ) {
-        itemsIndexed(items, key = { _, it -> key(it) }) { i, item -> card(i, item) }
+        itemsIndexed(items, key = { i, it -> "${key(it)}#$i" }, contentType = { _, _ -> "card" }) { i, item -> card(i, item) }
     }
 }

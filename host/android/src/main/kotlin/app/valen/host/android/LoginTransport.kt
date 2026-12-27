@@ -47,7 +47,9 @@ import java.util.concurrent.TimeUnit
  * cookie, a `Set-Cookie` value or a sign-in code.
  */
 internal class LoginTransport(private val view: WebView, private val cookieJar: () -> CookieManager) {
-    private val http = OkHttpClient.Builder()
+    private val http = (AndroidPlayback.http?.newBuilder() ?: OkHttpClient.Builder())
+        // Dedicated dispatcher prevents sign-in code POSTs from queueing behind artwork/streams.
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 16; maxRequestsPerHost = 8 })
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(25, TimeUnit.SECONDS)

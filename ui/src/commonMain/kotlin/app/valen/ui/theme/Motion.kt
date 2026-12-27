@@ -13,6 +13,8 @@ import androidx.compose.ui.unit.dp
 
 val LocalMotionSpeed = compositionLocalOf { 1f }
 val LocalElementBlur = compositionLocalOf { true }
+/** True on low-RAM phones, legacy budget SoCs, or software-rendered desktops. */
+val LocalLowEndDevice = compositionLocalOf { false }
 
 /**
  * One motion vocabulary. Every animation in the app names a token from here; nothing invents a
@@ -171,6 +173,13 @@ object Motion {
     fun <T> lyricsFollow(): SpringSpec<T> = SpringSpec(stiffness = 115f, dampingRatio = 0.80f)
     fun <T> lyricFocus(): SpringSpec<T> = SpringSpec(stiffness = 155f, dampingRatio = 0.66f)
     fun <T> lyricDepth(): SpringSpec<T> = SpringSpec(stiffness = 110f, dampingRatio = 0.80f)
+    /** Smooth ease-in-out recenter curve for timed lyrics: never kicks at frame 1, zero overshoot. */
+    const val LyricsRecenterMs = 780
+    val LyricsSmoothRecenter: Easing = CubicBezierEasing(0.35f, 0f, 0.15f, 1f)
+    fun <T> lyricsRecenter(): FiniteAnimationSpec<T> = tween(LyricsRecenterMs, easing = LyricsSmoothRecenter)
+    /** Critically-damped per-row follow-through stagger (ms of lag per row away from the active line). */
+    const val LyricsStaggerLagPerRowMs = 46f
+    const val LyricsStaggerMaxRows = 9
     const val LyricsCascade = 0.095f
     const val LyricsCascadeLines = 8
     const val LyricsLagSeconds = 0.095f
@@ -415,6 +424,18 @@ object Motion {
 
     /** Vertical squash share while pulling the taller unified island sideways. */
     const val IslandSwipeSquash = 0.32f
+
+    /** Pulling the unified phone island upward lifts it slightly before blooming into Stage. */
+    val IslandPullCommit = 38.dp
+    const val IslandPullFlingDp = 620f
+    const val IslandPullStretchY = 0.045f
+
+    /**
+     * Paper settle & lift: crisp, near-critically-damped springs for paper objects (cards, rows,
+     * posters, sheets) so paper feels dry and physical — distinct from [jelly]'s liquid wobble.
+     */
+    fun <T> paperSettle(): SpringSpec<T> = SpringSpec(stiffness = 460f, dampingRatio = 0.84f)
+    fun <T> paperLift(): SpringSpec<T> = SpringSpec(stiffness = 620f, dampingRatio = 0.78f)
 
     /**
      * The stage pulled sideways: the song follows the finger one-to-one up to [SwipeCommit],

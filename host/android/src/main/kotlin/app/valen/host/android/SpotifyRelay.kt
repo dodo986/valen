@@ -381,7 +381,9 @@ internal class SpotifyRelay(
         private const val ORIGIN = "https://open.spotify.com"
 
         private val http: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            (AndroidPlayback.http?.newBuilder() ?: OkHttpClient.Builder())
+                // Dedicated dispatcher prevents Spotify Connect control relays from queueing behind artwork/streams.
+                .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 24; maxRequestsPerHost = 12 })
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .pingInterval(15, TimeUnit.SECONDS)

@@ -151,9 +151,12 @@ class DiscordIpc private constructor(private val link: Link) : AutoCloseable {
         private const val MAX_FRAME = 1 shl 20
 
         /** Opens the first socket a running Discord answers on, handshaken; null when none is there. */
-        fun open(clientId: String, candidates: List<File> = sockets()): DiscordIpc? {
+        fun open(clientId: String, candidates: List<File>? = null): DiscordIpc? {
+            // Windows has no Unix sockets to try; Discord there listens on a named pipe.
+            if (candidates == null && Windows.isWindows) return openPipes(clientId) { null }
+            val resolved = candidates ?: existingSocketCandidates()
             var refused: Refused? = null
-            for (path in candidates) {
+            for (path in resolved) {
                 if (!path.exists()) continue
                 val channel = runCatching {
                     SocketChannel.open(StandardProtocolFamily.UNIX).also { it.connect(UnixDomainSocketAddress.of(path.toPath())) }
@@ -169,10 +172,34 @@ class DiscordIpc private constructor(private val link: Link) : AutoCloseable {
                     runCatching { channel.close() }
                 }
             }
-            // Windows has no Unix sockets to try; Discord there listens on a named pipe.
             if (Windows.isWindows) return openPipes(clientId) { refused }
             refused?.let { throw it }
             return null
+        }
+
+        /** Only builds socket paths inside directories that actually exist, avoiding hundreds of failed stats. */
+        private fun existingSocketCandidates(env: Map<String, String> = System.getenv()): List<File> {
+            val bases = listOfNotNull(env["XDG_RUNTIME_DIR"], env["TMPDIR"], env["TMP"], env["TEMP"], "/tmp")
+                .filter { it.isNotBlank() }.distinct()
+            val inside = listOf(
+                "",
+                "app/com.discordapp.Discord/",
+                "app/com.discordapp.DiscordCanary/",
+                "app/com.discordapp.DiscordPTB/",
+                "app/dev.vencord.Vesktop/",
+                ".flatpak/dev.vencord.Vesktop/xdg-run/",
+                "snap.discord/",
+                "snap.discord-canary/",
+            )
+            val result = ArrayList<File>(16)
+            for (base in bases) {
+                for (sub in inside) {
+                    val dir = if (sub.isEmpty()) File(base) else File(base, sub)
+                    if (!dir.isDirectory) continue
+                    for (i in 0..9) result.add(File(dir, "discord-ipc-$i"))
+                }
+            }
+            return result
         }
 
         /**

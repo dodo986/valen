@@ -37,6 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Text
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -91,6 +93,11 @@ import app.valen.ui.profile.CrtTv
 import app.valen.ui.profile.PictureKind
 import app.valen.ui.profile.rememberPicturePicker
 import app.valen.ui.screens.CrossfadeSettingsSection
+import app.valen.ui.sync.AndroidPairLaunchCard
+import app.valen.ui.sync.DesktopQrPairingCard
+import app.valen.ui.sync.OnboardingSyncedCard
+import app.valen.ui.sync.SyncScannerHost
+import app.valen.ui.sync.supportsQrScanner
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
@@ -101,7 +108,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class Step { Hello, Name, Artists, Songs, Picture, Look, Feel, Basics, Done }
+private enum class Step { Hello, Sync, Name, Artists, Songs, Picture, Look, Feel, Basics, Done }
 
 /** Artists to start from before anything is searched: a spread of sounds, nothing more. */
 private val Starters = listOf(
@@ -120,25 +127,53 @@ private val Starters = listOf(
 fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier) {
     val scope = LocalAppScope.current
     val settings by coordinator.settings.collectAsState()
+    val sync = coordinator.sync
+    val onboardingSync by (sync?.onboardingSync?.collectAsState() ?: remember { mutableStateOf(null) })
     var step by remember { mutableStateOf(Step.Hello) }
+    var showScanner by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(settings.profileName) }
     val artists = remember { mutableStateListOf<String>().apply { addAll(settings.favouriteArtists) } }
     val songs = remember { mutableStateListOf<Track>().apply { addAll(settings.favouriteSongs) } }
     val reduced = LocalReducedMotion.current
 
+    // Keep Welcome draft fields updated when an initial Wi-Fi Sync pulls an existing peer profile.
+    LaunchedEffect(onboardingSync) {
+        val synced = onboardingSync ?: return@LaunchedEffect
+        val latest = coordinator.settings.value
+        if (latest.profileName.isNotBlank()) name = latest.profileName
+        if (latest.favouriteArtists.isNotEmpty()) {
+            artists.clear()
+            artists.addAll(latest.favouriteArtists)
+        }
+        if (latest.favouriteSongs.isNotEmpty()) {
+            songs.clear()
+            songs.addAll(latest.favouriteSongs)
+        }
+        if (step == Step.Hello) step = Step.Sync
+    }
+
     fun finish() {
         coordinator.setProfileName(name.trim())
         coordinator.setFavourites(artists.toList(), songs.toList())
+        sync?.clearOnboardingSync()
+        coordinator.setOnboarded(true)
+    }
+
+    fun finishSynced() {
+        sync?.clearOnboardingSync()
         coordinator.setOnboarded(true)
     }
 
     fun go(next: Step) { step = next }
 
+    val progressSteps = remember { Step.entries.filter { it != Step.Sync } }
+    val dotIndex = progressSteps.indexOf(if (step == Step.Sync) Step.Hello else step).coerceAtLeast(0)
+
     Box(modifier = modifier.fillMaxSize().background(ValenColors.Background)) {
         AmbientWash(tones = ArtworkPalette.Neutral, drift = true, fade = 0.8f, modifier = Modifier.fillMaxSize())
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = LocalChrome.current.gutter)) {
             Spacer(Modifier.height(Space.step6))
-            Dots(current = step.ordinal, count = Step.entries.size, modifier = Modifier.align(Alignment.CenterHorizontally))
+            Dots(current = dotIndex, count = progressSteps.size, modifier = Modifier.align(Alignment.CenterHorizontally))
             AnimatedContent(
                 targetState = step,
                 transitionSpec = {
@@ -166,7 +201,25 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                                 .padding(vertical = Space.step8),
                         ) {
                             when (shown) {
-                                Step.Hello -> Hello(onStart = { go(Step.Name) })
+                                Step.Hello -> Hello(
+                                    hasSync = sync != null,
+                                    onStart = { go(Step.Name) },
+                                    onSync = {
+                                        go(Step.Sync)
+                                        if (supportsQrScanner) showScanner = true
+                                    },
+                                )
+                                Step.Sync -> if (sync != null) {
+                                    WelcomeSyncStep(
+                                        coordinator = coordinator,
+                                        sync = sync,
+                                        synced = onboardingSync,
+                                        avatarUri = settings.avatar,
+                                        onOpenScanner = { showScanner = true },
+                                        onJumpIn = ::finishSynced,
+                                        onContinueSetup = { go(Step.Name) },
+                                    )
+                                }
                                 Step.Name -> NameStep(name = name, onName = { name = it.take(40) })
                                 Step.Artists -> ArtistsStep(coordinator, artists)
                                 Step.Songs -> SongsStep(coordinator, songs)
@@ -180,12 +233,22 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                     }
                 }
             }
-            if (step != Step.Hello && step != Step.Done) {
+            if (step == Step.Sync) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(bottom = Space.step6),
                 ) {
-                    QuietButton(label = "Back", onClick = { go(Step.entries[step.ordinal - 1]) })
+                    QuietButton(label = "Back", onClick = { go(Step.Hello) })
+                    Spacer(Modifier.weight(1f))
+                    QuietButton(label = "Set up fresh instead", onClick = { go(Step.Name) })
+                }
+            } else if (step != Step.Hello && step != Step.Done) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = Space.step6),
+                ) {
+                    val prevStep = if (step == Step.Name) Step.Hello else Step.entries[step.ordinal - 1]
+                    QuietButton(label = "Back", onClick = { go(prevStep) })
                     Spacer(Modifier.weight(1f))
                     val ready = when (step) {
                         Step.Name -> name.isNotBlank()
@@ -200,6 +263,13 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                     }
                 }
             }
+        }
+        if (sync != null) {
+            SyncScannerHost(
+                sync = sync,
+                visible = showScanner,
+                onDismiss = { showScanner = false },
+            )
         }
     }
 }
@@ -233,12 +303,77 @@ private fun Title(text: String, line: String? = null) {
 }
 
 @Composable
-private fun Hello(onStart: () -> Unit) {
+private fun Hello(
+    hasSync: Boolean,
+    onStart: () -> Unit,
+    onSync: () -> Unit,
+) {
     Spacer(Modifier.height(Space.step10))
     Tag(ink = ValenColors.Primary, mist = ValenColors.Primary, modifier = Modifier.width(300.dp).arrive(0, ItemArrival.Slap))
     Spacer(Modifier.height(Space.step8))
     Title("Hi there 🥺", "Let's set up Valen. It takes a minute.")
-    PrimaryButton(label = "Start", onClick = onStart, modifier = Modifier.arrive(2))
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Space.step3),
+        modifier = Modifier.arrive(2),
+    ) {
+        PrimaryButton(label = "Start", onClick = onStart)
+        if (hasSync) {
+            QuietButton(
+                label = if (supportsQrScanner) "Sync with desktop" else "Pair with Android",
+                icon = if (supportsQrScanner) Icons.Rounded.QrCodeScanner else Icons.Rounded.QrCode2,
+                onClick = onSync,
+            )
+            Text(
+                text = if (supportsQrScanner) {
+                    "Bring over your playlists, taste, and profile over Wi-Fi."
+                } else {
+                    "Scan from Android to sync your profile and control music over Wi-Fi."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text3,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WelcomeSyncStep(
+    coordinator: PlaybackCoordinator,
+    sync: app.valen.core.SyncController,
+    synced: app.valen.core.SyncOnboardingResult?,
+    avatarUri: String?,
+    onOpenScanner: () -> Unit,
+    onJumpIn: () -> Unit,
+    onContinueSetup: () -> Unit,
+) {
+    if (synced != null) {
+        Title("Connected", "Your devices are paired over Wi-Fi.")
+        OnboardingSyncedCard(
+            result = synced,
+            avatarUri = avatarUri,
+            onJumpIn = onJumpIn,
+            onContinueSetup = onContinueSetup,
+            modifier = Modifier.arrive(2),
+        )
+    } else if (supportsQrScanner) {
+        Title("Sync with desktop", "Bring over your playlists, taste, and profile in one scan.")
+        AndroidPairLaunchCard(
+            sync = sync,
+            onOpenScanner = onOpenScanner,
+            modifier = Modifier.arrive(2),
+        )
+    } else {
+        Title("Pair with Android", "Open Valen on your phone on the same Wi-Fi and scan this code.")
+        DesktopQrPairingCard(
+            sync = sync,
+            coordinator = coordinator,
+            autoStart = true,
+            onManualOpen = onOpenScanner,
+            modifier = Modifier.arrive(2),
+        )
+    }
 }
 
 @Composable

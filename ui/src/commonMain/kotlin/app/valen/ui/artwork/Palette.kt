@@ -222,6 +222,7 @@ object ArtworkPalette {
 
     private val cache = mutableStateMapOf<String, ArtworkTones>()
     private val order = ArrayDeque<String>()
+    private val orderLock = Any()
     private const val MAX_CACHE_ENTRIES = 128
 
     /**
@@ -242,17 +243,24 @@ object ArtworkPalette {
 
     /** The value was computed elsewhere (the artwork composable) and is being handed over. */
     fun put(url: String, tones: ArtworkTones) {
-        cache[url] = tones
-        order.remove(url)
-        order.addLast(url)
-        while (order.size > MAX_CACHE_ENTRIES) {
-            cache.remove(order.removeFirst())
+        val evicted = synchronized(orderLock) {
+            order.remove(url)
+            order.addLast(url)
+            buildList {
+                while (order.size > MAX_CACHE_ENTRIES) {
+                    add(order.removeFirst())
+                }
+            }
+        }
+        runCatching {
+            cache[url] = tones
+            evicted.forEach { cache.remove(it) }
         }
     }
 
     fun clear() {
-        cache.clear()
-        order.clear()
+        synchronized(orderLock) { order.clear() }
+        runCatching { cache.clear() }
     }
 }
 

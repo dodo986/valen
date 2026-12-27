@@ -18,6 +18,8 @@ import app.valen.core.SessionState
 import app.valen.core.ListeningStats
 import app.valen.core.ListeningStore
 import app.valen.core.SettingsStore
+import app.valen.core.SyncPlatform
+import app.valen.sync.WifiSyncEngine
 import app.valen.host.android.AndroidPlayback
 import app.valen.host.android.engine.NativeSpotifyAudio
 import app.valen.host.android.AndroidSignIn
@@ -58,6 +60,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import app.valen.host.android.BrowserIdentity
 import app.valen.update.GithubUpdater
@@ -79,8 +82,16 @@ import java.util.concurrent.atomic.AtomicReference
  * music outlives activities.
  */
 object ValenRuntime {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { ctx, err ->
+        android.util.Log.e("ValenRuntime", "Uncaught coroutine error (${ctx[kotlinx.coroutines.CoroutineName]?.name ?: "bg"}): ${err.message}", err)
+        CrashLog.record(appContextRef, "coroutine", err)
+    }
+
+    @Volatile
+    private var appContextRef: Context? = null
+
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
+    private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + exceptionHandler)
 
     private var started = false
 
@@ -102,6 +113,8 @@ object ValenRuntime {
     private var nativeSpotify: NativeSpotifyAudio? = null
     private var spotifyProvider: SpotifyProvider? = null
     private var sharedExo: SharedAudioPlayer? = null
+    private var trackInfoCatalog: AggregatedTrackInfoCatalog? = null
+    private var lyricsTranslator: GoogleLyricsTranslator? = null
 
     /** Updates from Valen's GitHub releases; the install receiver reports back to it. */
     var updater: GithubUpdater? = null
@@ -109,6 +122,10 @@ object ValenRuntime {
 
     /** Playlists downloaded to the phone (`Music/Valen`); null when that could not be set up. */
     var shelf: DiskShelf? = null
+        private set
+
+    /** Encrypted LAN Wi-Fi Sync engine pairing this phone with desktop Valen. */
+    var sync: WifiSyncEngine? = null
         private set
 
     private val hidden = LinkedHashMap<ProviderId, HiddenPageHost>()
@@ -128,12 +145,33 @@ object ValenRuntime {
 
     fun coordinatorOrNull(): PlaybackCoordinator? = if (started) coordinator else null
 
+    /** Releases non-essential in-memory caches and hibernates idle Spotify WebView under memory pressure. */
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) {
+        if (!started) return
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            trackInfoCatalog?.clearCache()
+            lyricsTranslator?.clearCache()
+        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            AndroidPlayback.trimMemory()
+        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            val snap = coordinator.snapshot.value
+            val spotifyPlaying = snap?.isPlaying == true && snap.track?.provider == ProviderId.SPOTIFY
+            if (!spotifyPlaying) {
+                webPlayer?.hibernate()
+            }
+        }
+    }
+
     fun scopeOrNull(): CoroutineScope? = if (started) scope else null
 
     fun setForeground(foreground: Boolean) {
         if (!started) return
         sharedExo?.setForeground(foreground)
         if (::coordinator.isInitialized) coordinator.setForeground(foreground)
+        sync?.onForegroundChanged(foreground)
     }
 
     fun flushOffMain() {
@@ -144,6 +182,7 @@ object ValenRuntime {
                 runCatching { coordinator.saveSession() }
                 runCatching { coordinator.flushSettings() }
             }
+            runCatching { sync?.flush() }
         }
         flushSessions()
     }
@@ -155,8 +194,10 @@ object ValenRuntime {
         if (started) return
         started = true
         val app = context.applicationContext
+        appContextRef = app
 
         val http = OkHttpClient.Builder()
+            .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 12 })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
@@ -230,7 +271,7 @@ object ValenRuntime {
         // Downloads: one song at a time from YouTube Music or SoundCloud (a Spotify song as its copy
         // there), tagged by Valen's own writers, kept in Music/Valen where every player sees them.
         // The shelf works off the main thread: its files are written as the library changes.
-        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
         val shelf = runCatching {
             DiskShelf(
                 root = AndroidStorage.downloads(app),
@@ -281,11 +322,24 @@ object ValenRuntime {
             repo = BuildConfig.UPDATE_REPO,
             installer = ApkInstaller(app),
             http = http,
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler),
             folder = File(app.filesDir, "updates"),
         )
         this.updater = updater
 
+        val infoCatalog = AggregatedTrackInfoCatalog(http).also { trackInfoCatalog = it }
+        val translator = GoogleLyricsTranslator(http).also { lyricsTranslator = it }
+        val wifiSync = WifiSyncEngine(
+            localPlatform = SyncPlatform.ANDROID,
+            storeFile = File(app.filesDir, "sync.json"),
+            profileDir = File(app.filesDir, "profile"),
+            scope = workScope,
+            defaultDeviceName = androidDeviceName(),
+            serverEnabled = false,
+            isWifiConnected = { isWifiOrLanConnected(app) },
+            acquireMulticastLock = { acquireWifiMulticastLock(app) },
+        ).also { this.sync = it }
+        registerWifiReconnectCallback(app, wifiSync)
         coordinator = PlaybackCoordinator(
             providers = providers,
             scope = workScope,
@@ -304,9 +358,9 @@ object ValenRuntime {
             offline = shelf,
             version = version,
             updates = updater,
-            trackInfo = AggregatedTrackInfoCatalog(http),
-            lyricsTranslator = GoogleLyricsTranslator(http),
-            autoEq = AutoEqRepository(File(app.filesDir, "autoeq"), http),
+            trackInfo = infoCatalog,
+            lyricsTranslator = translator,
+            autoEq = AutoEqRepository(File(app.cacheDir, "autoeq"), http),
             scrobble = ScrobbleTimer(
                 client = Audioscrobbler(http),
                 configFile = File(app.filesDir, "scrobble.json"),
@@ -320,6 +374,7 @@ object ValenRuntime {
             ),
             cast = LanCastController(http, scope),
             videoResolver = YoutubeVideoResolver(http),
+            sync = wifiSync,
         )
         workScope.launch {
             var lastKey: String? = null
@@ -330,7 +385,7 @@ object ValenRuntime {
                 if (key != lastKey || playing != lastPlaying) {
                     lastKey = key
                     lastPlaying = playing
-                    ValenWidgetProvider.pushUpdate(app)
+                    runCatching { ValenWidgetProvider.pushUpdate(app) }
                 }
             }
         }
@@ -339,6 +394,7 @@ object ValenRuntime {
             PlaylistStore(File(app.filesDir, "playlists.json"), async = true),
             clock = { System.currentTimeMillis() },
         )
+        wifiSync.attach(coordinator, library)
         localSongs.set { library.playlists.value.flatMap { it.tracks }.filter { it.provider == ProviderId.LOCAL } }
         // "Offline": every song downloaded or kept whole by the song cache, while there is one.
         OfflineList(coordinator, library, io).start()
@@ -367,27 +423,27 @@ object ValenRuntime {
 
         AndroidPlayback.controls = object : AndroidPlayback.Controls {
             override fun play() {
-                scope.launch { coordinator.resume() }
+                scope.launch { runCatching { coordinator.resume() } }
             }
 
             override fun pause() {
-                scope.launch { coordinator.pause() }
+                scope.launch { runCatching { coordinator.pause() } }
             }
 
             override fun next() {
-                scope.launch { coordinator.next() }
+                scope.launch { runCatching { coordinator.next() } }
             }
 
             override fun previous() {
-                scope.launch { coordinator.previous() }
+                scope.launch { runCatching { coordinator.previous() } }
             }
 
             override fun seek(positionMs: Long) {
-                scope.launch { coordinator.seek(positionMs) }
+                scope.launch { runCatching { coordinator.seek(positionMs) } }
             }
 
             override fun skipToIndex(index: Int) {
-                scope.launch { coordinator.skipTo(index) }
+                scope.launch { runCatching { coordinator.skipTo(index) } }
             }
         }
 
@@ -428,34 +484,35 @@ object ValenRuntime {
                     page.ensureLoaded()
                 }
             }
+            // Reactive hibernation: only schedules a single delayed timer on state changes instead
+            // of polling every 15 s forever while idle or hibernated.
             workScope.launch {
-                var lastSpotifyActiveMs = System.currentTimeMillis()
-                var nativePlayingSinceMs = 0L
-                while (isActive) {
-                    delay(15_000)
-                    val now = System.currentTimeMillis()
-                    val active = coordinator.nowPlaying.value?.track?.provider
-                    val isPlaying = coordinator.snapshot.value?.isPlaying == true
-                    if (isPlaying && active == ProviderId.SPOTIFY) {
-                        lastSpotifyActiveMs = now
-                        if (nativeSpotify?.holdsPlayback == true && sp?.api?.http?.hasToken() == true) {
-                            if (nativePlayingSinceMs == 0L) nativePlayingSinceMs = now
-                            if (now - nativePlayingSinceMs >= NATIVE_WEBVIEW_HIBERNATE_MS) {
-                                page.hibernate()
+                var hibernateJob: kotlinx.coroutines.Job? = null
+                coordinator.nowPlaying
+                    .map { snap -> (snap?.track?.provider) to (snap?.isPlaying == true) }
+                    .distinctUntilChanged()
+                    .collect { (active, isPlaying) ->
+                        hibernateJob?.cancel()
+                        hibernateJob = null
+                        if (isPlaying && active == ProviderId.SPOTIFY) {
+                            if (nativeSpotify?.holdsPlayback == true && sp?.api?.http?.hasToken() == true) {
+                                hibernateJob = launch {
+                                    delay(NATIVE_WEBVIEW_HIBERNATE_MS)
+                                    if (nativeSpotify?.holdsPlayback == true && sp.api.http.hasToken()) {
+                                        page.hibernate()
+                                    }
+                                }
                             }
                         } else {
-                            nativePlayingSinceMs = 0L
-                        }
-                    } else {
-                        nativePlayingSinceMs = 0L
-                        val otherPlaying = isPlaying && active != null && active != ProviderId.SPOTIFY
-                        val threshold = if (otherPlaying) OTHER_PROVIDER_HIBERNATE_MS else IDLE_HIBERNATE_MS
-                        if (now - lastSpotifyActiveMs >= threshold) {
-                            page.hibernate()
-                            nativeSpotify?.let { runCatching { it.stop() } }
+                            val otherPlaying = isPlaying && active != null && active != ProviderId.SPOTIFY
+                            val threshold = if (otherPlaying) OTHER_PROVIDER_HIBERNATE_MS else IDLE_HIBERNATE_MS
+                            hibernateJob = launch {
+                                delay(threshold)
+                                page.hibernate()
+                                nativeSpotify?.let { runCatching { it.stop() } }
+                            }
                         }
                     }
-                }
             }
         }
     }
@@ -527,7 +584,9 @@ object ValenRuntime {
                     delay(150)
                 }
             },
-            scope = scope,
+            // Run NativeEngine off the Android Main thread so dealer/JSON/HTTP state work never
+            // stalls UI frames or throws onto Dispatchers.Main.immediate.
+            scope = workScope,
         )
         AndroidPlayback.nativeSpotifyOwnsPlayback = { nativeAudio.on || nativeAudio.holdsPlayback }
         nativeAudio.onFailure = { msg, trackUri ->
@@ -562,6 +621,53 @@ object ValenRuntime {
     fun detachHidden(container: ViewGroup) {
         if (!started) return
         webPlayer?.let { page -> runCatching { page.detach(container) } }
+    }
+
+    private fun androidDeviceName(): String {
+        val model = android.os.Build.MODEL.orEmpty().trim()
+        val mfr = android.os.Build.MANUFACTURER.orEmpty().trim()
+        val combined = when {
+            model.isEmpty() -> "Android phone"
+            mfr.isNotEmpty() && !model.startsWith(mfr, ignoreCase = true) -> "$mfr $model"
+            else -> model
+        }
+        return combined.take(24)
+    }
+
+    private fun isWifiOrLanConnected(app: Context): Boolean = runCatching {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return@runCatching true
+        val active = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+    }.getOrDefault(true)
+
+    private fun acquireWifiMulticastLock(app: Context): AutoCloseable? = runCatching {
+        val wm = app.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            ?: return@runCatching null
+        val lock = wm.createMulticastLock("valen-wifi-sync").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+        AutoCloseable { runCatching { if (lock.isHeld) lock.release() } }
+    }.getOrNull()
+
+    private fun registerWifiReconnectCallback(app: Context, sync: WifiSyncEngine) {
+        runCatching {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+            val request = android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(
+                request,
+                object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) {
+                        sync.onNetworkAvailable()
+                    }
+                },
+            )
+        }
     }
 
     /** The most a phone keeps of songs on disk (about 400 songs). */

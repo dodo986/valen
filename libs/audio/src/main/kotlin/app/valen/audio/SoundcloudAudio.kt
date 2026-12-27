@@ -97,7 +97,7 @@ class SoundcloudAudio(
 
     @Volatile private var clientId: String? = null
     @Volatile private var clientIdAt: Long = 0L
-    private val clientIdLock = Any()
+    private val clientIdMutex = Mutex()
     /** The last session known good, so a renewed access token is not thrown away between calls. */
     @Volatile private var session: SoundcloudSession? = null
 
@@ -170,7 +170,7 @@ class SoundcloudAudio(
      * it sent for the rest are fetched ([tracksById]). Missing rows are left out of the answer, so
      * a set whose private or removed songs cannot be read says so through [SoundcloudPlaylist.truncated].
      */
-    private fun hydrate(rows: List<JsonElement>, token: String?): List<SoundcloudTrack> {
+    private suspend fun hydrate(rows: List<JsonElement>, token: String?): List<SoundcloudTrack> {
         val out = arrayOfNulls<SoundcloudTrack>(rows.size)
         val missing = ArrayList<Pair<Int, String>>()
         rows.forEachIndexed { index, element ->
@@ -198,7 +198,7 @@ class SoundcloudAudio(
     }
 
     /** Whole rows for a set's bare ids, in any order; what SoundCloud will not answer is left out. */
-    private fun tracksById(ids: List<String>, token: String?): Map<String, SoundcloudTrack> {
+    private suspend fun tracksById(ids: List<String>, token: String?): Map<String, SoundcloudTrack> {
         val out = LinkedHashMap<String, SoundcloudTrack>()
         for (chunk in ids.chunked(TRACKS_BY_IDS_MAX)) {
             val path = "https://api-v2.soundcloud.com/tracks?ids=${chunk.joinToString(",")}"
@@ -217,7 +217,7 @@ class SoundcloudAudio(
      * Sets with the first song's cover standing in for a set that has none of its own: SoundCloud's
      * own cards do the same, and the listing rows only carry the songs' ids.
      */
-    private fun setsWithCovers(rows: List<JsonElement>): List<SoundcloudPlaylist> {
+    private suspend fun setsWithCovers(rows: List<JsonElement>): List<SoundcloudPlaylist> {
         val sets = rows.mapNotNull { it.asSetOrNull() }
         if (sets.none { it.artworkUrl == null }) return sets
         val firstIds = HashMap<String, String>()
@@ -348,7 +348,7 @@ class SoundcloudAudio(
         authenticated(session) { token -> accountUsersWith(token, userId, "followers", limit) }
     }
 
-    private fun meUserIdOrNull(token: String): String? = try {
+    private suspend fun meUserIdOrNull(token: String): String? = try {
         api("https://api-v2.soundcloud.com/me", token).str("id")
     } catch (e: SoundcloudUnauthorized) {
         throw e
@@ -370,7 +370,7 @@ class SoundcloudAudio(
         )
     }
 
-    private fun accountPlaylistsWith(token: String, limit: Int): List<SoundcloudPlaylist> {
+    private suspend fun accountPlaylistsWith(token: String, limit: Int): List<SoundcloudPlaylist> {
         val userId = meUserIdOrNull(token)
         val base = if (userId != null) {
             "https://api-v2.soundcloud.com/users/$userId/playlists"
@@ -391,7 +391,7 @@ class SoundcloudAudio(
         return setsWithCovers(rows).distinctBy { it.id }
     }
 
-    private fun accountUsersWith(token: String, targetUserId: String?, edge: String, limit: Int): List<SoundcloudUser> {
+    private suspend fun accountUsersWith(token: String, targetUserId: String?, edge: String, limit: Int): List<SoundcloudUser> {
         val resolvedId = targetUserId?.trim()?.takeIf { it.isNotEmpty() } ?: meUserIdOrNull(token)
         val base = if (resolvedId != null) {
             "https://api-v2.soundcloud.com/users/$resolvedId/$edge"
@@ -485,7 +485,7 @@ class SoundcloudAudio(
         }
     }
 
-    private fun ownedPlaylist(playlistId: String, token: String): Pair<String, JsonObject> {
+    private suspend fun ownedPlaylist(playlistId: String, token: String): Pair<String, JsonObject> {
         val path = "https://api-v2.soundcloud.com/playlists/$playlistId"
         val me = api("https://api-v2.soundcloud.com/me", token).str("id")
         val current = api(path, token)
@@ -505,7 +505,7 @@ class SoundcloudAudio(
         return ids.map { it!! }
     }
 
-    private fun replacePlaylistTracks(path: String, playlistId: String, token: String, nextIds: List<String>, action: String) {
+    private suspend fun replacePlaylistTracks(path: String, playlistId: String, token: String, nextIds: List<String>, action: String) {
         val body = buildJsonObject {
             putJsonObject("playlist") {
                 put("tracks", JsonArray(nextIds.map { id -> buildJsonObject { put("id", id.toLong()) } }))
@@ -563,20 +563,26 @@ class SoundcloudAudio(
 
     // ── The API's client id ──
 
-    private fun clientId(force: Boolean = false): String = synchronized(clientIdLock) {
-        val cached = clientId
-        val fresh = cached != null && now() - clientIdAt < CLIENT_ID_TTL_MS
-        if (!force && fresh) return cached!!
-        val html = get(HOME, accept = "text/html")
-        val id = CLIENT_ID.find(html)?.groupValues?.get(1)
-            ?: scrapeClientIdFromBundles(html)
-            ?: throw IllegalStateException("SoundCloud did not hand out a client id")
-        clientId = id
-        clientIdAt = now()
-        return id
+    private suspend fun clientId(force: Boolean = false): String {
+        if (!force) {
+            val cached = clientId
+            if (cached != null && now() - clientIdAt < CLIENT_ID_TTL_MS) return cached
+        }
+        return clientIdMutex.withLock {
+            val cached = clientId
+            val fresh = cached != null && now() - clientIdAt < CLIENT_ID_TTL_MS
+            if (!force && fresh) return@withLock cached!!
+            val html = get(HOME, accept = "text/html")
+            val id = CLIENT_ID.find(html)?.groupValues?.get(1)
+                ?: scrapeClientIdFromBundles(html)
+                ?: throw IllegalStateException("SoundCloud did not hand out a client id")
+            clientId = id
+            clientIdAt = now()
+            id
+        }
     }
 
-    private fun scrapeClientIdFromBundles(html: String): String? {
+    private suspend fun scrapeClientIdFromBundles(html: String): String? {
         val scripts = SCRIPT_SRC.findAll(html).map { it.groupValues[1] }.toList()
         for (src in scripts.asReversed().take(3)) {
             val js = runCatching { get(src, accept = "*/*") }.getOrNull() ?: continue
@@ -585,7 +591,7 @@ class SoundcloudAudio(
         return null
     }
 
-    private fun api(path: String, token: String? = null): JsonObject {
+    private suspend fun api(path: String, token: String? = null): JsonObject {
         val separator = if (path.contains('?')) '&' else '?'
         val url = "$path${separator}client_id=${clientId()}"
         val body = get(url, accept = "application/json", authorization = token?.takeIf { it.isNotBlank() }?.let { "OAuth $it" })
@@ -598,7 +604,7 @@ class SoundcloudAudio(
     }
 
     /** Like [api], for the endpoints that answer with a bare array (`/tracks?ids=…`). */
-    private fun apiArray(path: String, token: String? = null): JsonArray {
+    private suspend fun apiArray(path: String, token: String? = null): JsonArray {
         val separator = if (path.contains('?')) '&' else '?'
         val url = "$path${separator}client_id=${clientId()}"
         val body = get(url, accept = "application/json", authorization = token?.takeIf { it.isNotBlank() }?.let { "OAuth $it" })
@@ -606,7 +612,7 @@ class SoundcloudAudio(
             ?: throw IllegalStateException("SoundCloud sent an answer Valen could not read")
     }
 
-    private fun get(url: String, accept: String, authorization: String? = null): String {
+    private suspend fun get(url: String, accept: String, authorization: String? = null): String {
         var currentUrl = url
         var attempt = 0
         while (attempt < 2) {
@@ -616,9 +622,10 @@ class SoundcloudAudio(
                 .header("User-Agent", USER_AGENT)
                 .apply { if (authorization != null) header("Authorization", authorization) }
                 .build()
-            http.newCall(request).execute().use { response ->
+            var refreshId = false
+            val bodyOrNull = http.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
-                if (response.isSuccessful) return body
+                if (response.isSuccessful) return@use body
                 val expired = response.code == 401 || response.code == 403
                 if (expired && authorization != null) {
                     // A bad token is the session's, not the client id's: asking for a new id would
@@ -626,13 +633,18 @@ class SoundcloudAudio(
                     throw SoundcloudUnauthorized(response.code)
                 }
                 if (expired && attempt == 0) {
-                    clientId(force = true)
-                    attempt++
-                    currentUrl = withClientId(currentUrl)
-                    return@use
+                    refreshId = true
+                    return@use null
                 }
                 if (expired) throw IllegalStateException("SoundCloud refused the request (${response.code})")
                 throw IllegalStateException("SoundCloud answered ${response.code}")
+            }
+            if (bodyOrNull != null) return bodyOrNull
+            if (refreshId) {
+                // Response is already closed before suspending to scrape a fresh client id.
+                clientId(force = true)
+                attempt++
+                currentUrl = withClientId(currentUrl)
             }
         }
         throw IllegalStateException("SoundCloud refused the request (401)")
@@ -719,7 +731,7 @@ class SoundcloudAudio(
         return now() >= expires - EXPIRY_MARGIN_MS
     }
 
-    private fun withClientId(url: String): String =
+    private suspend fun withClientId(url: String): String =
         url.replace(CLIENT_ID_IN_URL, "$1client_id=${clientId()}")
 
     /** The progressive MP3 when there is one, the AAC 160 stream otherwise. */

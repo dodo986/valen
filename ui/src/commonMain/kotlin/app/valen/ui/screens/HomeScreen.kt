@@ -28,9 +28,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.unit.dp
@@ -62,6 +67,7 @@ import app.valen.core.Taste
 import app.valen.core.Track
 import app.valen.core.localEpochDay
 import app.valen.core.recapDue
+import app.valen.core.recordingKey
 import app.valen.ui.LocalAppScope
 import app.valen.ui.Route
 import app.valen.ui.artist.BrowsePage
@@ -75,6 +81,7 @@ import app.valen.ui.components.ContentColumn
 import app.valen.ui.components.HorizontalShelf
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.KineticText
+import app.valen.ui.components.LiquidWait
 import app.valen.ui.components.LocalRepaintSpot
 import app.valen.ui.components.PageScrollbar
 import app.valen.ui.components.PageTop
@@ -86,10 +93,12 @@ import app.valen.ui.components.ServiceTile
 import app.valen.ui.components.ShelfCard
 import app.valen.ui.components.Tag
 import app.valen.ui.components.pageScrollbar
+import app.valen.ui.components.pasted
 import app.valen.ui.components.rememberInteraction
 import app.valen.ui.components.rememberPageList
 import app.valen.ui.components.rememberPageValue
 import app.valen.ui.components.tap
+import app.valen.ui.components.taped
 import app.valen.ui.recap.WeekCard
 import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalChrome
@@ -209,6 +218,7 @@ fun HomeScreen(
             .filter { it in connected }
             .flatMap { accounts[it]?.playlists.orEmpty() }
             .filterNot { it.sourceKey in savedKeys }
+            .distinctBy { it.sourceKey }
     }
 
     val current = snapshot?.first ?: queue.getOrNull(index)
@@ -240,7 +250,16 @@ fun HomeScreen(
     val repeat = feed.cachedRepeat
     val rediscover = feed.cachedRediscover
     val forYou = feed.forYou
+    val freshDiscoveries = feed.freshDiscoveries
+    val deepCuts = feed.deepCuts
     val pulse = feed.cachedPulse
+    val shownAboveRecs = remember(repeat, forYou) {
+        (repeat.take(6) + forYou).mapTo(HashSet()) { recordingKey(it.title, it.artist) }
+    }
+    val dedupedRecent = remember(recentTracks, shownAboveRecs) {
+        recentTracks.filterNot { recordingKey(it.title, it.artist) in shownAboveRecs }
+            .ifEmpty { recentTracks }
+    }
     val hasTaste = artists.isNotEmpty() || uiSettings.favouriteArtists.isNotEmpty() || uiSettings.favouriteSongs.isNotEmpty()
     val hasPlaylists = saved.isNotEmpty() || accountRefs.isNotEmpty()
     val leadMix = remember(dailyMixes) {
@@ -394,26 +413,49 @@ fun HomeScreen(
                 }
             }
 
-            if (showAll || filter == HomeFilter.Mixes || filter == HomeFilter.Explore) {
-                item(key = "widgets", contentType = "widgets") {
+            if (showAll || filter == HomeFilter.Mixes) {
+                item(key = "mood-pulse", contentType = "widgets") {
                     HomeSectionSlot(
                         animate = filterTransitioning,
                         direction = filterDir,
                         modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
                     ) {
                         ContentColumn {
-                            HomeWidgetsStrip(
-                                pulse = pulse,
+                            MoodRibbon(
                                 moods = moods,
-                                favouriteArtists = uiSettings.favouriteArtists,
-                                showTasteStarter = filter == HomeFilter.Explore ||
-                                    ((pulse?.totalPlays ?: 0) < 5 && uiSettings.favouriteArtists.size < 3),
                                 buildingId = feed.buildingId,
                                 soundLabel = uiSettings.soundLabel,
                                 soundActive = uiSettings.soundActive,
-                                todayEpochDay = today,
-                                onOpenProfile = { onRoute(Route.Profile) },
-                                onToggleStarterArtist = { artist ->
+                                onPickMood = { mood -> scope.launch { feed.playMood(mood, coordinator) } },
+                                onOpenSound = { onRoute(Route.Sound) },
+                                onOpenMix = { onRoute(Route.Mix) },
+                                onOpenImport = { onRoute(Route.Import) },
+                                modifier = Modifier.padding(bottom = if (showAll && pulse != null && pulse.totalPlays > 0) Space.step4 else Space.step6),
+                            )
+                            if (showAll && pulse != null && pulse.totalPlays > 0) {
+                                ListeningPulseRibbon(
+                                    pulse = pulse,
+                                    todayEpochDay = today,
+                                    onOpenProfile = { onRoute(Route.Profile) },
+                                    modifier = Modifier.padding(bottom = Space.step6),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filter == HomeFilter.Explore) {
+                item(key = "taste-tuner", contentType = "taste") {
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            TasteStarterWidget(
+                                picked = uiSettings.favouriteArtists,
+                                onToggle = { artist ->
                                     val key = Taste.artistKey(artist)
                                     val existing = uiSettings.favouriteArtists.firstOrNull { Taste.artistKey(it) == key }
                                     val next = if (existing != null) {
@@ -423,10 +465,6 @@ fun HomeScreen(
                                     }
                                     coordinator.setFavourites(next, uiSettings.favouriteSongs)
                                 },
-                                onPickMood = { mood -> scope.launch { feed.playMood(mood, coordinator) } },
-                                onOpenSound = { onRoute(Route.Sound) },
-                                onOpenMix = { onRoute(Route.Mix) },
-                                onOpenImport = { onRoute(Route.Import) },
                                 followedByService = feed.followedByService,
                                 connectedServices = connected,
                                 availableServices = availableFollowServices,
@@ -468,17 +506,91 @@ fun HomeScreen(
                         modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
                     ) {
                         ContentColumn {
-                            SectionHeader(title = "For you")
+                            SectionHeader(
+                                title = "For you",
+                                trailing = {
+                                    SectionPlayActions(
+                                        onPlay = { scope.launch { coordinator.play(forYou.first(), forYou, from = "For you", generated = true) } },
+                                        onShuffle = if (forYou.size > 1) ({
+                                            val mixed = forYou.shuffled()
+                                            scope.launch { coordinator.play(mixed.first(), mixed, from = "For you", generated = true) }
+                                        }) else null,
+                                        onRefresh = { scope.launch { feed.refreshForYou(coordinator) } },
+                                        refreshing = feed.loading,
+                                    )
+                                },
+                            )
                             Spacer(Modifier.height(Space.step2))
                             HorizontalShelf(
                                 arrowCenterY = cardSize / 2,
                                 label = "For you",
                             ) {
-                                itemsIndexed(forYou, key = { _, it -> "fy-" + it.key }) { _, track ->
+                                itemsIndexed(forYou, key = { _, it -> "fy-" + it.key }, contentType = { _, _ -> "card" }) { _, track ->
                                     ShelfCard(
                                         track = track,
                                         size = cardSize,
                                         onClick = { scope.launch { coordinator.play(track, forYou, from = null, generated = true) } },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(Space.step8))
+                        }
+                    }
+                }
+            }
+
+            if ((showAll || showExplore) && freshDiscoveries.isNotEmpty()) {
+                item(key = "fresh-discoveries", contentType = "shelf") {
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(
+                                title = "Fresh for your taste",
+                                trailing = {
+                                    SectionPlayActions(
+                                        onPlay = {
+                                            scope.launch {
+                                                coordinator.play(
+                                                    freshDiscoveries.first(),
+                                                    freshDiscoveries,
+                                                    from = "Fresh for your taste",
+                                                    generated = true,
+                                                )
+                                            }
+                                        },
+                                        onShuffle = if (freshDiscoveries.size > 1) ({
+                                            val mixed = freshDiscoveries.shuffled()
+                                            scope.launch {
+                                                coordinator.play(
+                                                    mixed.first(),
+                                                    mixed,
+                                                    from = "Fresh for your taste",
+                                                    generated = true,
+                                                )
+                                            }
+                                        }) else null,
+                                        onRefresh = { scope.launch { feed.refreshFreshDiscoveries(coordinator) } },
+                                        refreshing = feed.freshLoading,
+                                    )
+                                },
+                            )
+                            Spacer(Modifier.height(Space.step2))
+                            HorizontalShelf(
+                                arrowCenterY = cardSize / 2,
+                                label = "Fresh for your taste",
+                            ) {
+                                itemsIndexed(freshDiscoveries, key = { _, it -> "fd-" + it.key }, contentType = { _, _ -> "card" }) { _, track ->
+                                    ShelfCard(
+                                        track = track,
+                                        size = cardSize,
+                                        onClick = {
+                                            scope.launch {
+                                                coordinator.play(track, freshDiscoveries, from = "Fresh for your taste", generated = true)
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -529,7 +641,7 @@ fun HomeScreen(
                                 arrowCenterY = bubbleSize / 2,
                                 label = artistsTitle,
                             ) {
-                                itemsIndexed(shownArtists, key = { _, it -> "ar-$it" }) { _, artist ->
+                                itemsIndexed(shownArtists, key = { _, it -> "ar-$it" }, contentType = { _, _ -> "artist" }) { _, artist ->
                                     val art = feed.artistArtwork[artist]
                                         ?: uiSettings.favouriteSongs.firstOrNull { it.artist.equals(artist, true) }?.artworkUrl
                                         ?: forYou.firstOrNull { it.artist.contains(artist, true) }?.artworkUrl
@@ -541,6 +653,41 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                            Spacer(Modifier.height(Space.step8))
+                        }
+                    }
+                }
+            }
+
+            if (showAll && repeat.size >= 3) {
+                item(key = "on-repeat", contentType = "contact-sheet") {
+                    HomeSectionSlot(
+                        animate = filterTransitioning,
+                        direction = filterDir,
+                        modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
+                    ) {
+                        ContentColumn {
+                            SectionHeader(
+                                title = "On repeat",
+                                trailing = {
+                                    SectionPlayActions(
+                                        onPlay = { scope.launch { coordinator.play(repeat.first(), repeat, from = "On repeat") } },
+                                        onShuffle = {
+                                            val mixed = repeat.shuffled()
+                                            scope.launch { coordinator.play(mixed.first(), mixed, from = "On repeat") }
+                                        },
+                                    )
+                                },
+                            )
+                            Spacer(Modifier.height(Space.step2))
+                            OnRepeatContactSheet(
+                                tracks = repeat.take(6),
+                                log = log,
+                                playingKey = current?.key,
+                                isPlaying = snapshot?.second == true,
+                                compact = chrome.compact,
+                                onPlay = { track -> scope.launch { coordinator.play(track, repeat, from = "On repeat") } },
+                            )
                             Spacer(Modifier.height(Space.step8))
                         }
                     }
@@ -565,6 +712,12 @@ fun HomeScreen(
                                 onPlay = { track ->
                                     scope.launch { coordinator.play(track, moreLikeTracks, from = null, generated = true) }
                                 },
+                                onSpin = if (artists.size >= 2) ({ scope.launch { feed.spinMoreLike(coordinator) } }) else null,
+                                spinning = feed.moreLikeLoading,
+                                onShuffle = if (moreLikeTracks.size > 1) ({
+                                    val mixed = moreLikeTracks.shuffled()
+                                    scope.launch { coordinator.play(mixed.first(), mixed, from = "More like $moreLikeArtist", generated = true) }
+                                }) else null,
                                 modifier = Modifier.padding(bottom = Space.step8),
                             )
                         }
@@ -572,25 +725,46 @@ fun HomeScreen(
                 }
             }
 
-            if (showAll && repeat.size >= 3) {
-                item(key = "on-repeat", contentType = "shelf") {
+            if ((showAll || showArtists || showExplore) && deepCuts.isNotEmpty()) {
+                item(key = "deep-cuts", contentType = "shelf") {
                     HomeSectionSlot(
                         animate = filterTransitioning,
                         direction = filterDir,
                         modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
                     ) {
                         ContentColumn {
-                            SectionHeader(title = "On repeat")
+                            SectionHeader(
+                                title = "Beyond the hits",
+                                trailing = {
+                                    SectionPlayActions(
+                                        onPlay = {
+                                            scope.launch {
+                                                coordinator.play(deepCuts.first(), deepCuts, from = "Beyond the hits", generated = true)
+                                            }
+                                        },
+                                        onShuffle = if (deepCuts.size > 1) ({
+                                            val mixed = deepCuts.shuffled()
+                                            scope.launch {
+                                                coordinator.play(mixed.first(), mixed, from = "Beyond the hits", generated = true)
+                                            }
+                                        }) else null,
+                                    )
+                                },
+                            )
                             Spacer(Modifier.height(Space.step2))
                             HorizontalShelf(
                                 arrowCenterY = cardSize / 2,
-                                label = "On repeat",
+                                label = "Beyond the hits",
                             ) {
-                                itemsIndexed(repeat, key = { _, it -> "or-" + it.key }) { _, track ->
+                                itemsIndexed(deepCuts, key = { _, it -> "dc-" + it.key }, contentType = { _, _ -> "card" }) { _, track ->
                                     ShelfCard(
                                         track = track,
                                         size = cardSize,
-                                        onClick = { scope.launch { coordinator.play(track, repeat, from = null) } },
+                                        onClick = {
+                                            scope.launch {
+                                                coordinator.play(track, deepCuts, from = "Beyond the hits", generated = true)
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -601,27 +775,33 @@ fun HomeScreen(
             }
 
             if ((showAll || showExplore) && rediscover.isNotEmpty()) {
-                item(key = "rediscover", contentType = "shelf") {
+                item(key = "rediscover", contentType = "taped-split") {
                     HomeSectionSlot(
                         animate = filterTransitioning,
                         direction = filterDir,
                         modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
                     ) {
                         ContentColumn {
-                            SectionHeader(title = "Rediscover")
-                            Spacer(Modifier.height(Space.step2))
-                            HorizontalShelf(
-                                arrowCenterY = cardSize / 2,
-                                label = "Rediscover",
-                            ) {
-                                itemsIndexed(rediscover, key = { _, it -> "rd-" + it.key }) { _, track ->
-                                    ShelfCard(
-                                        track = track,
-                                        size = cardSize,
-                                        onClick = { scope.launch { coordinator.play(track, rediscover, from = null) } },
+                            SectionHeader(
+                                title = "Rediscover",
+                                trailing = {
+                                    SectionPlayActions(
+                                        onPlay = { scope.launch { coordinator.play(rediscover.first(), rediscover, from = "Rediscover") } },
+                                        onShuffle = if (rediscover.size > 1) ({
+                                            val mixed = rediscover.shuffled()
+                                            scope.launch { coordinator.play(mixed.first(), mixed, from = "Rediscover") }
+                                        }) else null,
                                     )
-                                }
-                            }
+                                },
+                            )
+                            Spacer(Modifier.height(Space.step3))
+                            RediscoverTapedSplit(
+                                tracks = rediscover.take(5),
+                                playingKey = current?.key,
+                                isPlaying = snapshot?.second == true,
+                                compact = chrome.compact,
+                                onPlay = { track -> scope.launch { coordinator.play(track, rediscover, from = "Rediscover") } },
+                            )
                             Spacer(Modifier.height(Space.step8))
                         }
                     }
@@ -642,14 +822,14 @@ fun HomeScreen(
                                 arrowCenterY = cardSize / 2,
                                 label = "Your playlists",
                             ) {
-                                itemsIndexed(saved, key = { _, it -> it.id }) { _, playlist ->
+                                itemsIndexed(saved, key = { _, it -> it.id }, contentType = { _, _ -> "playlist" }) { _, playlist ->
                                     PlaylistCard(
                                         playlist = playlist,
                                         size = cardSize,
                                         onClick = { playPlaylist(playlist) },
                                     )
                                 }
-                                itemsIndexed(accountRefs, key = { _, it -> "account:${it.sourceKey}" }) { _, ref ->
+                                itemsIndexed(accountRefs, key = { _, it -> "account:${it.sourceKey}" }, contentType = { _, _ -> "account-playlist" }) { _, ref ->
                                     PlaylistCard(
                                         ref = ref,
                                         size = cardSize,
@@ -663,7 +843,7 @@ fun HomeScreen(
                 }
             }
 
-            if (showAll && recentTracks.isNotEmpty()) {
+            if (showAll && dedupedRecent.isNotEmpty()) {
                 item(key = "recently-played", contentType = "shelf") {
                     HomeSectionSlot(
                         animate = filterTransitioning,
@@ -671,18 +851,32 @@ fun HomeScreen(
                         modifier = Modifier.animateItem(fadeInSpec, placementSpec, fadeOutSpec),
                     ) {
                         ContentColumn {
-                            SectionHeader(title = "Recently played")
+                            SectionHeader(
+                                title = "Recently played",
+                                trailing = {
+                                    SectionPlayActions(
+                                        onPlay = {
+                                            val context = queue.ifEmpty { dedupedRecent }
+                                            scope.launch { coordinator.play(dedupedRecent.first(), context) }
+                                        },
+                                        onShuffle = if (dedupedRecent.size > 1) ({
+                                            val mixed = dedupedRecent.shuffled()
+                                            scope.launch { coordinator.play(mixed.first(), mixed) }
+                                        }) else null,
+                                    )
+                                },
+                            )
                             Spacer(Modifier.height(Space.step2))
                             HorizontalShelf(
                                 arrowCenterY = cardSize / 2,
                                 label = "Recently played",
                             ) {
-                                itemsIndexed(recentTracks, key = { _, it -> "rp-" + it.key }) { _, track ->
+                                itemsIndexed(dedupedRecent, key = { _, it -> "rp-" + it.key }, contentType = { _, _ -> "card" }) { _, track ->
                                     ShelfCard(
                                         track = track,
                                         size = cardSize,
                                         onClick = {
-                                            val context = queue.ifEmpty { recentTracks }
+                                            val context = queue.ifEmpty { dedupedRecent }
                                             scope.launch { coordinator.play(track, context) }
                                         },
                                     )
@@ -703,7 +897,7 @@ fun HomeScreen(
                     ) {
                         ContentColumn {
                             ExploreSoundsSection(
-                                genres = HomeEngine.ExploreGenres,
+                                genres = feed.cachedExploreGenres.ifEmpty { HomeEngine.ExploreGenres },
                                 buildingId = feed.buildingId,
                                 grid = filter == HomeFilter.Explore,
                                 rail = rail,
@@ -825,24 +1019,50 @@ private fun Lead(
                 onSettings = onSettings,
                 onProfile = onProfile,
                 avatar = avatar,
+                syncSlot = { app.valen.ui.sync.SyncDevicesIconButton(coordinator) },
             )
         }
         Spacer(Modifier.height(Space.step5))
-        AnimatedContent(
-            targetState = track != null,
-            transitionSpec = {
-                if (reduced) {
-                    fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
-                } else {
-                    (fadeIn(Motion.enter()) + slideInVertically(Motion.enter()) { it / 16 }) togetherWith
-                        (fadeOut(Motion.exit()) + slideOutVertically(Motion.exit()) { -it / 16 })
-                } using SizeTransform(clip = false) { _, _ -> Motion.liquid() }
-            },
-            label = "phoneHeroSwap",
-        ) { playingHero ->
-            val heroTrack = track ?: shownTrack
-            ContentColumn {
-                if (playingHero && heroTrack != null) {
+        val heroTrack = track ?: shownTrack
+        ContentColumn {
+            if (track != null && heroTrack != null) {
+                HomeHeroCard(
+                    coordinator = coordinator,
+                    track = heroTrack,
+                    isPlaying = isPlaying,
+                    durationMs = durationMs,
+                    queue = queue,
+                    index = index,
+                    log = log,
+                    tones = tones,
+                    rail = false,
+                    sourceFrom = sourceFrom,
+                    nextTrack = nextTrack,
+                    onToggle = onToggle,
+                    onOpen = onOpenPlayer,
+                )
+            } else {
+                PhoneIdleHero(
+                    hasTaste = hasTaste,
+                    leadMix = leadMix,
+                    periodWord = periodWord,
+                    buildingId = buildingId,
+                    onPlayLead = onPlayLead,
+                    onSurprise = onSurprise,
+                    onSearch = onSearch,
+                )
+            }
+            Spacer(Modifier.height(Space.step4))
+        }
+    } else {
+        WashedBand(
+            tones = tones,
+            lit = if (track != null) isPlaying else true,
+            strength = if (track != null) 1f else 0.55f,
+        ) {
+            WideLead(greeting = greeting, animateOpen = animateOpen, onSettings = onSettings) {
+                val heroTrack = track ?: shownTrack
+                if (track != null && heroTrack != null) {
                     HomeHeroCard(
                         coordinator = coordinator,
                         track = heroTrack,
@@ -852,74 +1072,23 @@ private fun Lead(
                         index = index,
                         log = log,
                         tones = tones,
-                        rail = false,
+                        rail = rail,
                         sourceFrom = sourceFrom,
                         nextTrack = nextTrack,
                         onToggle = onToggle,
                         onOpen = onOpenPlayer,
                     )
                 } else {
-                    PhoneIdleHero(
+                    WideIdleHero(
                         hasTaste = hasTaste,
                         leadMix = leadMix,
                         periodWord = periodWord,
                         buildingId = buildingId,
+                        connectedCount = connected,
                         onPlayLead = onPlayLead,
                         onSurprise = onSurprise,
                         onSearch = onSearch,
                     )
-                }
-                Spacer(Modifier.height(Space.step4))
-            }
-        }
-    } else {
-        WashedBand(
-            tones = tones,
-            lit = if (track != null) isPlaying else true,
-            strength = if (track != null) 1f else 0.55f,
-        ) {
-            WideLead(greeting = greeting, animateOpen = animateOpen, onSettings = onSettings) {
-                AnimatedContent(
-                    targetState = track != null,
-                    transitionSpec = {
-                        if (reduced) {
-                            fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
-                        } else {
-                            (fadeIn(Motion.enter()) + slideInVertically(Motion.enter()) { it / 16 }) togetherWith
-                                (fadeOut(Motion.exit()) + slideOutVertically(Motion.exit()) { -it / 16 })
-                        } using SizeTransform(clip = false) { _, _ -> Motion.liquid() }
-                    },
-                    label = "wideHeroSwap",
-                ) { playingHero ->
-                    val heroTrack = track ?: shownTrack
-                    if (playingHero && heroTrack != null) {
-                        HomeHeroCard(
-                            coordinator = coordinator,
-                            track = heroTrack,
-                            isPlaying = isPlaying,
-                            durationMs = durationMs,
-                            queue = queue,
-                            index = index,
-                            log = log,
-                            tones = tones,
-                            rail = rail,
-                            sourceFrom = sourceFrom,
-                            nextTrack = nextTrack,
-                            onToggle = onToggle,
-                            onOpen = onOpenPlayer,
-                        )
-                    } else {
-                        WideIdleHero(
-                            hasTaste = hasTaste,
-                            leadMix = leadMix,
-                            periodWord = periodWord,
-                            buildingId = buildingId,
-                            connectedCount = connected,
-                            onPlayLead = onPlayLead,
-                            onSurprise = onSurprise,
-                            onSearch = onSearch,
-                        )
-                    }
                 }
             }
         }
@@ -973,6 +1142,7 @@ private fun Greeting(
     onSettings: () -> Unit,
     onProfile: () -> Unit = {},
     avatar: String? = null,
+    syncSlot: (@Composable () -> Unit)? = null,
 ) {
     var tagReplay by remember { mutableIntStateOf(0) }
     Column {
@@ -990,6 +1160,7 @@ private fun Greeting(
                         .tap(onClick = { tagReplay++ }, shape = Radii.rowShape, source = tagSource),
                 )
                 Spacer(Modifier.weight(1f))
+                syncSlot?.invoke()
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -1053,6 +1224,293 @@ private fun ServiceTiles(
                     onConnect = { onConnect(provider) },
                 )
             }
+        }
+    }
+}
+
+/** Bare inline refresh, play, and shuffle triggers for a Home section header. */
+@Composable
+private fun SectionPlayActions(
+    onPlay: () -> Unit,
+    onShuffle: (() -> Unit)? = null,
+    onRefresh: (() -> Unit)? = null,
+    refreshing: Boolean = false,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (onRefresh != null) {
+            if (refreshing) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    LiquidWait(modifier = Modifier.size(16.dp))
+                }
+            } else {
+                IconTap(
+                    icon = Icons.Rounded.Refresh,
+                    label = "Refresh section",
+                    onClick = onRefresh,
+                    tint = ValenColors.Text3,
+                    iconSize = 18.dp,
+                    size = 38.dp,
+                )
+            }
+        }
+        IconTap(
+            icon = Icons.Rounded.PlayArrow,
+            label = "Play section",
+            onClick = onPlay,
+            tint = ValenColors.Text2,
+            iconSize = 22.dp,
+            size = 38.dp,
+        )
+        if (onShuffle != null) {
+            IconTap(
+                icon = Icons.Rounded.Shuffle,
+                label = "Shuffle section",
+                onClick = onShuffle,
+                tint = ValenColors.Text3,
+                iconSize = 18.dp,
+                size = 38.dp,
+            )
+        }
+    }
+}
+
+/**
+ * "On repeat" as a Valen contact sheet — numbered editorial rows with odometer rank indices and
+ * honest play counts rather than yet another horizontal carousel.
+ */
+@Composable
+private fun OnRepeatContactSheet(
+    tracks: List<Track>,
+    log: ListeningLog,
+    playingKey: String?,
+    isPlaying: Boolean,
+    compact: Boolean,
+    onPlay: (Track) -> Unit,
+) {
+    val columns = if (compact) 1 else 2
+    val rows = remember(tracks, columns) { tracks.chunked(columns) }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(Space.step2),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        rows.forEachIndexed { r, row ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                row.forEachIndexed { c, track ->
+                    val rank = r * columns + c + 1
+                    val plays = log.songs[track.key]?.plays ?: 0
+                    val active = track.key == playingKey
+                    val source = rememberInteraction()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(64.dp)
+                            .tap(
+                                onClick = { onPlay(track) },
+                                shape = Radii.rowShape,
+                                rest = if (active) ValenColors.Container.copy(alpha = 0.55f) else ValenColors.Surface.copy(alpha = 0.72f),
+                                source = source,
+                                onLongClick = app.valen.ui.menu.rememberSongMenuOpener(track, app.valen.ui.menu.MenuOrigin.Song),
+                            )
+                            .padding(horizontal = Space.step3),
+                    ) {
+                        Text(
+                            text = "$rank",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (rank == 1 || active) ValenColors.Primary else ValenColors.Text3,
+                            maxLines = 1,
+                            modifier = Modifier.width(24.dp),
+                        )
+                        Spacer(Modifier.width(Space.step2))
+                        app.valen.ui.components.StatefulCover(
+                            url = track.artworkUrl,
+                            size = 44.dp,
+                            current = active,
+                            playing = active && isPlaying,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = Space.step3),
+                        ) {
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = ValenColors.Text,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = track.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ValenColors.Text2,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (plays > 0) {
+                            Text(
+                                text = "${plays}×",
+                                style = app.valen.ui.theme.timeStyle(),
+                                color = if (rank == 1) ValenColors.Primary else ValenColors.Text3,
+                            )
+                        }
+                    }
+                }
+                repeat(columns - row.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * "Rediscover" as a taped feature split: one pasted-and-taped lead sleeve beside quick-play rows
+ * for the rest, breaking horizontal carousel repetition in Valen's own paper-and-tape grammar.
+ */
+@Composable
+private fun RediscoverTapedSplit(
+    tracks: List<Track>,
+    playingKey: String?,
+    isPlaying: Boolean,
+    compact: Boolean,
+    onPlay: (Track) -> Unit,
+) {
+    val lead = tracks.firstOrNull() ?: return
+    val rest = tracks.drop(1)
+    val leadActive = lead.key == playingKey
+    val leadSource = rememberInteraction()
+    val leadCard: @Composable (Modifier) -> Unit = { mod ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+            modifier = mod
+                .clip(Radii.cardShape)
+                .background(ValenColors.Surface)
+                .tap(
+                    onClick = { onPlay(lead) },
+                    shape = Radii.cardShape,
+                    source = leadSource,
+                    onLongClick = app.valen.ui.menu.rememberSongMenuOpener(lead, app.valen.ui.menu.MenuOrigin.Song),
+                )
+                .padding(Space.step4),
+        ) {
+            app.valen.ui.components.Artwork(
+                url = lead.artworkUrl,
+                shape = Radii.cardShape,
+                modifier = Modifier
+                    .size(if (compact) 96.dp else 136.dp)
+                    .pasted(seed = lead.key.hashCode(), source = leadSource)
+                    .taped(lead.key),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Worth another spin",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ValenColors.Primary,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(Space.step1))
+                Text(
+                    text = lead.title,
+                    style = if (compact) MaterialTheme.typography.titleLarge else app.valen.ui.theme.TrackType.headline,
+                    color = ValenColors.Text,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = lead.artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ValenColors.Text2,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(Space.step3))
+                app.valen.ui.components.PrimaryButton(
+                    label = if (leadActive && isPlaying) "Playing" else "Play again",
+                    icon = Icons.Rounded.PlayArrow,
+                    small = true,
+                    onClick = { onPlay(lead) },
+                )
+            }
+        }
+    }
+
+    val companionRows: @Composable (Modifier) -> Unit = { mod ->
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Space.step1),
+            modifier = mod,
+        ) {
+            rest.forEach { track ->
+                val active = track.key == playingKey
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .tap(
+                            onClick = { onPlay(track) },
+                            shape = Radii.rowShape,
+                            rest = if (active) ValenColors.Container.copy(alpha = 0.5f) else Color.Transparent,
+                            onLongClick = app.valen.ui.menu.rememberSongMenuOpener(track, app.valen.ui.menu.MenuOrigin.Song),
+                        )
+                        .padding(horizontal = Space.step2),
+                ) {
+                    app.valen.ui.components.StatefulCover(
+                        url = track.artworkUrl,
+                        size = 40.dp,
+                        current = active,
+                        playing = active && isPlaying,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = Space.step3),
+                    ) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ValenColors.Text,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ValenColors.Text2,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (compact || rest.isEmpty()) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Space.step3),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            leadCard(Modifier.fillMaxWidth())
+            if (rest.isNotEmpty()) companionRows(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Space.step5),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            leadCard(Modifier.weight(1.15f))
+            companionRows(Modifier.weight(1f))
         }
     }
 }

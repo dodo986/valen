@@ -14,21 +14,40 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.random.Random
 
 /**
- * Personalized recommendations and watch-next radio from the signed-in YouTube Music account.
- * Returns empty immediately when signed out.
+ * Personalized recommendations and watch-next radio from YouTube Music.
+ * [forYou] requires a signed-in account; [trackRadio] and [artistRadio] also work anonymously
+ * via [publicApi] when supplied (never waking a browser).
  */
 internal class YtmusicRecommendations(
     private val accountApi: () -> InnerTube?,
     private val isConnected: () -> Boolean,
+    private val publicApi: InnerTube? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val random: Random = Random.Default,
 ) {
     private val cacheLock = Mutex()
+    @Volatile
     private var cachedForYou: Pair<List<Track>, Long>? = null
 
     fun clearCache() {
         cachedForYou = null
+    }
+
+    private suspend fun <T> withRadioApi(call: suspend (InnerTube) -> T): T? {
+        val active = accountApi()?.takeIf { isConnected() }
+        if (active != null) {
+            try {
+                return call(active)
+            } catch (refused: SignedOut) {
+                val fallback = publicApi ?: throw refused
+                return call(fallback)
+            }
+        }
+        val anon = publicApi ?: return null
+        return call(anon)
     }
 
     suspend fun forYou(limit: Int): List<Track> {
@@ -51,8 +70,8 @@ internal class YtmusicRecommendations(
                 .filter { it.playable }
                 .mapNotNull { it.toValenTrack() }
 
-            val mixSongs = if (directSongs.size < limit && homeItems.isNotEmpty()) {
-                val playlists = homeItems
+            val mixSongs = if (homeItems.isNotEmpty()) {
+                val allPlaylists = homeItems
                     .filterIsInstance<YtmParse.Item.PlaylistItem>()
                     .mapNotNull { item ->
                         val id = item.playlist.uri.removePrefix("${Ytm.PROVIDER}:playlist:").takeIf { it.isNotBlank() && it != item.playlist.uri }
@@ -61,9 +80,9 @@ internal class YtmusicRecommendations(
                         id to personalized
                     }
                     .distinctBy { it.first }
-                    .sortedByDescending { it.second }
-                    .take(2)
-                    .map { it.first }
+                val prioritized = allPlaylists.filter { it.second }.shuffled(random) +
+                    allPlaylists.filterNot { it.second }.shuffled(random)
+                val playlists = prioritized.take(3).map { it.first }
                 coroutineScope {
                     playlists.map { id ->
                         async {
@@ -81,33 +100,41 @@ internal class YtmusicRecommendations(
                 emptyList()
             }
 
-            val combinedSoFar = directSongs + mixSongs
-            val historySongs = if (combinedSoFar.size < limit) {
+            // Use history ONLY as a seed source for watch-next radio if home had no direct songs;
+            // never dump already-heard history straight back into For You.
+            val radioSeedCandidates = if (directSongs.isNotEmpty()) {
+                directSongs.filter { Ytm.isVideoId(it.id) }.shuffled(random).take(2)
+            } else {
                 quietly {
                     YtmParse.rows(session.browse(HISTORY_BROWSE_ID))
                         .filterIsInstance<YtmParse.Item.Song>()
                         .map { it.track }
                         .filter { it.playable }
                         .mapNotNull { it.toValenTrack() }
-                }.orEmpty()
+                }.orEmpty().filter { Ytm.isVideoId(it.id) }.shuffled(random).take(2)
+            }
+            val seedRecs = radioSeedCandidates.mapTo(HashSet()) { recordingKey(it.title, it.artist) }
+            val radioSongs = if (radioSeedCandidates.isNotEmpty()) {
+                coroutineScope {
+                    radioSeedCandidates.map { seed ->
+                        async {
+                            quietly {
+                                YtmParse.watchNextTracks(session.next(seed.id, playlistId = "RDAMVM${seed.id}"))
+                                    .filter { it.playable }
+                                    .mapNotNull { it.toValenTrack() }
+                                    .filter { it.id != seed.id && recordingKey(it.title, it.artist) !in seedRecs }
+                            }.orEmpty()
+                        }
+                    }.awaitAll().flatten()
+                }
             } else {
                 emptyList()
             }
 
-            val seedTrack = directSongs.firstOrNull() ?: historySongs.firstOrNull()
-            val radioSongs = if (combinedSoFar.size + historySongs.size < limit && seedTrack != null && Ytm.isVideoId(seedTrack.id)) {
-                quietly {
-                    YtmParse.watchNextTracks(session.next(seedTrack.id, playlistId = "RDAMVM${seedTrack.id}"))
-                        .filter { it.playable }
-                        .mapNotNull { it.toValenTrack() }
-                }.orEmpty()
-            } else {
-                emptyList()
-            }
-
-            val merged = (directSongs + mixSongs + radioSongs + historySongs)
-                .distinctBy { recordingKey(it.title, it.artist) }
-                .take(limit)
+            val merged = interleaveUnique(
+                listOf(mixSongs, radioSongs, directSongs).filter { it.isNotEmpty() },
+                limit,
+            )
             if (merged.isNotEmpty()) {
                 cachedForYou = merged to clock()
             }
@@ -116,34 +143,67 @@ internal class YtmusicRecommendations(
     }
 
     suspend fun trackRadio(track: Track, limit: Int): List<Track> {
-        if (limit <= 0 || !isConnected() || track.provider != ProviderId.YOUTUBE_MUSIC || !Ytm.isVideoId(track.id)) {
+        if (limit <= 0 || track.provider != ProviderId.YOUTUBE_MUSIC || !Ytm.isVideoId(track.id)) {
             return emptyList()
         }
-        val session = accountApi() ?: return emptyList()
         val seedRec = recordingKey(track.title, track.artist)
-        var parsed = YtmParse.watchNextTracks(session.next(track.id, playlistId = "RDAMVM${track.id}"))
-        if (parsed.isEmpty()) {
-            parsed = YtmParse.watchNextTracks(session.next(track.id))
-        }
+        val parsed = withRadioApi { client ->
+            var list = YtmParse.watchNextTracks(client.next(track.id, playlistId = "RDAMVM${track.id}"))
+            if (list.isEmpty()) {
+                list = YtmParse.watchNextTracks(client.next(track.id))
+            }
+            list
+        } ?: return emptyList()
+        // Anonymous watch-next radio degrades into regional trending after ~12 songs; keep it tight.
+        val effectiveLimit = if (isConnected()) limit else limit.coerceAtMost(ANON_RADIO_CAP)
         return parsed
             .filter { it.playable }
             .mapNotNull { it.toValenTrack() }
             .filter { it.id != track.id && recordingKey(it.title, it.artist) != seedRec }
             .distinctBy { recordingKey(it.title, it.artist) }
-            .take(limit)
+            .take(effectiveLimit)
     }
 
     suspend fun artistRadio(artistId: String, limit: Int): List<Track> {
-        if (limit <= 0 || artistId.isBlank() || !isConnected()) return emptyList()
-        val session = accountApi() ?: return emptyList()
-        val page = YtmParse.artist(artistId, session.browse(artistId))
-        val seedSong = page.songs.firstOrNull { it.playable }?.toValenTrack() ?: return emptyList()
-        if (!Ytm.isVideoId(seedSong.id)) return emptyList()
-        return YtmParse.watchNextTracks(session.next(seedSong.id, playlistId = "RDAMVM${seedSong.id}"))
-            .filter { it.playable }
-            .mapNotNull { it.toValenTrack() }
-            .distinctBy { recordingKey(it.title, it.artist) }
-            .take(limit)
+        if (limit <= 0 || artistId.isBlank()) return emptyList()
+        val effectiveLimit = if (isConnected()) limit else limit.coerceAtMost(ANON_RADIO_CAP)
+        val parsed = withRadioApi { client ->
+            val page = YtmParse.artist(artistId, client.browse(artistId))
+            val playable = page.songs.filter { it.playable }.mapNotNull { it.toValenTrack() }.filter { Ytm.isVideoId(it.id) }
+            if (playable.isEmpty()) return@withRadioApi emptyList()
+            val seeds = playable.take(6).shuffled(random).take(2)
+            val buckets = coroutineScope {
+                seeds.map { seed ->
+                    async {
+                        quietly {
+                            YtmParse.watchNextTracks(client.next(seed.id, playlistId = "RDAMVM${seed.id}"))
+                                .filter { it.playable }
+                                .mapNotNull { it.toValenTrack() }
+                                .take(effectiveLimit)
+                        }.orEmpty()
+                    }
+                }.awaitAll()
+            }
+            interleaveUnique(buckets.filter { it.isNotEmpty() }, effectiveLimit)
+        } ?: return emptyList()
+        return parsed.take(effectiveLimit)
+    }
+
+    private fun interleaveUnique(lists: List<List<Track>>, limit: Int): List<Track> {
+        if (lists.isEmpty()) return emptyList()
+        val out = ArrayList<Track>(limit)
+        val seen = HashSet<String>()
+        val longest = lists.maxOf { it.size }
+        for (i in 0 until longest) {
+            for (list in lists) {
+                val track = list.getOrNull(i) ?: continue
+                val rec = recordingKey(track.title, track.artist)
+                if (rec.isEmpty() || !seen.add(rec)) continue
+                out += track
+                if (out.size >= limit) return out
+            }
+        }
+        return out
     }
 
     private suspend fun <T> quietly(block: suspend () -> T): T? = try {
@@ -157,7 +217,8 @@ internal class YtmusicRecommendations(
     }
 
     private companion object {
-        const val CACHE_TTL_MS = 10 * 60_000L
+        const val CACHE_TTL_MS = 5 * 60_000L
+        const val ANON_RADIO_CAP = 12
         const val HOME_BROWSE_ID = "FEmusic_home"
         const val HISTORY_BROWSE_ID = "FEmusic_history"
         val PERSONALIZED_PREFIXES = listOf("RDCLAK", "RDTMAK", "RDAMPL")

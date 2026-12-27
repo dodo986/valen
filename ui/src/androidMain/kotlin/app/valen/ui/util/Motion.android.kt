@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.util
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -41,4 +42,22 @@ private fun wantsLess(context: Context): Boolean {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }.getOrDefault(false)
     return saver || still
+}
+
+@Composable
+internal actual fun rememberLowEndDevice(): Boolean {
+    val context = LocalContext.current.applicationContext
+    return remember(context) { isLowEndAndroid(context) }
+}
+
+private fun isLowEndAndroid(context: Context): Boolean {
+    val am = context.getSystemService(ActivityManager::class.java) ?: return false
+    if (am.isLowRamDevice) return true
+    val info = ActivityManager.MemoryInfo()
+    val lowTotalMem = runCatching {
+        am.getMemoryInfo(info)
+        info.totalMem in 1L..(3L * 1024 * 1024 * 1024)
+    }.getOrDefault(false)
+    if (lowTotalMem) return true
+    return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && Runtime.getRuntime().availableProcessors() <= 4
 }

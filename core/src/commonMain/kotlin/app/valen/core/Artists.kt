@@ -281,16 +281,46 @@ class ArtistDirectory(
     /**
      * The page of the artist called [name]. [known] are the artist's ids already in hand (from a
      * search, a related artist); the other services are searched for the same name.
+     *
+     * When a service has multiple artists with the exact same name (e.g. an active artist and a
+     * 0-listener ghost/AI squatter), [knownTitles] (normalized song titles the user has played by
+     * this artist) and listener/catalog signals disambiguate so the wrong profile is never merged.
      */
-    suspend fun open(name: String, known: List<ServiceArtist> = emptyList(), fresh: Boolean = false): ArtistView {
+    suspend fun open(
+        name: String,
+        known: List<ServiceArtist> = emptyList(),
+        fresh: Boolean = false,
+        knownTitles: Set<String> = emptySet(),
+    ): ArtistView {
         val key = artistKey(name)
-        if (!fresh) cached(pages, key, PAGE_KEEP_MS)?.let { return it }
+        if (!fresh && knownTitles.isEmpty()) cached(pages, key, PAGE_KEEP_MS)?.let { return it }
+        if (!fresh && knownTitles.isNotEmpty()) {
+            cached(pages, key, PAGE_KEEP_MS)?.let { existing ->
+                val matchesKnown = existing.popular.any { songTitleKey(it.title) in knownTitles }
+                if (matchesKnown) return existing
+            }
+        }
         val missing = LinkedHashMap<ProviderId, String>()
         val profiles = askAll { catalog ->
-            val id = known.firstOrNull { it.provider == catalog.provider }
-                ?: catalog.findArtists(name, 6).firstOrNull { artistKey(it.name) == key }
-                ?: return@askAll null
-            catalog.artist(id.id)
+            val knownMatch = known.firstOrNull { it.provider == catalog.provider }
+            if (knownMatch != null) {
+                return@askAll catalog.artist(knownMatch.id)
+            }
+            val exactMatches = catalog.findArtists(name, 8)
+                .filter { artistKey(it.name) == key }
+                .distinctBy { it.id }
+                .take(4)
+            if (exactMatches.isEmpty()) return@askAll null
+            val candidates = if (exactMatches.size == 1) {
+                listOfNotNull(catalog.artist(exactMatches.first().id))
+            } else {
+                coroutineScope {
+                    exactMatches.map { match ->
+                        async { quietly { catalog.artist(match.id) } }
+                    }.awaitAll().filterNotNull()
+                }
+            }
+            chooseBestProfile(candidates, key, knownTitles)
         }.let { answers ->
             answers.mapNotNull { (provider, profile) -> profile?.let { provider to it } }
         }
@@ -301,6 +331,59 @@ class ArtistDirectory(
         val view = merge(profiles.sortedBy { rank(it.first) }.map { it.second }, missing)
         remember(pages, key, view)
         return view
+    }
+
+    private fun profileMatchesKnown(profile: ArtistProfile, knownTitles: Set<String>): Boolean {
+        if (knownTitles.isEmpty()) return false
+        return profile.topTracks.any { songTitleKey(it.title) in knownTitles } ||
+            profile.releases.any { songTitleKey(it.title) in knownTitles }
+    }
+
+    private fun chooseBestProfile(
+        candidates: List<ArtistProfile>,
+        artistKey: String,
+        knownTitles: Set<String>,
+    ): ArtistProfile? {
+        if (candidates.isEmpty()) return null
+        // Drop empty non-artist user channels (e.g. a 0-song YouTube playlist channel).
+        val realArtists = candidates.filter { it.topTracks.isNotEmpty() || it.releases.isNotEmpty() }
+        if (realArtists.isEmpty()) return null
+
+        if (knownTitles.isNotEmpty()) {
+            val matched = realArtists.filter { profileMatchesKnown(it, knownTitles) }
+            if (matched.isNotEmpty()) {
+                return matched.maxWithOrNull(
+                    compareBy<ArtistProfile> { it.verified }
+                        .thenBy { it.monthlyListeners ?: it.followers ?: -1L }
+                        .thenBy { it.topTracks.size },
+                )
+            }
+            // No candidate on this service has ANY of the songs we know by this artist.
+            // For short/ambiguous names (<= 4 chars like "kys", "grim"), never guess a random
+            // same-named artist on another service.
+            if (artistKey.length <= 4) return null
+        }
+
+        val clean = realArtists.filterNot { AiSlopFilter.isSlopProfile(it) }
+        if (clean.isEmpty()) return null
+
+        val best = clean.maxWithOrNull(
+            compareBy<ArtistProfile> { it.verified }
+                .thenBy { it.monthlyListeners ?: it.followers ?: -1L }
+                .thenBy { it.topTracks.size }
+                .thenBy { it.releases.size },
+        ) ?: return null
+
+        // If we know songs by this artist elsewhere and this cross-service profile didn't match
+        // any of them, require it to be a substantial artist rather than a tiny 1-2 track stranger.
+        if (knownTitles.isNotEmpty() && !profileMatchesKnown(best, knownTitles)) {
+            val audience = best.monthlyListeners ?: best.followers
+            val looksSubstantial = best.verified ||
+                (audience != null && audience >= 1_000L) ||
+                (audience == null && best.topTracks.size >= 3)
+            if (!looksSubstantial) return null
+        }
+        return best
     }
 
     /** The page of [name] when it is still kept: what a page coming back shows at once. */
@@ -455,7 +538,7 @@ class ArtistDirectory(
         const val ASK_TIMEOUT_MS = 20_000L
         const val PAGE_KEEP_MS = 30 * 60_000L
         const val KEPT = 24
-        const val POPULAR_KEPT = 10
+        const val POPULAR_KEPT = 20
         const val PLAYLISTS_KEPT = 16
         const val RELATED_KEPT = 16
     }

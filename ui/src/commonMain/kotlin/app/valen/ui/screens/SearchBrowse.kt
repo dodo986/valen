@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -319,34 +320,40 @@ fun SearchBrowseCard(
             .hoverLift(source)
             .then(pointerParallax)
             .clip(Radii.rowShape)
-            .drawBehind {
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0f to leadColor,
-                        0.68f to lerp(leadColor, tailColor, 0.72f),
-                        1f to tailColor,
-                    ),
+            .drawWithCache {
+                val hBrush = Brush.horizontalGradient(
+                    0f to leadColor,
+                    0.68f to lerp(leadColor, tailColor, 0.72f),
+                    1f to tailColor,
                 )
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.055f),
-                        0.45f to Color.Transparent,
-                    ),
+                val vBrush = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.055f),
+                    0.45f to Color.Transparent,
                 )
-            }
-            .drawWithContent {
-                drawContent()
-                val ptr = pointerLocal.value
-                if (!compact && !reduced && ptr != Offset.Unspecified) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.09f), Color.Transparent),
-                            center = ptr,
-                            radius = size.maxDimension * 0.65f,
-                        ),
-                    )
+                onDrawBehind {
+                    drawRect(brush = hBrush)
+                    drawRect(brush = vBrush)
                 }
             }
+            .then(
+                if (compact || app.valen.ui.isAndroid || reduced) {
+                    Modifier
+                } else {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        val ptr = pointerLocal.value
+                        if (ptr != Offset.Unspecified) {
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(Color.White.copy(alpha = 0.09f), Color.Transparent),
+                                    center = ptr,
+                                    radius = size.maxDimension * 0.65f,
+                                ),
+                            )
+                        }
+                    }
+                },
+            )
             .tap(onClick = onClick, shape = Radii.rowShape, source = source)
             .border(1.dp, borderColor, Radii.rowShape)
             .padding(

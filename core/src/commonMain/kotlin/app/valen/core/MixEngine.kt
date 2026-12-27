@@ -33,6 +33,8 @@ class Context(
     val newArtists: Set<String> = emptySet(),
     /** The seed artists' keys: their songs are the person's own choice. */
     val seedArtists: Set<String> = emptySet(),
+    /** Artist keys in the user's related-artist neighborhood (for taste-aligned genre scoring). */
+    val tasteNeighbors: Set<String> = emptySet(),
 )
 
 /**
@@ -72,6 +74,14 @@ class SmartMixer(
     private val cloudArtistRadio: suspend (String, Int) -> List<Track> = { _, _ -> emptyList() },
     /** Connected cloud streaming services; empty when none are signed in. */
     private val connectedProviders: () -> Set<ProviderId> = { emptySet() },
+    /** Whether to filter AI-generated slop tracks and content farms (default on). */
+    private val filterAiSlop: () -> Boolean = { true },
+    /**
+     * When true (production [PlaybackCoordinator]), an artist whose verified artist page returned
+     * nothing will NOT fall back to an unfiltered name search (which would pull random SoundCloud
+     * reuploaders sharing a short name like "kys"). False in lightweight search-only unit tests.
+     */
+    private val hasArtistPages: Boolean = false,
     private val random: Random = Random.Default,
 ) {
     /** The last [pick]'s knowledge of which artists are new, for [spread] to space them apart. */
@@ -124,9 +134,12 @@ class SmartMixer(
         taste: Taste,
         onProgress: (Float) -> Unit = {},
         avoid: Set<String> = emptySet(),
+        excludeHeard: Boolean = false,
     ): List<Track> {
         val d = spec.discovery.coerceIn(0f, 1f)
         val size = spec.size.coerceIn(1, MAX_SIZE)
+        fun isAvoided(track: Track): Boolean =
+            track.key in avoid || recordingKey(track.title, track.artist) in avoid
         fun report(value: Float) {
             try {
                 onProgress(value.coerceIn(0f, 1f))
@@ -159,6 +172,22 @@ class SmartMixer(
             }
         }
 
+        val allowedScripts = allowedScriptsFor(seedArtists, genres, taste)
+        val hasScriptContext = seedArtists.isNotEmpty() ||
+            taste.favouriteArtists.isNotEmpty() ||
+            taste.favouriteTracks.isNotEmpty() ||
+            taste.topArtists(1).isNotEmpty() ||
+            genres.isNotEmpty()
+        val aiFilterOn = filterAiSlop()
+        fun scriptAllowed(track: Track): Boolean {
+            if (!hasScriptContext || taste.played(track)) return true
+            val scripts = scriptsOf(track.title) + scriptsOf(track.artist)
+            return scripts.all { it in allowedScripts }
+        }
+        fun aiAllowed(track: Track): Boolean =
+            !aiFilterOn || taste.played(track) ||
+                (!AiSlopFilter.isSlopTrack(track) && !AiSlopFilter.isCreditStuffedSlop(track, seedKeys, taste))
+
         // 0. Connected cloud services first (when discovery > 0): their own personalization and
         // artist radios are far more accurate than speculative local guesses.
         val wantsPersonalCloud = SmartSource.Favourites in spec.sources ||
@@ -169,15 +198,27 @@ class SmartMixer(
                 cloudForYou((size * 1.5f).toInt().coerceIn(25, MAX_SIZE))
             }
             cloudPool.forEachIndexed { idx, track ->
+                if (!scriptAllowed(track) || !aiAllowed(track)) return@forEachIndexed
                 if (!taste.played(track) && derivative(track, taste)) return@forEachIndexed
                 offer(track, Origin.CLOUD, 1f - idx / cloudPool.size.coerceAtLeast(1).toFloat())
             }
         }
-        if (d > 0f && SmartSource.Artists in spec.sources && seedArtists.isNotEmpty()) {
-            val radioSeeds = seedArtists.take(CLOUD_RADIO_SEEDS)
+        val personalCloudUnheard = candidates.count { track ->
+            !isAvoided(track) && !taste.heard(track) && origins[recordingKey(track.title, track.artist)] == Origin.CLOUD
+        }
+        val wantsArtistRadio = d > 0f && seedArtists.isNotEmpty() && (
+            SmartSource.Artists in spec.sources ||
+                (wantsPersonalCloud && personalCloudUnheard < (size * 0.5f).toInt().coerceAtLeast(6))
+            )
+        if (wantsArtistRadio) {
+            val connectedNow = connectedProviders()
+            val radioCount = if (SmartSource.Artists in spec.sources) CLOUD_RADIO_SEEDS else 2
+            val radioLimit = if (connectedNow.isEmpty()) 12 else 20
+            val radioSeeds = seedArtists.take(radioCount)
             for (seed in radioSeeds) {
-                val radioPool = safe(emptyList<Track>()) { cloudArtistRadio(seed, 20) }
+                val radioPool = safe(emptyList<Track>()) { cloudArtistRadio(seed, radioLimit) }
                 radioPool.forEachIndexed { idx, track ->
+                    if (!scriptAllowed(track) || !aiAllowed(track)) return@forEachIndexed
                     if (!taste.played(track) && derivative(track, taste)) return@forEachIndexed
                     offer(track, Origin.CLOUD, 1f - idx / radioPool.size.coerceAtLeast(1).toFloat())
                 }
@@ -189,19 +230,6 @@ class SmartMixer(
             return emptyList()
         }
 
-        val allowedScripts = allowedScriptsFor(seedArtists, genres, taste)
-        val hasScriptContext = seedArtists.isNotEmpty() ||
-            taste.favouriteArtists.isNotEmpty() ||
-            taste.favouriteTracks.isNotEmpty() ||
-            taste.topArtists(1).isNotEmpty() ||
-            genres.isNotEmpty()
-        fun scriptAllowed(track: Track): Boolean {
-            if (!hasScriptContext || taste.played(track)) return true
-            if (Taste.creditsOf(track.artist).any { it in seedKeys || taste.trust(it) >= CONFIDENT_TRUST }) return true
-            val scripts = nonLatinScripts(track.title) + nonLatinScripts(track.artist)
-            return scripts.all { it in allowedScripts }
-        }
-
         // 1. The seeds' own songs: their artist page's popular tracks, never a name search — unless the
         // page answered nothing at all (offline, or a test/old caller with only `search`), where a
         // credit-filtered search for this seed is the only layer left.
@@ -209,12 +237,22 @@ class SmartMixer(
             val key = Taste.artistKey(seed)
             val top = safe(emptyList<Track>()) { artistTop(seed) }
             val fromTop = top.isNotEmpty()
-            val pool = if (fromTop) top else safe(emptyList<Track>()) { search(seed) }
+            // Never fall back to raw name search when real artist pages exist (avoids random
+            // SoundCloud leaker accounts sharing short names like "kys").
+            val pool = when {
+                fromTop -> top
+                hasArtistPages -> emptyList()
+                else -> safe(emptyList<Track>()) { search(seed) }
+            }
             var kept = 0
             for ((position, track) in pool.withIndex()) {
                 if (kept >= PER_SEED_SONGS) break
-                if (key !in Taste.creditsOf(track.artist)) continue
-                if (!fromTop && !scriptAllowed(track)) continue
+                val credits = Taste.creditsOf(track.artist)
+                if (key !in credits) continue
+                // Guard against credit-stuffed features where an unknown primary act tags a seed
+                // name in a 3+ artist pileup (e.g. "igor bird, Loko G, Maniac, Coyote Winter Summer").
+                if (credits.firstOrNull() != key && credits.size >= 3 && !taste.played(track)) continue
+                if (!scriptAllowed(track) || !aiAllowed(track)) continue
                 if (!taste.played(track) && derivative(track, taste)) continue
                 val rank = if (fromTop) 1f - position / PER_SEED_SONGS.toFloat() else 1f - position / (PER_SEED_SONGS * 1.5f)
                 offer(track, Origin.SEED, rank)
@@ -225,14 +263,14 @@ class SmartMixer(
 
         // 2. New artists from the related lists, aggregated by artist identity and accepted only when
         // corroborated. Its songs come from the exact service artist page and nowhere else.
-        // Skipped when connected cloud services already supplied enough fresh candidates.
+        // Skipped when connected cloud services already supplied enough fresh, unheard candidates.
         val cloudCount = candidates.count { track ->
-            track.key !in avoid && origins[recordingKey(track.title, track.artist)] == Origin.CLOUD
+            !isAvoided(track) && !taste.heard(track) && origins[recordingKey(track.title, track.artist)] == Origin.CLOUD
         }
-        val skipSpeculativeRelated = cloudCount >= (size * 0.6f).toInt().coerceAtLeast(8)
+        val skipSpeculativeRelated = !excludeHeard && cloudCount >= (size * 0.6f).toInt().coerceAtLeast(8)
         val connected = connectedProviders()
         val newArtists = LinkedHashSet<String>()
-        val newCap = newSongBudget(size, d)
+        val newCap = if (excludeHeard) (size * 0.85f).toInt().coerceAtLeast(2) else newSongBudget(size, d)
         if (d > 0f && newCap > 0 && seedArtists.isNotEmpty() && !skipSpeculativeRelated) {
             val byArtist = LinkedHashMap<String, RelatedCandidate>()
             val seedsAsked = seedArtists.take(RELATED_FROM)
@@ -259,7 +297,7 @@ class SmartMixer(
                 report(0.30f + 0.15f * (index + 1) / seedsAsked.size)
             }
             val multiSeed = seedsAsked.size >= 2
-            val accepted = byArtist.values
+            val strictAccepted = byArtist.values
                 .filter { candidate ->
                     if (!multiSeed) {
                         candidate.rank <= SINGLE_SEED_MAX_RELATED_RANK
@@ -267,9 +305,13 @@ class SmartMixer(
                         candidate.seeds.size >= 2 || (candidate.rank == 0 && (connected.isEmpty() || candidate.best.provider in connected))
                     }
                 }
-                .sortedWith(compareByDescending<RelatedCandidate> { it.seeds.size }.thenBy { it.rank }.thenBy { it.key })
+            val accepted = (if (multiSeed && strictAccepted.size < 4) {
+                strictAccepted + byArtist.values.filter { it !in strictAccepted && it.rank == 1 }
+            } else {
+                strictAccepted
+            }).sortedWith(compareByDescending<RelatedCandidate> { it.seeds.size }.thenBy { it.rank }.thenBy { it.key })
             // Spend the discovery budget on the most corroborated peers first.
-            val wantedArtists = minOf((2 + (6 * d).roundToInt()).coerceIn(2, MAX_RELATED), (newCap + 1) / 2)
+            val wantedArtists = minOf((2 + (8 * d).roundToInt()).coerceIn(2, MAX_RELATED), (newCap + 1) / 2)
             var admitted = 0
             for (candidate in accepted) {
                 if (admitted >= wantedArtists) break
@@ -285,13 +327,23 @@ class SmartMixer(
                     0f
                 }
                 val relation = (rankScore + corroborationBonus).coerceIn(0f, 1f)
+                val eligible = songs.withIndex().filter { (_, track) ->
+                    candidate.key in Taste.creditsOf(track.artist) &&
+                        scriptAllowed(track) &&
+                        aiAllowed(track) &&
+                        (taste.played(track) || !derivative(track, taste))
+                }
+                val selected = if (eligible.size <= RELATED_SONGS_PER_ARTIST) {
+                    eligible
+                } else {
+                    val deeper = eligible.drop(1).take(7)
+                    val second = deeper[random.nextInt(deeper.size)]
+                    listOf(eligible.first(), second)
+                }
                 var taken = 0
-                for ((position, track) in songs.withIndex()) {
+                for ((slot, indexed) in selected.withIndex()) {
                     if (taken >= RELATED_SONGS_PER_ARTIST) break
-                    if (candidate.key !in Taste.creditsOf(track.artist)) continue
-                    if (!scriptAllowed(track)) continue
-                    if (!taste.played(track) && derivative(track, taste)) continue
-                    offer(track, Origin.RELATED, relation * (1f - position * 0.25f))
+                    offer(indexed.value, Origin.RELATED, relation * (1f - slot * 0.2f))
                     taken++
                 }
                 if (taken > 0) {
@@ -313,21 +365,47 @@ class SmartMixer(
         }
         report(0.65f)
 
-        // 4. Genres: search-based, and a stranger is only accepted with the artist page's backing or a
-        // second hit in the same search — never a one-off match.
+        // 4. Genres: taste-anchored so "Indie rock" matches the listener's own taste neighborhood
+        // instead of generic mainstream hits. Strangers still require artist-page confirmation,
+        // taste-neighborhood backing, or strong repetition.
+        val tasteNeighbors = LinkedHashSet<String>()
         if (genres.isNotEmpty()) {
             val asked = genres.take(MAX_GENRES)
+            val tasteAnchors = if (d > 0f) {
+                weightedOrder(
+                    taste.topArtists(6).filter { !taste.dislikes(it) },
+                    taste,
+                ).take(2)
+            } else {
+                emptyList()
+            }
+            for (anchor in tasteAnchors) {
+                safe(emptyList<RelatedArtist>()) { related(anchor) }
+                    .take(8)
+                    .forEach { rel -> Taste.artistKey(rel.name).takeIf { it.isNotEmpty() }?.let { tasteNeighbors += it } }
+            }
             for ((index, genre) in asked.withIndex()) {
-                val hits = safe(emptyList<Track>()) { search(genre) }.take(GENRE_HITS)
+                val baseHits = safe(emptyList<Track>()) { search(genre) }.take(GENRE_HITS)
+                val anchoredHits = if (tasteAnchors.isNotEmpty()) {
+                    tasteAnchors.flatMap { anchor ->
+                        safe(emptyList<Track>()) { search("$anchor $genre") }.take(8)
+                    }
+                } else {
+                    emptyList()
+                }
+                val anchoredRecs = anchoredHits.mapTo(HashSet()) { recordingKey(it.title, it.artist) }
+                // Taste-anchored hits first, deduplicated by recording before counting artist frequency.
+                val hits = (anchoredHits + baseHits).distinctBy { recordingKey(it.title, it.artist) }
                 val usable = hits.filter { !taste.hidden(it) && (taste.played(it) || (!derivative(it, taste) && !taste.isCover(it))) }
                     .filter { track -> Taste.creditsOf(track.artist).none(::channelish) }
                     .filter(::scriptAllowed)
+                    .filter(::aiAllowed)
                 val byArtist = usable.groupBy { Taste.artistKey(it.artist) }
                 val accepted = ArrayList<Track>()
                 for (track in usable) {
                     if (accepted.size >= PER_GENRE_SONGS) break
                     val key = Taste.artistKey(track.artist)
-                    val familiar = key in seedKeys || taste.trust(track.artist) >= CONFIDENT_TRUST || taste.artistScore(track.artist) >= 1f
+                    val familiar = key in seedKeys || key in tasteNeighbors || taste.trust(track.artist) >= CONFIDENT_TRUST || taste.artistScore(track.artist) >= 1f
                     // One genre search turning a name up twice can be a compilation channel or a
                     // coincidence of tags; a real new artist is asked for its own page below.
                     val repeated = (byArtist[key]?.size ?: 0) >= 3
@@ -348,7 +426,11 @@ class SmartMixer(
                         if (rec in top) accepted += track
                     }
                 }
-                accepted.forEachIndexed { position, track -> offer(track, Origin.GENRE, 1f - position / GENRE_HITS.toFloat()) }
+                accepted.forEachIndexed { position, track ->
+                    val rec = recordingKey(track.title, track.artist)
+                    val tasteBoost = if (rec in anchoredRecs || Taste.artistKey(track.artist) in tasteNeighbors) 0.25f else 0f
+                    offer(track, Origin.GENRE, (1f - position / (GENRE_HITS + 8).toFloat() + tasteBoost).coerceAtMost(1f))
+                }
                 report(0.65f + 0.25f * (index + 1) / asked.size)
             }
         }
@@ -358,14 +440,38 @@ class SmartMixer(
             report(1f)
             return emptyList()
         }
-        val context = Context(known = known, origins = origins, newArtists = newArtists, seedArtists = seedKeys)
-        // The served history is left out when enough is left without it; never enough to empty a mix.
-        val preferred = candidates.filter { it.key !in avoid }
+        val context = Context(
+            known = known,
+            origins = origins,
+            newArtists = newArtists,
+            seedArtists = seedKeys,
+            tasteNeighbors = tasteNeighbors,
+        )
+        val pool = if (excludeHeard) candidates.filter { !taste.heard(it) } else candidates
+        val effectivePool = if (pool.isNotEmpty()) pool else candidates
+        // Keep every un-avoided pick first, topping up only the shortfall from avoided history so
+        // previously shown songs never crowd out fresh tracks.
+        val preferred = effectivePool.filterNot(::isAvoided)
         val picked = if (preferred.size >= size) {
-            pick(preferred, spec, taste, context)
+            pick(preferred, spec, taste, context, excludeHeard = excludeHeard)
         } else {
-            val fromPreferred = pick(preferred, spec, taste, context)
-            if (fromPreferred.size >= preferred.size) pick(candidates, spec, taste, context) else fromPreferred
+            val fromPreferred = pick(preferred, spec, taste, context, excludeHeard = excludeHeard)
+            val firstNew = lastPlan?.newArtists.orEmpty()
+            if (fromPreferred.size < size && preferred.size < effectivePool.size) {
+                val keptRecs = fromPreferred.mapTo(HashSet()) { recordingKey(it.title, it.artist) }
+                val remainder = effectivePool.filter { recordingKey(it.title, it.artist) !in keptRecs }
+                val topUp = pick(
+                    remainder,
+                    spec.copy(size = size - fromPreferred.size),
+                    taste,
+                    context,
+                    excludeHeard = excludeHeard,
+                )
+                lastPlan = Plan(firstNew + lastPlan?.newArtists.orEmpty())
+                fromPreferred + topUp
+            } else {
+                fromPreferred
+            }
         }
         val result = spread(picked)
         report(1f)
@@ -381,16 +487,35 @@ class SmartMixer(
      * list, at most a quarter of the list is one artist, and at least a quarter comes from the seeds
      * and loved songs when there are that many.
      */
-    fun pick(candidates: List<Track>, spec: SmartSpec, taste: Taste, context: Context = Context()): List<Track> {
+    fun pick(
+        candidates: List<Track>,
+        spec: SmartSpec,
+        taste: Taste,
+        context: Context = Context(),
+        excludeHeard: Boolean = false,
+    ): List<Track> {
         val size = spec.size.coerceIn(1, MAX_SIZE)
         val d = spec.discovery.coerceIn(0f, 1f)
         val named = spec.artists.map(Taste::artistKey).filter { it.isNotEmpty() }.toSet()
         val connected = connectedProviders()
+        val aiFilterOn = filterAiSlop()
+        val allowedScripts = allowedScriptsFor(spec.artists, spec.genres, taste)
+        val hasScriptContext = spec.artists.isNotEmpty() ||
+            spec.genres.isNotEmpty() ||
+            taste.favouriteArtists.isNotEmpty() ||
+            taste.favouriteTracks.isNotEmpty() ||
+            taste.topArtists(1).isNotEmpty()
         val gated = candidates.asSequence()
             .filter { Taste.creditsOf(it.artist).isNotEmpty() }
             .filter { !taste.hidden(it) }
             .filter { taste.played(it) || !derivative(it, taste) }
             .filter { taste.played(it) || !taste.isCover(it) }
+            .filter { !aiFilterOn || taste.played(it) || (!AiSlopFilter.isSlopTrack(it) && !AiSlopFilter.isCreditStuffedSlop(it, context.seedArtists, taste)) }
+            .filter { track ->
+                if (!hasScriptContext || taste.played(track)) return@filter true
+                val scripts = scriptsOf(track.title) + scriptsOf(track.artist)
+                scripts.all { it in allowedScripts }
+            }
             .filter { track ->
                 val credits = Taste.creditsOf(track.artist)
                 // A feature by an artist the person said "less like this" to does not ride in on a
@@ -419,40 +544,50 @@ class SmartMixer(
         val scored = gated.map { track ->
             val rec = recordingKey(track.title, track.artist)
             val origin = context.origins[rec] ?: Origin.SEED
-            val isNew = origin != Origin.CLOUD && !familiar(track.artist)
-            // The taste's own score, but only as far as its listening really chose the artist.
-            val affinity = taste.artistScore(track.artist).coerceIn(0f, 5f) * taste.trust(track.artist).coerceIn(0f, 1f)
+            val trustedCloud = origin == Origin.CLOUD && track.provider in connected
+            val isNew = !trustedCloud && !familiar(track.artist)
+            // The taste's own score, tempered gently as discovery rises so unheard songs can win.
+            val affinity = taste.artistScore(track.artist).coerceIn(0f, 5f) *
+                taste.trust(track.artist).coerceIn(0f, 1f) *
+                (1f - 0.45f * d)
             val love = taste.loved(track) * (1f - d)
             val fresh = !taste.heard(track)
             val trustMix = when {
                 !isNew -> 1f
                 // A discovery is only as good as the relationship behind it; a genre find of an
                 // unknown artist is weakest.
+                origin == Origin.CLOUD -> 0.55f + 0.45f * (context.known[rec] ?: 0f)
                 origin == Origin.RELATED -> 0.35f + 0.65f * (0.55f + 0.45f * (context.known[rec] ?: 0f)).coerceIn(0f, 1f)
                 else -> 0.35f + 0.65f * 0.5f * (context.known[rec] ?: 0f)
             }
-            val novelty = (if (fresh) d else 1f - d) * 2.4f * trustMix
+            val novelty = (if (fresh) d else 1f - d) * 2.4f * trustMix + (if (fresh && d >= 0.5f) 0.45f * d else 0f)
             val connectedBoost = if (connected.isNotEmpty() && track.provider in connected) 0.35f else 0f
-            val quality = (context.known[rec] ?: 0f) * 0.8f + connectedBoost + when (origin) {
-                Origin.CLOUD -> 0.75f
-                Origin.SEED -> 0.6f
-                Origin.LOVED -> 0.5f
-                Origin.RELATED -> 0.3f
-                Origin.GENRE -> 0.2f
+            val genreTasteBoost = if (origin == Origin.GENRE && Taste.creditsOf(track.artist).any { it in context.tasteNeighbors }) 0.85f else 0f
+            val quality = (context.known[rec] ?: 0f) * 0.8f + connectedBoost + genreTasteBoost + when {
+                trustedCloud -> 0.75f
+                origin == Origin.CLOUD -> 0.35f
+                origin == Origin.SEED -> 0.6f
+                origin == Origin.LOVED -> 0.5f
+                origin == Origin.RELATED -> 0.3f
+                else -> 0.2f
             }
-            val fatigue = if (taste.resting(track)) -0.8f else 0f
-            val score = affinity + love + novelty + quality + fatigue - taste.skips(track) * 0.5f + random.nextFloat() * 0.25f
+            val fatigue = when {
+                taste.resting(track) -> -2.4f
+                !fresh && taste.playedRecently(track, days = 1) -> -1.15f
+                else -> 0f
+            }
+            val score = affinity + love + novelty + quality + fatigue - taste.skips(track) * 0.5f + random.nextFloat() * 0.35f
             Scored(
                 track,
                 score,
                 new = isNew,
-                strong = origin == Origin.SEED || origin == Origin.LOVED || (origin == Origin.CLOUD && d > 0f) ||
+                strong = origin == Origin.SEED || origin == Origin.LOVED || (trustedCloud && d > 0f) ||
                     Taste.creditsOf(track.artist).any { it in context.seedArtists },
             )
         }.sortedByDescending { it.score }
 
-        val artistCap = (size / 4).coerceAtLeast(3)
-        val newSongs = newSongBudget(size, d)
+        val artistCap = if (excludeHeard) 2 else (size / 4).coerceAtLeast(3)
+        val newSongs = if (excludeHeard) (size * 0.85f).toInt().coerceAtLeast(2) else newSongBudget(size, d)
         val counts = HashMap<String, Int>()
         val newCounts = HashMap<String, Int>()
         val chosen = ArrayList<Scored>(size)
@@ -473,8 +608,8 @@ class SmartMixer(
             }
         }
         // The familiar floor: at least a quarter of the list from the seeds/loved songs, even when
-        // novelty scores the discoveries higher. The weakest guesses make way, never a good song.
-        val strongTarget = minOf(size / 4, scored.count { it.strong })
+        // novelty scores the discoveries higher. Skipped for explicit unheard-only discovery shelves.
+        val strongTarget = if (excludeHeard) 0 else minOf(size / 4, scored.count { it.strong })
         if (strongTarget > 0 && chosen.count { it.strong } < strongTarget) {
             val weak = chosen.filter { !it.strong }.sortedBy { it.score }.toMutableList()
             val better = scored.filter { it.strong && it !in chosen }
@@ -498,25 +633,30 @@ class SmartMixer(
             }
         }
         // Fill short lists with what the gates already cleared: familiar first, then known artists'
-        // finds. A new artist is never added here, so the discovery budget holds however few songs
-        // the seeds produced.
+        // finds. A new artist is never added here in normal mixes, so the discovery budget holds.
         if (chosen.size < size) {
             val have = chosen.mapTo(HashSet()) { recordingKey(it.track.title, it.track.artist) }
-            fun fill(pool: List<Scored>) {
+            fun fill(pool: List<Scored>, allowNew: Boolean = false) {
                 for (scoredTrack in pool) {
                     if (chosen.size >= size) break
                     val rec = recordingKey(scoredTrack.track.title, scoredTrack.track.artist)
                     if (rec in have) continue
-                    if (scoredTrack.new) continue
+                    if (scoredTrack.new && !allowNew) continue
                     val key = Taste.artistKey(scoredTrack.track.artist)
                     if ((counts[key] ?: 0) >= artistCap) continue
+                    if (scoredTrack.new && (newCounts[key] ?: 0) >= RELATED_SONGS_PER_ARTIST) continue
                     chosen += scoredTrack
                     have += rec
                     counts[key] = (counts[key] ?: 0) + 1
+                    if (scoredTrack.new) {
+                        newTaken++
+                        newCounts[key] = (newCounts[key] ?: 0) + 1
+                    }
                 }
             }
             fill(scored.filter { it.strong })
             fill(scored.filter { !it.new })
+            if (excludeHeard) fill(scored, allowNew = true)
         }
         lastPlan = Plan(chosen.filter { it.new }.mapTo(HashSet()) { Taste.artistKey(it.track.artist) })
         return chosen.sortedByDescending { it.score }.map { it.track }
@@ -525,7 +665,8 @@ class SmartMixer(
     /**
      * Filters and lightly spaces cloud-returned radio/autoplay candidates through Valen's safety
      * gates (hidden, disliked, resting, skipped, derivative, cover-by-title, avoid sets, and
-     * per-artist cap) while preserving the cloud service's ranking order.
+     * per-artist cap) while preserving the cloud service's ranking order and preferring tracks
+     * not played today.
      */
     fun filterCloud(
         candidates: List<Track>,
@@ -533,11 +674,21 @@ class SmartMixer(
         limit: Int,
         avoidRecordings: Set<String> = emptySet(),
         avoidKeys: Set<String> = emptySet(),
+        seedTracks: List<Track> = emptyList(),
     ): List<Track> {
         if (candidates.isEmpty() || limit <= 0) return emptyList()
+        val aiFilterOn = filterAiSlop()
+        val seedNames = seedTracks.flatMap { listOf(it.title, it.artist) }
+        val allowedScripts = allowedScriptsFor(seedNames, emptyList(), taste)
+        val hasScriptContext = seedTracks.isNotEmpty() ||
+            taste.favouriteArtists.isNotEmpty() ||
+            taste.favouriteTracks.isNotEmpty() ||
+            taste.topArtists(1).isNotEmpty()
         val artistCap = (limit / 3).coerceAtLeast(3)
         val counts = HashMap<String, Int>()
-        val filtered = ArrayList<Track>(minOf(candidates.size, limit))
+        val fresh = ArrayList<Track>(minOf(candidates.size, limit))
+        val recentCooldown = ArrayList<Track>()
+        val restingFallback = ArrayList<Track>()
         val seenRec = HashSet<String>(avoidRecordings)
         for (track in candidates) {
             if (track.key in avoidKeys) continue
@@ -547,16 +698,30 @@ class SmartMixer(
             if (credits.any { taste.explicitlyDisliked(it) } || taste.dislikes(track.artist)) continue
             if (taste.skips(track) >= 2 && taste.skips(track) >= taste.plays(track)) continue
             if (!taste.played(track) && (derivative(track, taste) || taste.isCover(track))) continue
+            if (aiFilterOn && !taste.played(track) && (AiSlopFilter.isSlopTrack(track) || AiSlopFilter.isCreditStuffedSlop(track, seedTracks.flatMap { Taste.creditsOf(it.artist) }.toSet(), taste))) continue
+            if (hasScriptContext && !taste.played(track)) {
+                val scripts = scriptsOf(track.title) + scriptsOf(track.artist)
+                if (scripts.any { it !in allowedScripts }) continue
+            }
             val rec = recordingKey(track.title, track.artist)
             if (rec.isEmpty() || !seenRec.add(rec)) continue
             val artistKey = Taste.artistKey(track.artist)
             if ((counts[artistKey] ?: 0) >= artistCap) continue
             counts[artistKey] = (counts[artistKey] ?: 0) + 1
-            filtered += track
+            when {
+                taste.resting(track) -> restingFallback += track
+                taste.playedRecently(track, days = 1) -> recentCooldown += track
+                else -> fresh += track
+            }
         }
-        if (filtered.size <= 2) return filtered.take(limit)
-        val remaining = filtered.toMutableList()
-        val out = ArrayList<Track>(minOf(filtered.size, limit))
+        val ordered = ArrayList<Track>(limit).apply {
+            addAll(fresh)
+            if (size < limit) addAll(recentCooldown)
+            if (size < minOf(4, limit)) addAll(restingFallback)
+        }
+        if (ordered.size <= 2) return ordered.take(limit)
+        val remaining = ordered.toMutableList()
+        val out = ArrayList<Track>(minOf(ordered.size, limit))
         while (remaining.isNotEmpty() && out.size < limit) {
             val lastArtist = out.lastOrNull()?.let { Taste.artistKey(it.artist) }
             val idx = remaining.indexOfFirst { Taste.artistKey(it.artist) != lastArtist }.let { if (it < 0) 0 else it }
@@ -642,8 +807,8 @@ class SmartMixer(
     }
 
     companion object {
-        /** One artist's first page hit is 1, the twelfth 0: the quality prior for a page's songs. */
-        private const val PER_SEED_SONGS = 12
+        /** One artist's first page hit is 1, the eighteenth 0: the quality prior for a page's songs. */
+        private const val PER_SEED_SONGS = 18
         private const val MAX_ARTIST_SEEDS = 14
         private const val CLOUD_RADIO_SEEDS = 3
         private const val PER_GENRE_SONGS = 8
@@ -654,7 +819,7 @@ class SmartMixer(
 
         /** Related artists asked for at most (at full discovery), from the first seeds. */
         private const val RELATED_FROM = 6
-        private const val MAX_RELATED = 8
+        private const val MAX_RELATED = 12
         /** Songs one related artist may contribute. */
         private const val RELATED_SONGS_PER_ARTIST = 2
 
@@ -672,12 +837,15 @@ class SmartMixer(
         private const val MIN_SONG_MS = 60_000L
         private const val MAX_SONG_MS = 12 * 60_000L
 
-        /** An upload that is not the song as released: offered only once that very upload was played here. */
+        /**
+         * An upload that is not the song as released: offered only once that very upload was played
+         * here. Keeps official `(Official Audio)`, `(Visualizer)`, `(Lyric Video)`, and indie
+         * SoundCloud instrumentals/mixtapes intact so YTM and SoundCloud catalogs are not starved.
+         */
         private val DERIVATIVE = Regex(
             """\b(cover|covered by|karaoke|nightcore|slowed|sped ?up|speed ?up|8d|8d audio|type beat|reaction|""" +
                 """tutorial|lesson|backing track|1 hour|10 hours?|hour loop|full album|mashup|unreleased|""" +
-                """lyric video|audio|visuali[sz]er|teaser|snippet|preview|instrumental|acapella|a cappella|""" +
-                """mix ?tape|mixtape|tiktok|soundcloud exclusive)\b""",
+                """leak|leaked|bootleg|re-?upload|official music|teaser|snippet|acapella|a cappella|tiktok)\b""",
         )
         private val CHANNELISH = Regex("""(#\d+|archive|playlist|compilation|records? channel)""", RegexOption.IGNORE_CASE)
 
@@ -695,13 +863,23 @@ class SmartMixer(
         }
 
         internal enum class WritingScript {
-            HAN, KANA, HANGUL, CYRILLIC, ARABIC, DEVANAGARI, THAI, GREEK, HEBREW
+            HAN, KANA, HANGUL, CYRILLIC, ARABIC, DEVANAGARI, THAI, GREEK, HEBREW, TURKIC_KURDISH, VIETNAMESE
         }
 
-        internal fun nonLatinScripts(text: String): Set<WritingScript> {
+        /** Distinctive Turkish/Kurdish markers when paired with `ç/ö/ü` (never triggers on English/German/Nordic). */
+        private val TURKIC_LEXICON = Regex(
+            """(?i)\b(?:aşk\p{L}*|sevda\p{L}*|üstüne|umut\p{L}*|türkü\p{L}*|şarkı\p{L}*|halay\p{L}*|""" +
+                """stran\p{L}*|kurd\p{L}*|welat\p{L}*|canım|kurban|hasret|özlem|yürek\p{L}*|gözler\p{L}*|""" +
+                """yağmur\p{L}*|değil|için|seni|beni|senin|benim|güzel\p{L}*|çelik|kaya|yılmaz|devrim|doruk\p{L}*)\b""",
+        )
+        private val NAIVE_WORD = Regex("""(?i)\bna[ïî]ve\b""")
+
+        internal fun scriptsOf(text: String): Set<WritingScript> {
             if (text.isEmpty()) return emptySet()
             val out = HashSet<WritingScript>()
-            for (ch in text) {
+            val cleaned = NAIVE_WORD.replace(text, "")
+            var hasTurkicAccent = false
+            for (ch in cleaned) {
                 val c = ch.code
                 when (c) {
                     in 0x4E00..0x9FFF, in 0x3400..0x4DBF, in 0xF900..0xFAFF -> out += WritingScript.HAN
@@ -713,24 +891,37 @@ class SmartMixer(
                     in 0x0E00..0x0E7F -> out += WritingScript.THAI
                     in 0x0370..0x03FF, in 0x1F00..0x1FFF -> out += WritingScript.GREEK
                     in 0x0590..0x05FF -> out += WritingScript.HEBREW
+                    // Uniquely Turkic/Kurdish characters: ğ Ğ ş Ş ı İ and Kurdish î Î û Û
+                    0x011E, 0x011F, 0x015E, 0x015F, 0x0130, 0x0131, 0x00CE, 0x00EE, 0x00DB, 0x00FB ->
+                        out += WritingScript.TURKIC_KURDISH
+                    // Shared diacritics (ç Ç ö Ö ü Ü) that signal Turkish/Kurdish only when paired with Turkish lexicon
+                    0x00C7, 0x00E7, 0x00D6, 0x00F6, 0x00DC, 0x00FC -> hasTurkicAccent = true
+                    // Uniquely Vietnamese letters and stacked tone vowels
+                    0x0102, 0x0103, 0x0110, 0x0111, 0x01A0, 0x01A1, 0x01AF, 0x01B0, in 0x1EA0..0x1EF9 ->
+                        out += WritingScript.VIETNAMESE
                 }
+            }
+            if (hasTurkicAccent && TURKIC_LEXICON.containsMatchIn(cleaned)) {
+                out += WritingScript.TURKIC_KURDISH
             }
             return out
         }
 
-        private fun allowedScriptsFor(
+        internal fun nonLatinScripts(text: String): Set<WritingScript> = scriptsOf(text)
+
+        internal fun allowedScriptsFor(
             seedArtists: List<String>,
             genres: List<String>,
             taste: Taste,
         ): Set<WritingScript> {
             val allowed = HashSet<WritingScript>()
-            seedArtists.forEach { allowed += nonLatinScripts(it) }
-            taste.favouriteArtists.forEach { allowed += nonLatinScripts(it) }
-            taste.favouriteTracks.forEach { allowed += nonLatinScripts(it.title); allowed += nonLatinScripts(it.artist) }
-            taste.onRepeat(40).forEach { allowed += nonLatinScripts(it.title); allowed += nonLatinScripts(it.artist) }
-            taste.topArtists(30).forEach { allowed += nonLatinScripts(it) }
+            seedArtists.forEach { allowed += scriptsOf(it) }
+            taste.favouriteArtists.forEach { allowed += scriptsOf(it) }
+            taste.favouriteTracks.forEach { allowed += scriptsOf(it.title); allowed += scriptsOf(it.artist) }
+            taste.onRepeat(40).forEach { allowed += scriptsOf(it.title); allowed += scriptsOf(it.artist) }
+            taste.topArtists(30).forEach { allowed += scriptsOf(it) }
             for (genre in genres) {
-                allowed += nonLatinScripts(genre)
+                allowed += scriptsOf(genre)
                 val g = genre.lowercase()
                 if ("k-pop" in g || "kpop" in g || "korean" in g) allowed += WritingScript.HANGUL
                 if ("j-pop" in g || "jpop" in g || "anime" in g || "japanese" in g) {
@@ -746,6 +937,10 @@ class SmartMixer(
                 if ("thai" in g) allowed += WritingScript.THAI
                 if ("greek" in g) allowed += WritingScript.GREEK
                 if ("hebrew" in g) allowed += WritingScript.HEBREW
+                if ("turkish" in g || "türk" in g || "kurdish" in g || "kurd" in g || "anatolian" in g || "arabesk" in g) {
+                    allowed += WritingScript.TURKIC_KURDISH
+                }
+                if ("viet" in g || "v-pop" in g || "vpop" in g) allowed += WritingScript.VIETNAMESE
             }
             return allowed
         }

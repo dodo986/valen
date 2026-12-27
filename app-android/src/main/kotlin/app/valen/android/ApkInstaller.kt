@@ -44,11 +44,16 @@ internal class ApkInstaller(private val app: Context) : UpdateInstaller {
 
     override suspend fun install(file: File, release: AppRelease): UpdateInstaller.Outcome {
         val pm = app.packageManager
-        val archive = pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        val sigFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
+        }
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, sigFlag)
             ?: return UpdateInstaller.Outcome.Failed("The download is not an app Android can read")
         if (archive.packageName != app.packageName) return UpdateInstaller.Outcome.Failed("The download is a different app")
-        val own = pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        if (archive.longVersionCode <= own.longVersionCode) {
+        val own = pm.getPackageInfo(app.packageName, sigFlag)
+        if (versionCodeOf(archive) <= versionCodeOf(own)) {
             return UpdateInstaller.Outcome.Failed("The download is not newer than this Valen")
         }
         val theirs = signers(archive)
@@ -87,7 +92,8 @@ internal class ApkInstaller(private val app: Context) : UpdateInstaller {
                     session.fsync(out)
                 }
                 val status = Intent(app, UpdateReceiver::class.java).setAction(UpdateReceiver.ACTION)
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
                 session.commit(PendingIntent.getBroadcast(app, id, status, flags).intentSender)
             }
         } catch (e: Exception) {
@@ -102,10 +108,18 @@ internal class ApkInstaller(private val app: Context) : UpdateInstaller {
         runCatching { app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
+    private fun versionCodeOf(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+        else @Suppress("DEPRECATION") info.versionCode.toLong()
+
     /** The SHA-256 of each certificate the package is signed with now, as lowercase hex. */
     private fun signers(info: PackageInfo): Set<String> {
-        val signing = info.signingInfo ?: return emptySet()
-        val certs = if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+        val certs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signing = info.signingInfo ?: return emptySet()
+            if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION") info.signatures
+        }
         return certs.orEmpty().map { cert ->
             MessageDigest.getInstance("SHA-256").digest(cert.toByteArray()).joinToString("") { "%02x".format(it) }
         }.toSet()

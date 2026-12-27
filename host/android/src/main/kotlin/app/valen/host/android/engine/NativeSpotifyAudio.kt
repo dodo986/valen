@@ -133,7 +133,10 @@ class NativeSpotifyAudio(
     }
 
     override suspend fun pause() {
-        engine?.pause()
+        val e = engine ?: return
+        // Never send a Spotify Connect pause command when another device owns playback.
+        if (e.playsElsewhere.value || !holdsPlayback) return
+        e.pause()
     }
 
     override suspend fun resume() {
@@ -258,7 +261,7 @@ class NativeSpotifyAudio(
     private suspend fun stopLocked() {
         lastPlay = null
         engine?.let { runCatching { it.close() } }
-        player?.release()
+        player?.let { runCatching { it.release() } }
         engine = null
         player = null
         _current.value = null
@@ -286,6 +289,9 @@ class NativeSpotifyAudio(
 
         internal fun isFatalPlaybackFailure(message: String?): Boolean {
             val m = message?.lowercase() ?: return false
+            // Best-effort Spotify analytics/melody failures (e.g. HTTP 400 on /melody/v1/msg/batch)
+            // never interrupt audio playback and must not sideline native playback.
+            if (m.startsWith("melody:") || "/melody/" in m) return false
             return m.startsWith("dealer:") ||
                 "no playable file" in m ||
                 "storage-resolve" in m ||

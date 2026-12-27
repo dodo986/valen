@@ -214,4 +214,21 @@ class YtmusicRecommendationsTest {
         assertEquals(listOf("pub12345678"), results.map { it.id })
         assertTrue(paths.any { it.endsWith(":true") } && paths.any { it.endsWith(":false") })
     }
+
+    @Test
+    fun `YtmusicRecommendations serves signed-out trackRadio when publicApi is provided`() = runBlocking {
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(watchNextFixture.toResponseBody()).build()
+        }.build()
+        val publicApi = InnerTube(http, cookies = { null })
+        val recs = YtmusicRecommendations(
+            accountApi = { null },
+            isConnected = { false },
+            publicApi = publicApi,
+        )
+        val radio = recs.trackRadio(Track(ProviderId.YOUTUBE_MUSIC, "dQw4w9WgXcQ", "Seed Track", "Seed Artist"), 10)
+        assertEquals(listOf("abcdefghijk"), radio.map { it.id })
+    }
 }

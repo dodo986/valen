@@ -11,7 +11,7 @@ kotlin {
     android {
         namespace = "app.valen.ui"
         compileSdk = 37
-        minSdk = 29
+        minSdk = 26
         // The KMP library plugin packs no Android resources unless asked: without this the APK had
         // none of the Compose resources — no Bricolage or Inter (every screen fell back to the
         // system font) and no TV frames (the welcome's picture step crashed the app).
@@ -32,6 +32,11 @@ kotlin {
         }
         androidMain.dependencies {
             implementation(libs.androidx.activity.compose)
+            implementation(libs.camerax.core)
+            implementation(libs.camerax.camera2)
+            implementation(libs.camerax.lifecycle)
+            implementation(libs.camerax.view)
+            implementation(libs.zxing.core)
         }
         jvmMain.dependencies {
             implementation(compose.desktop.currentOs)

@@ -86,6 +86,7 @@ internal class StageSlideState(
     var playable: (Track) -> Boolean = { true }
     var onNext: () -> Unit = {}
     var onPrevious: () -> Unit = {}
+    var onHaptic: (app.valen.ui.util.HapticCue) -> Unit = {}
 
     /** The key of the song the player is on; observed by a swipe waiting for its change. */
     var currentKey by mutableStateOf(initial.track.key)
@@ -94,6 +95,8 @@ internal class StageSlideState(
     private var travel = 0f
     private var pending: StageSlidePage? = null
     private var commitGen = 0
+    private var crossedCommit = false
+    private var bumpedWall = false
 
     private fun neighbour(way: Int): StageSlidePage? {
         val q = queue
@@ -120,6 +123,8 @@ internal class StageSlideState(
     fun startDrag() {
         if (to != null) return
         dragging = true
+        crossedCommit = false
+        bumpedWall = false
         travel = offset.value / pageWidth.coerceAtLeast(1f) * stageWidth.coerceAtLeast(1f)
     }
 
@@ -140,6 +145,17 @@ internal class StageSlideState(
         }
         val fraction = abs(travel) / stageWidth.coerceAtLeast(1f)
         val commit = Motion.SwipeCommit
+        if (next == null && fraction > 0.08f && !bumpedWall) {
+            bumpedWall = true
+            onHaptic(app.valen.ui.util.HapticCue.Bump)
+        } else if (next != null) {
+            if (!crossedCommit && fraction >= commit) {
+                crossedCommit = true
+                onHaptic(app.valen.ui.util.HapticCue.PaperTick)
+            } else if (crossedCommit && fraction < commit * 0.85f) {
+                crossedCommit = false
+            }
+        }
         val easedFraction = when {
             next == null -> fraction * Motion.StageSwipeNoWay
             fraction > commit -> commit + (fraction - commit) * Motion.StageSwipeResistance
@@ -159,6 +175,7 @@ internal class StageSlideState(
         val far = abs(at) >= width * Motion.SwipeCommit * 0.92f
         val flung = abs(velocity) >= flingPx && velocity * way > 0f
         if (page != null && at != 0f && (far || flung)) {
+            onHaptic(app.valen.ui.util.HapticCue.PaperSlap)
             val before = from.track.key
             val gen = ++commitGen
             pending = page
@@ -181,13 +198,13 @@ internal class StageSlideState(
                     offset.snapTo(0f)
                 } else {
                     // The queue did not move: bring the cover back to the song still playing.
-                    offset.animateTo(0f, if (reduced) Motion.fade() else Motion.jelly())
+                    offset.animateTo(0f, if (reduced) Motion.fade() else Motion.paperSettle())
                     to = null
                 }
             }
         } else {
             scope.launch {
-                offset.animateTo(0f, if (reduced) Motion.fade() else Motion.jelly())
+                offset.animateTo(0f, if (reduced) Motion.fade() else Motion.paperSettle())
                 to = null
             }
         }
@@ -262,6 +279,7 @@ internal fun rememberStageSlide(
 ): StageSlideState {
     val scope = rememberCoroutineScope()
     val reduced = LocalReducedMotion.current
+    val haptics = app.valen.ui.util.LocalHaptics.current
     val fling = with(LocalDensity.current) { Motion.SwipeFlingDp.dp.toPx() }
     val page = StageSlidePage(track, index)
     val state = remember { StageSlideState(scope, page, fling) }
@@ -274,6 +292,7 @@ internal fun rememberStageSlide(
     state.playable = playable
     state.onNext = onNext
     state.onPrevious = onPrevious
+    state.onHaptic = haptics::play
 
     LaunchedEffect(track.key, index, queue.size) {
         state.onTrackChanged(page, queue.size)

@@ -28,6 +28,7 @@ import app.valen.core.Track
 import app.valen.core.WeekRecap
 import app.valen.core.localEpochDay
 import app.valen.core.recapDue
+import app.valen.core.recordingKey
 import app.valen.core.week
 import app.valen.ui.util.currentHour
 import kotlinx.coroutines.CancellationException
@@ -66,6 +67,7 @@ class HomeFeed {
         val dailyMixes: List<HomeMixRecipe>,
         val artistMixes: List<HomeMixRecipe>,
         val moods: List<HomeMood>,
+        val exploreGenres: List<ExploreGenre>,
         val pulse: HomePulse,
         val weekRecap: WeekRecap?,
     )
@@ -74,14 +76,27 @@ class HomeFeed {
     internal var madeFrom: Any? = null
     internal var madeAt = 0L
     internal var madeAtPlays = 0
-    /** What "For you" has already shown lately: a rebuild prefers songs it has not offered yet. */
+    /** Recording keys already shown on Home lately so rebuilds and refreshes avoid repeats. */
     internal var shown: Set<String> = emptySet()
     var loading by mutableStateOf(false)
+
+    /** Taste-matched songs the listener has never heard yet ("Fresh for your taste"). */
+    var freshDiscoveries by mutableStateOf<List<Track>>(emptyList())
+    var freshLoading by mutableStateOf(false)
+    internal var freshMadeFrom: Any? = null
+    internal var freshMadeAt = 0L
+
+    /** Unheard cuts from the listener's own favourite artists ("Beyond the hits"). */
+    var deepCuts by mutableStateOf<List<Track>>(emptyList())
+    var deepCutsLoading by mutableStateOf(false)
+    internal var deepCutsMadeFrom: Any? = null
 
     var moreLikeArtist by mutableStateOf<String?>(null)
     var moreLikeAvatar by mutableStateOf<String?>(null)
     var moreLikeTracks by mutableStateOf<List<Track>>(emptyList())
+    var moreLikeLoading by mutableStateOf(false)
     internal var moreLikeSeededKey: String? = null
+    private var moreLikeCursor = 0
 
     /** Recipe, mood, or genre currently resolving so the tapped card can show [LiquidWait]. */
     var buildingId by mutableStateOf<String?>(null)
@@ -90,8 +105,24 @@ class HomeFeed {
     var loadingFollows by mutableStateOf<ProviderId?>(null)
         private set
 
-    private val mixCache = HashMap<String, List<Track>>()
+    private data class CachedMix(val tracks: List<Track>, val madeAt: Long)
+    private val mixCache = HashMap<String, CachedMix>()
     private var currentTaste: Taste? = null
+
+    internal fun rememberShown(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val recs = tracks.mapNotNull { recordingKey(it.title, it.artist).ifEmpty { null } }
+        shown = (shown + recs).toList().takeLast(MAX_SHOWN_MEMORY).toSet()
+    }
+
+    private fun cachedMixTracks(id: String): List<Track>? {
+        val entry = mixCache[id] ?: return null
+        if (System.currentTimeMillis() - entry.madeAt > MixCacheTtlMs || entry.tracks.isEmpty()) {
+            mixCache.remove(id)
+            return null
+        }
+        return entry.tracks
+    }
 
     // Cached across Home visits as one atomic snapshot so returning from another tab never
     // rebuilds Taste on Frame 1 and concurrent updates cannot tear fields apart.
@@ -105,6 +136,7 @@ class HomeFeed {
     internal val cachedDailyMixes: List<HomeMixRecipe> get() = prepared?.dailyMixes.orEmpty()
     internal val cachedArtistMixes: List<HomeMixRecipe> get() = prepared?.artistMixes.orEmpty()
     internal val cachedMoods: List<HomeMood> get() = prepared?.moods.orEmpty()
+    internal val cachedExploreGenres: List<ExploreGenre> get() = prepared?.exploreGenres.orEmpty()
     internal val cachedPulse: HomePulse? get() = prepared?.pulse
     internal val cachedWeekRecap: WeekRecap? get() = prepared?.weekRecap
 
@@ -141,6 +173,10 @@ class HomeFeed {
                     moreLikeAvatar = null
                     moreLikeTracks = emptyList()
                     moreLikeSeededKey = null
+                    freshDiscoveries = emptyList()
+                    freshMadeFrom = null
+                    deepCuts = emptyList()
+                    deepCutsMadeFrom = null
                 }
             }
             prepared = next
@@ -175,6 +211,7 @@ class HomeFeed {
             dailyMixes = HomeEngine.dailyMixes(built, log, settings.favouriteSongs, today, hour),
             artistMixes = HomeEngine.artistMixes(built, log, settings.favouriteSongs, today),
             moods = HomeEngine.moods(hour, hasTaste = artists.isNotEmpty()),
+            exploreGenres = HomeEngine.exploreGenresFor(built, log),
             pulse = HomeEngine.pulse(log, today),
             weekRecap = if (settings.recapAlways || recapDue(today)) log.week(today) else null,
         )
@@ -183,7 +220,7 @@ class HomeFeed {
     /** Builds (or plays from cache) one of Home's Daily / Artist / Discovery / Time-of-day mixes. */
     suspend fun playMix(recipe: HomeMixRecipe, coordinator: PlaybackCoordinator) {
         if (buildingId != null) return
-        val cached = mixCache[recipe.id]?.takeIf { it.isNotEmpty() }
+        val cached = cachedMixTracks(recipe.id)
         if (cached != null) {
             coordinator.play(cached.first(), cached, from = recipe.title, generated = true)
             return
@@ -192,14 +229,19 @@ class HomeFeed {
         try {
             val taste = currentTaste ?: coordinator.taste()
             val tracks = runCatching {
-                coordinator.mixer().build(recipe.spec, taste, avoid = shown)
+                coordinator.mixer().build(
+                    recipe.spec,
+                    taste,
+                    avoid = shown,
+                    excludeHeard = recipe.kind == app.valen.core.HomeMixKind.Discovery,
+                )
             }.getOrElse { error ->
                 if (error is CancellationException) throw error
                 emptyList()
             }
             if (tracks.isNotEmpty()) {
-                mixCache[recipe.id] = tracks
-                shown = (shown + tracks.map { it.key }).toList().takeLast(120).toSet()
+                mixCache[recipe.id] = CachedMix(tracks, System.currentTimeMillis())
+                rememberShown(tracks)
                 coordinator.play(tracks.first(), tracks, from = recipe.title, generated = true)
             } else {
                 coordinator.say("Nothing found for ${recipe.title}")
@@ -212,7 +254,7 @@ class HomeFeed {
     /** Builds and plays a curated mood queue from the Mood Tuner widget. */
     suspend fun playMood(mood: HomeMood, coordinator: PlaybackCoordinator) {
         if (buildingId != null) return
-        val cached = mixCache[mood.id]?.takeIf { it.isNotEmpty() }
+        val cached = cachedMixTracks(mood.id)
         if (cached != null) {
             coordinator.play(cached.first(), cached, from = mood.label, generated = true)
             return
@@ -227,8 +269,8 @@ class HomeFeed {
                 emptyList()
             }
             if (tracks.isNotEmpty()) {
-                mixCache[mood.id] = tracks
-                shown = (shown + tracks.map { it.key }).toList().takeLast(120).toSet()
+                mixCache[mood.id] = CachedMix(tracks, System.currentTimeMillis())
+                rememberShown(tracks)
                 coordinator.play(tracks.first(), tracks, from = mood.label, generated = true)
             } else {
                 coordinator.say("Nothing found for ${mood.label}")
@@ -242,7 +284,7 @@ class HomeFeed {
     suspend fun playGenre(genre: ExploreGenre, coordinator: PlaybackCoordinator) {
         val key = "genre:${genre.name}"
         if (buildingId != null) return
-        val cached = mixCache[key]?.takeIf { it.isNotEmpty() }
+        val cached = cachedMixTracks(key)
         if (cached != null) {
             coordinator.play(cached.first(), cached, from = genre.name, generated = true)
             return
@@ -254,7 +296,7 @@ class HomeFeed {
                 sources = setOf(SmartSource.Genres),
                 genres = listOf(genre.name),
                 size = 25,
-                discovery = 0.75f,
+                discovery = 0.78f,
             )
             val tracks = runCatching {
                 coordinator.mixer().build(spec, taste, avoid = shown)
@@ -263,8 +305,8 @@ class HomeFeed {
                 emptyList()
             }
             if (tracks.isNotEmpty()) {
-                mixCache[key] = tracks
-                shown = (shown + tracks.map { it.key }).toList().takeLast(120).toSet()
+                mixCache[key] = CachedMix(tracks, System.currentTimeMillis())
+                rememberShown(tracks)
                 coordinator.play(tracks.first(), tracks, from = genre.name, generated = true)
             } else {
                 coordinator.say("Nothing found for ${genre.name}")
@@ -274,39 +316,137 @@ class HomeFeed {
         }
     }
 
-    /** Starts an instant surprise queue from "For you" or the lead Daily Mix. */
-    suspend fun surpriseMe(coordinator: PlaybackCoordinator) {
-        if (buildingId != null) return
-        val currentForYou = forYou
-        if (currentForYou.isNotEmpty()) {
-            val shuffled = currentForYou.shuffled()
-            coordinator.play(shuffled.first(), shuffled, from = "For you", generated = true)
-            return
-        }
-        val leadMix = cachedDailyMixes.firstOrNull()
-        if (leadMix != null) {
-            playMix(leadMix, coordinator)
-            return
-        }
-        buildingId = "surprise"
+    /** Refreshes "For you" on demand, avoiding what was already shown. */
+    suspend fun refreshForYou(coordinator: PlaybackCoordinator) {
+        if (loading) return
+        loading = true
         try {
             val taste = currentTaste ?: coordinator.taste()
-            val spec = SmartSpec(
-                sources = setOf(SmartSource.Genres),
-                genres = listOf("Indie", "Electronic", "Alternative"),
-                size = 25,
-                discovery = 0.75f,
-            )
+            val made = runCatching {
+                coordinator.mixer().build(
+                    SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 20, discovery = 0.72f),
+                    taste,
+                    avoid = shown,
+                )
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+            if (made.isNotEmpty()) {
+                forYou = made
+                rememberShown(made)
+                madeAt = System.currentTimeMillis()
+            }
+        } finally {
+            loading = false
+        }
+    }
+
+    /** Rebuilds the unheard "Fresh for your taste" discovery rail on demand. */
+    suspend fun refreshFreshDiscoveries(coordinator: PlaybackCoordinator) {
+        if (freshLoading) return
+        freshLoading = true
+        try {
+            val taste = currentTaste ?: coordinator.taste()
+            val made = runCatching {
+                coordinator.mixer().build(
+                    SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 18, discovery = 0.92f),
+                    taste,
+                    avoid = shown,
+                    excludeHeard = true,
+                )
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+            if (made.isNotEmpty()) {
+                freshDiscoveries = made
+                rememberShown(made)
+                freshMadeAt = System.currentTimeMillis()
+            }
+        } finally {
+            freshLoading = false
+        }
+    }
+
+    /** Rotates the "More like {Artist}" shelf to another favourite artist on demand. */
+    suspend fun spinMoreLike(coordinator: PlaybackCoordinator) {
+        if (moreLikeLoading) return
+        val pool = cachedArtists.take(10)
+        if (pool.size < 2) return
+        moreLikeLoading = true
+        try {
+            val currentIdx = pool.indexOfFirst { it.equals(moreLikeArtist, ignoreCase = true) }
+            val nextIdx = if (currentIdx >= 0) (currentIdx + 1) % pool.size else (moreLikeCursor++ % pool.size)
+            val nextArtist = pool[nextIdx]
+            val taste = currentTaste ?: coordinator.taste()
             val tracks = runCatching {
-                coordinator.mixer().build(spec, taste, avoid = shown)
+                coordinator.mixer().build(
+                    SmartSpec(
+                        sources = setOf(SmartSource.Artists),
+                        artists = listOf(nextArtist),
+                        size = 14,
+                        discovery = 0.78f,
+                    ),
+                    taste,
+                    avoid = shown,
+                    excludeHeard = true,
+                )
             }.getOrElse { error ->
                 if (error is CancellationException) throw error
                 emptyList()
             }
             if (tracks.isNotEmpty()) {
-                coordinator.play(tracks.first(), tracks, from = "Surprise mix", generated = true)
+                moreLikeArtist = nextArtist
+                moreLikeAvatar = artistArtwork[nextArtist] ?: coordinator.artists.kept(nextArtist)?.imageUrl
+                moreLikeTracks = tracks
+                moreLikeSeededKey = nextArtist
+                rememberShown(tracks)
+            }
+        } finally {
+            moreLikeLoading = false
+        }
+    }
+
+    /** Starts an instant surprise discovery queue rooted in the listener's taste. */
+    suspend fun surpriseMe(coordinator: PlaybackCoordinator) {
+        if (buildingId != null) return
+        val taste = currentTaste ?: coordinator.taste()
+        buildingId = "surprise"
+        try {
+            val hasTaste = cachedArtists.isNotEmpty() || taste.favouriteArtists.isNotEmpty() || taste.favouriteTracks.isNotEmpty()
+            val spec = if (hasTaste) {
+                SmartSpec(
+                    sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed),
+                    size = 25,
+                    discovery = 0.88f,
+                )
             } else {
-                coordinator.say("Nothing found right now. Try searching a song.")
+                SmartSpec(
+                    sources = setOf(SmartSource.Genres),
+                    genres = listOf("Indie", "Electronic", "Alternative"),
+                    size = 25,
+                    discovery = 0.85f,
+                )
+            }
+            val built = runCatching {
+                coordinator.mixer().build(spec, taste, avoid = shown, excludeHeard = hasTaste)
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+            val queue = built.ifEmpty { freshDiscoveries.ifEmpty { forYou.shuffled() } }
+            if (queue.isNotEmpty()) {
+                rememberShown(queue)
+                coordinator.play(queue.first(), queue, from = "Surprise mix", generated = true)
+            } else {
+                val leadMix = cachedDailyMixes.firstOrNull()
+                if (leadMix != null) {
+                    buildingId = null
+                    playMix(leadMix, coordinator)
+                } else {
+                    coordinator.say("Nothing found right now. Try searching a song.")
+                }
             }
         } finally {
             if (buildingId == "surprise") buildingId = null
@@ -343,7 +483,9 @@ class HomeFeed {
 
 val LocalHomeFeed = staticCompositionLocalOf { HomeFeed() }
 
-private const val StaleMs = 30 * 60_000L
+private const val StaleMs = 20 * 60_000L
+private const val MixCacheTtlMs = 20 * 60_000L
+private const val MAX_SHOWN_MEMORY = 240
 
 /** Songs played after which "For you" is made again, to follow what is being played now. */
 private const val RemakeAfterPlays = 5
@@ -354,6 +496,7 @@ private data class HomeTasteSettings(
     val dislikedArtists: List<String>,
     val hiddenTracks: List<String>,
     val recapAlways: Boolean,
+    val filterAiSlop: Boolean,
 )
 
 private fun AppSettings.tasteSlice() = HomeTasteSettings(
@@ -362,6 +505,7 @@ private fun AppSettings.tasteSlice() = HomeTasteSettings(
     dislikedArtists = dislikedArtists,
     hiddenTracks = hiddenTracks,
     recapAlways = recapAlways,
+    filterAiSlop = filterAiSlop,
 )
 
 /**
@@ -426,11 +570,11 @@ fun SyncHomeFeed(coordinator: PlaybackCoordinator) {
         feed.tasteFor(tasteKey, log, fullSettings, today, hour)
     }
 
-    LaunchedEffect(connectedProviders) {
+    LaunchedEffect(connectedProviders, slice.filterAiSlop) {
         feed.clearMixCache()
     }
 
-    val seed = Triple(slice.favouriteArtists, slice.favouriteSongs.map { it.key }, connectedProviders)
+    val seed = listOf(slice.favouriteArtists, slice.favouriteSongs.map { it.key }, connectedProviders, slice.filterAiSlop)
     LaunchedEffect(seed, log.plays / RemakeAfterPlays) {
         val readyTaste = feed.tasteFor(tasteKey, log, fullSettings, today, hour)
         val now = System.currentTimeMillis()
@@ -454,14 +598,78 @@ fun SyncHomeFeed(coordinator: PlaybackCoordinator) {
         }
         if (made.isNotEmpty()) {
             feed.forYou = made
-            feed.shown = (feed.shown + made.map { it.key }).toList().takeLast(120).toSet()
+            feed.rememberShown(made)
             feed.madeFrom = seed
             feed.madeAt = now
             feed.madeAtPlays = log.plays
         }
     }
 
-    val top = feed.cachedArtists.take(4)
+    // Dedicated unheard discovery rail ("Fresh for your taste") — runs right alongside For You.
+    LaunchedEffect(seed, log.plays / RemakeAfterPlays) {
+        val readyTaste = feed.tasteFor(tasteKey, log, fullSettings, today, hour)
+        val now = System.currentTimeMillis()
+        val fresh = now - feed.freshMadeAt < StaleMs
+        if (feed.freshMadeFrom == seed && fresh && feed.freshDiscoveries.isNotEmpty()) return@LaunchedEffect
+        if (feed.cachedArtists.isEmpty() && connectedProviders.isEmpty()) return@LaunchedEffect
+        feed.freshLoading = true
+        val made = try {
+            runCatching {
+                coordinator.mixer().build(
+                    SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 18, discovery = 0.92f),
+                    readyTaste,
+                    avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) },
+                    excludeHeard = true,
+                )
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+        } finally {
+            feed.freshLoading = false
+        }
+        if (made.isNotEmpty()) {
+            feed.freshDiscoveries = made
+            feed.rememberShown(made)
+            feed.freshMadeFrom = seed
+            feed.freshMadeAt = now
+        }
+    }
+
+    // Unheard deep cuts from the listener's own favourite artists ("Beyond the hits").
+    val deepSeed = feed.cachedArtists.take(8)
+    LaunchedEffect(deepSeed) {
+        if (deepSeed.isEmpty() || feed.deepCutsMadeFrom == deepSeed) return@LaunchedEffect
+        feed.deepCutsLoading = true
+        val made = try {
+            runCatching {
+                coordinator.mixer().build(
+                    SmartSpec(
+                        sources = setOf(SmartSource.Artists),
+                        artists = deepSeed,
+                        size = 14,
+                        discovery = 0.35f,
+                    ),
+                    feed.tasteFor(tasteKey, log, fullSettings, today, hour),
+                    avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) } +
+                        feed.freshDiscoveries.map { recordingKey(it.title, it.artist) },
+                    excludeHeard = true,
+                )
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                emptyList()
+            }
+        } finally {
+            feed.deepCutsLoading = false
+        }
+        if (made.isNotEmpty()) {
+            feed.deepCuts = made
+            feed.rememberShown(made)
+            feed.deepCutsMadeFrom = deepSeed
+        }
+    }
+
+    val top = feed.cachedArtists.take(6)
     val seedArtist = if (top.isEmpty()) null else top[Math.floorMod(today, top.size.toLong()).toInt()]
     LaunchedEffect(seedArtist) {
         if (seedArtist == null || feed.moreLikeSeededKey == seedArtist) return@LaunchedEffect
@@ -472,10 +680,12 @@ fun SyncHomeFeed(coordinator: PlaybackCoordinator) {
                         sources = setOf(SmartSource.Artists),
                         artists = listOf(seedArtist),
                         size = 14,
-                        discovery = 0.65f,
+                        discovery = 0.78f,
                     ),
                     feed.tasteFor(tasteKey, log, fullSettings, today, hour),
-                    avoid = feed.shown,
+                    avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) } +
+                        feed.freshDiscoveries.map { recordingKey(it.title, it.artist) },
+                    excludeHeard = true,
                 )
             }.getOrDefault(emptyList())
         } catch (e: CancellationException) {
@@ -486,6 +696,7 @@ fun SyncHomeFeed(coordinator: PlaybackCoordinator) {
             feed.moreLikeAvatar = feed.artistArtwork[seedArtist] ?: coordinator.artists.kept(seedArtist)?.imageUrl
             feed.moreLikeTracks = tracks
             feed.moreLikeSeededKey = seedArtist
+            feed.rememberShown(tracks)
         }
     }
 }

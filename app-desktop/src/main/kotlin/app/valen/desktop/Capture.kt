@@ -99,6 +99,108 @@ object Capture {
         }
     }
 
+    /**
+     * VALEN_CAPTURE_SYNC=qr|connected|playing|sheet: provides a deterministic preview SyncController
+     * for screenshot captures without opening real LAN sockets.
+     */
+    fun sync(): app.valen.core.SyncController? {
+        val which = System.getenv("VALEN_CAPTURE_SYNC")?.trim()?.lowercase() ?: return null
+        val now = System.currentTimeMillis()
+        val offerCode = app.valen.core.SyncPairingCode.encode(
+            deviceId = "valendesktoppreview1",
+            secretBase64 = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY",
+            port = 47821,
+            hosts = listOf("192.168.1.42"),
+            deviceName = "Studio PC",
+        )
+        val offer = app.valen.core.SyncPairingOffer(
+            code = offerCode,
+            deviceId = "valendesktoppreview1",
+            deviceName = "Studio PC",
+            hosts = listOf("192.168.1.42"),
+            port = 47821,
+            expiresAtMs = now + 4 * 60_000L + 38_000L,
+        )
+        val pixel = app.valen.core.PairedPeer(
+            deviceId = "valenpixelpreview001",
+            name = "Pixel 9",
+            platform = app.valen.core.SyncPlatform.ANDROID,
+            lastHost = "192.168.1.88",
+            lastPort = 0,
+            pairedAtMs = now - 86_400_000L,
+            lastSeenAtMs = now - 5_000L,
+            connected = which != "qr",
+        )
+        val sampleTrack = app.valen.core.Track(
+            provider = app.valen.core.ProviderId.YOUTUBE_MUSIC,
+            id = "preview-sync-1",
+            title = "Instant Crush",
+            artist = "Daft Punk, Julian Casablancas",
+            album = "Random Access Memories",
+            durationMs = 337_000L,
+        )
+        val sampleNext = app.valen.core.Track(
+            provider = app.valen.core.ProviderId.YOUTUBE_MUSIC,
+            id = "preview-sync-2",
+            title = "Giorgio by Moroder",
+            artist = "Daft Punk",
+            album = "Random Access Memories",
+            durationMs = 544_000L,
+        )
+        val remoteState = if (which == "playing" || which == "sheet") {
+            app.valen.core.RemotePlaybackState(
+                deviceId = pixel.deviceId,
+                deviceName = pixel.name,
+                platform = app.valen.core.SyncPlatform.ANDROID,
+                track = sampleTrack,
+                isPlaying = true,
+                isBuffering = false,
+                positionMs = 112_000L,
+                durationMs = 337_000L,
+                volume = 0.78f,
+                shuffle = true,
+                repeat = app.valen.core.RepeatMode.ALL,
+                canSkipPrevious = true,
+                canSkipNext = true,
+                queue = listOf(sampleTrack, sampleNext),
+                queueIndex = 0,
+                playingFrom = "Random Access Memories",
+                receivedAtLocalMs = now,
+            )
+        } else {
+            null
+        }
+        return object : app.valen.core.SyncController {
+            override val localDeviceId = "valendesktoppreview1"
+            override val localPlatform = app.valen.core.SyncPlatform.DESKTOP
+            override val localDeviceName = kotlinx.coroutines.flow.MutableStateFlow("Studio PC")
+            override val state = kotlinx.coroutines.flow.MutableStateFlow<app.valen.core.SyncConnectionState>(
+                if (which == "qr") app.valen.core.SyncConnectionState.Waiting
+                else app.valen.core.SyncConnectionState.Connected(listOf(pixel.name), now - 8_000L),
+            )
+            override val peers = kotlinx.coroutines.flow.MutableStateFlow(if (which == "qr") emptyList() else listOf(pixel))
+            override val remotePlayback = kotlinx.coroutines.flow.MutableStateFlow(
+                if (remoteState != null) mapOf(pixel.deviceId to remoteState) else emptyMap(),
+            )
+            override val activeRemote = kotlinx.coroutines.flow.MutableStateFlow(remoteState)
+            override val pairingOffer = kotlinx.coroutines.flow.MutableStateFlow<app.valen.core.SyncPairingOffer?>(offer)
+            override val lastSyncAtMs = kotlinx.coroutines.flow.MutableStateFlow(if (which == "qr") 0L else now - 8_000L)
+            override val onboardingSync = kotlinx.coroutines.flow.MutableStateFlow<app.valen.core.SyncOnboardingResult?>(null)
+            override fun startPairingOffer() = offer.also { pairingOffer.value = it }
+            override fun stopPairingOffer() {}
+            override suspend fun pairWithCode(rawCode: String) = Result.success(pixel)
+            override suspend fun syncNow() = Result.success(Unit)
+            override suspend fun sendCommand(peerId: String, command: app.valen.core.RemoteCommand) = Result.success(Unit)
+            override suspend fun handoffToHere(peerId: String) = Result.success(Unit)
+            override suspend fun handoffToPeer(peerId: String) = Result.success(Unit)
+            override suspend fun unpair(peerId: String) {}
+            override suspend fun unpairAll() {}
+            override fun clearOnboardingSync() {}
+            override fun onNetworkAvailable() {}
+            override fun onForegroundChanged(foreground: Boolean) {}
+        }
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     fun render(
         coordinator: PlaybackCoordinator,
@@ -261,6 +363,9 @@ object Capture {
             val showWhatsNew = rawWhatsNew != null
             val whatsNewPage = rawWhatsNew?.toIntOrNull()?.coerceAtLeast(0) ?: 0
             val whatsNew = app.valen.ui.update.WhatsNewState().apply { if (showWhatsNew) show(whatsNewPage) }
+            val syncRemote = app.valen.ui.sync.SyncRemoteSheetState().apply {
+                if (System.getenv("VALEN_CAPTURE_SYNC")?.equals("sheet", ignoreCase = true) == true) show()
+            }
             val scene = ImageComposeScene(
                 width = width,
                 height = height,
@@ -276,6 +381,7 @@ object Capture {
                     recap = recap,
                     keys = keys,
                     whatsNew = whatsNew,
+                    syncRemote = syncRemote,
                     suppressWhatsNew = !showWhatsNew,
                 )
             }

@@ -714,4 +714,376 @@ class MixEngineTest {
         )
         assertEquals(listOf("sp-a1", "sp-b1", "sp-a2"), filtered.map { it.id })
     }
+
+    @Test
+    fun `official audio and visualizer titles pass derivative gate while slowed and 8d stay blocked`() {
+        val taste = tasteOf("Tycho")
+        assertFalse(SmartMixer.derivative(t("Dive (Official Audio)", "Tycho", id = "yt-oa"), taste))
+        assertFalse(SmartMixer.derivative(t("Dive (Visualizer)", "Tycho", id = "yt-vis"), taste))
+        assertFalse(SmartMixer.derivative(t("Dive (Lyric Video)", "Tycho", id = "yt-lv"), taste))
+        assertTrue(SmartMixer.derivative(t("Dive (slowed + reverb)", "Tycho", id = "yt-sl"), taste))
+        assertTrue(SmartMixer.derivative(t("Dive 8D Audio", "Tycho", id = "yt-8d"), taste))
+    }
+
+    @Test
+    fun `partial avoid set keeps every fresh candidate and tops up only the shortfall`() = runBlocking {
+        val taste = tasteOf("Tycho")
+        val tracks = (1..6).map { i -> t("Track $i", "Tycho", id = "yt-$i", provider = ProviderId.YOUTUBE_MUSIC) }
+        val avoided = tracks.take(4).map { recordingKey(it.title, it.artist) }.toSet()
+        val mixer = SmartMixer(
+            search = { emptyList() },
+            artistTop = { name -> if (name == "Tycho") tracks else emptyList() },
+            random = Random(31),
+        )
+        val mix = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Favourites), size = 4, discovery = 0f),
+            taste,
+            avoid = avoided,
+        )
+        val ids = mix.map { it.id }.toSet()
+        assertTrue("yt-5" in ids && "yt-6" in ids, "fresh un-avoided tracks must never be dropped for avoided ones: $mix")
+    }
+
+    @Test
+    fun `excludeHeard builds an unheard discovery list without being capped by familiar floor`() = runBlocking {
+        val heard = (1..4).map { i -> t("Old Hit $i", "Tycho", id = "yt-old-$i", provider = ProviderId.YOUTUBE_MUSIC) }
+        val log = evidenceLog(
+            "Tycho",
+            extra = heard.associate { track ->
+                track.key to Listened(track.title, track.artist, provider = track.provider, ms = 200_000, plays = 5)
+            },
+        )
+        val taste = Taste(log, listOf("Tycho"), emptyList())
+        val peers = (1..4).map { i -> RelatedArtist("Fresh Peer $i", ProviderId.YOUTUBE_MUSIC, "yt-fp-$i", i) }
+        val mixer = SmartMixer(
+            search = { emptyList() },
+            related = { peers },
+            relatedSongs = { peer ->
+                (1..3).map { i -> t("Fresh Cut $i", peer.name, id = "yt-${peer.id}-$i", provider = ProviderId.YOUTUBE_MUSIC) }
+            },
+            artistTop = { name -> if (name == "Tycho") heard else emptyList() },
+            random = Random(32),
+        )
+        val fresh = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Favourites), size = 8, discovery = 0.9f),
+            taste,
+            excludeHeard = true,
+        )
+        assertTrue(fresh.size >= 6, "unheard discovery shelf should fill richly: $fresh")
+        assertTrue(fresh.none { taste.heard(it) }, "excludeHeard must keep heard songs out when unheard exist: $fresh")
+    }
+
+    @Test
+    fun `same-named foreign-script artist collision is blocked even on artistTop and cloudArtistRadio`() = runBlocking {
+        // Reproduces English artist "GRIM" colliding with Russian AI-slop "GRIM" on YT Music.
+        val taste = tasteOf("GRIM", "14 days after february")
+        val englishGrim = t("Cold Concrete", "GRIM", id = "yt-en-grim", provider = ProviderId.YOUTUBE_MUSIC)
+        val russianGrim1 = t("Свои законы", "GRIM", id = "yt-ru-1", provider = ProviderId.YOUTUBE_MUSIC)
+        val russianGrim2 = t("Улица учит", "GRIM", id = "yt-ru-2", provider = ProviderId.YOUTUBE_MUSIC)
+        val russianGrim3 = t("Район", "GRIM", id = "yt-ru-3", provider = ProviderId.YOUTUBE_MUSIC)
+        val goodPeer = t("Just A Loser", "14 days after february", id = "yt-14d", provider = ProviderId.YOUTUBE_MUSIC)
+
+        val mixer = SmartMixer(
+            search = { emptyList() },
+            artistTop = { name ->
+                when (name) {
+                    "GRIM" -> listOf(russianGrim1, russianGrim2, russianGrim3, englishGrim)
+                    "14 days after february" -> listOf(goodPeer)
+                    else -> emptyList()
+                }
+            },
+            cloudArtistRadio = { _, _ -> listOf(russianGrim1, russianGrim2, goodPeer) },
+            random = Random(33),
+        )
+        val mix = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 12, discovery = 0.9f),
+            taste,
+            excludeHeard = true,
+        )
+        assertTrue(mix.none { it.id.startsWith("yt-ru-") }, "Cyrillic collision under same ASCII artist name must be blocked: $mix")
+        assertTrue(mix.any { it.id == "yt-en-grim" || it.id == "yt-14d" }, "English tracks stay intact: $mix")
+    }
+
+    @Test
+    fun `regional Turkish and Kurdish drift is blocked for English taste but allowed for Turkish taste`() = runBlocking {
+        val englishTaste = tasteOf("without a life", "Burnt Skull")
+        val tr1 = t("DEVRİM ÇELİK - UMUT [Official Music]", "Devrim Çelik", id = "yt-tr-1", provider = ProviderId.YOUTUBE_MUSIC)
+        val tr2 = t("Yar Üstüne", "Devrim Çelik", id = "yt-tr-2", provider = ProviderId.YOUTUBE_MUSIC)
+        val tr3 = t("Doruklara Sevdalandım", "Ahmet Kaya", id = "yt-tr-3", provider = ProviderId.YOUTUBE_MUSIC)
+        val ku1 = t("Jîr | Didem Zara (Official Audio)", "Jîr", id = "yt-ku-1", provider = ProviderId.YOUTUBE_MUSIC)
+        val ok1 = t("Sewer Birth", "Burnt Skull", id = "sp-ok-1", provider = ProviderId.SPOTIFY)
+        val ok2 = t("Girls you don't", "without a life", id = "sc-ok-2", provider = ProviderId.SOUNDCLOUD)
+        val nordicOk = t("Ace of Spades", "Motörhead", id = "sp-nordic", provider = ProviderId.SPOTIFY)
+
+        val mixer = SmartMixer(
+            search = { emptyList() },
+            cloudForYou = { listOf(tr1, tr2, tr3, ku1, ok1, ok2, nordicOk) },
+            connectedProviders = { setOf(ProviderId.YOUTUBE_MUSIC) },
+            random = Random(34),
+        )
+        val mix = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Favourites), size = 10, discovery = 0.8f),
+            englishTaste,
+        )
+        assertTrue(mix.none { it.id.startsWith("yt-tr-") || it.id.startsWith("yt-ku-") }, "Turkish/Kurdish regional drift blocked: $mix")
+        assertTrue(mix.any { it.id == "sp-nordic" }, "Western European diacritics (Motörhead) are never false-positived: $mix")
+
+        val filtered = mixer.filterCloud(
+            candidates = listOf(tr1, tr2, tr3, ku1, ok1, ok2),
+            taste = englishTaste,
+            limit = 10,
+            seedTracks = listOf(ok1),
+        )
+        assertTrue(filtered.none { it.id.startsWith("yt-tr-") || it.id.startsWith("yt-ku-") }, "filterCloud also blocks regional drift: $filtered")
+
+        val turkishTaste = tasteOf("Ahmet Kaya", "Devrim Çelik")
+        val trMix = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Favourites), size = 10, discovery = 0.8f),
+            turkishTaste,
+        )
+        assertTrue(trMix.any { it.id == "yt-tr-2" || it.id == "yt-tr-3" }, "Turkish taste allows Turkish tracks normally: $trMix")
+    }
+
+    @Test
+    fun `filterAiSlop blocks AI tracks and release-flood profiles when on and respects toggle when off`() = runBlocking {
+        val taste = tasteOf("without a life")
+        val sunoTrack = t("Midnight Rain (Suno AI)", "Synthetic Dreams", id = "yt-suno", provider = ProviderId.YOUTUBE_MUSIC)
+        val seoFarm = t("Calm Drift", "Deep Sleep Music 432Hz", id = "yt-432", provider = ProviderId.YOUTUBE_MUSIC)
+        val realTrack = t("earbuds killed the silence", "kaysnoto", id = "sp-real", provider = ProviderId.SPOTIFY)
+
+        assertTrue(AiSlopFilter.isSlopTrack(sunoTrack))
+        assertTrue(AiSlopFilter.isSlopTrack(seoFarm))
+        assertFalse(AiSlopFilter.isSlopTrack(realTrack))
+
+        val floodProfile = ArtistProfile(
+            artist = ServiceArtist(ProviderId.YOUTUBE_MUSIC, "uc-slop", "Random AI Farm"),
+            followers = 1_200L,
+            verified = false,
+            releases = (1..12).map { i -> Release(ProviderId.YOUTUBE_MUSIC, "rel-$i", "Single $i", "Random AI Farm", ReleaseKind.SINGLE, year = 2025) },
+        )
+        assertTrue(AiSlopFilter.isSlopProfile(floodProfile), "12 singles in 2025 from an unverified small profile is flagged as AI slop")
+
+        val humanProfile = ArtistProfile(
+            artist = ServiceArtist(ProviderId.YOUTUBE_MUSIC, "uc-human", "kaysnoto"),
+            followers = 4_500L,
+            verified = false,
+            releases = listOf(
+                Release(ProviderId.YOUTUBE_MUSIC, "r1", "EP 1", "kaysnoto", ReleaseKind.EP, year = 2023),
+                Release(ProviderId.YOUTUBE_MUSIC, "r2", "Single 1", "kaysnoto", ReleaseKind.SINGLE, year = 2025),
+            ),
+        )
+        assertFalse(AiSlopFilter.isSlopProfile(humanProfile), "real indie artist with normal discography passes")
+
+        val onMixer = SmartMixer(
+            search = { emptyList() },
+            cloudForYou = { listOf(sunoTrack, seoFarm, realTrack) },
+            connectedProviders = { setOf(ProviderId.YOUTUBE_MUSIC) },
+            filterAiSlop = { true },
+            random = Random(35),
+        )
+        val filtered = onMixer.build(SmartSpec(sources = setOf(SmartSource.Favourites), size = 10, discovery = 0.8f), taste)
+        assertTrue(filtered.none { it.id == "yt-suno" || it.id == "yt-432" }, "AI slop filtered when enabled: $filtered")
+        assertTrue(filtered.any { it.id == "sp-real" }, "real track kept: $filtered")
+
+        val offMixer = SmartMixer(
+            search = { emptyList() },
+            cloudForYou = { listOf(sunoTrack, seoFarm, realTrack) },
+            connectedProviders = { setOf(ProviderId.YOUTUBE_MUSIC) },
+            filterAiSlop = { false },
+            random = Random(35),
+        )
+        val unfiltered = offMixer.build(SmartSpec(sources = setOf(SmartSource.Favourites), size = 10, discovery = 0.8f), taste)
+        assertTrue(unfiltered.any { it.id == "yt-suno" || it.id == "yt-432" }, "AI filter can be toggled off: $unfiltered")
+    }
+
+    @Test
+    fun `zero-listener ghost artist and 4-artist credit-stuffed AI slop are blocked`() = runBlocking {
+        // Reproduces "En V" by "igor bird, Loko G, Maniac, Coyote Winter Summer" on a 0-monthly-listener "Maniac".
+        val ghostProfile = ArtistProfile(
+            artist = ServiceArtist(ProviderId.SPOTIFY, "sp-ghost-maniac", "Maniac"),
+            monthlyListeners = 0L,
+            verified = false,
+            topTracks = listOf(t("En V", "igor bird, Loko G, Maniac, Coyote Winter Summer", id = "sp-env")),
+        )
+        assertTrue(AiSlopFilter.isSlopProfile(ghostProfile), "0 monthly listeners unverified ghost profile must be flagged")
+
+        val realProfile = ArtistProfile(
+            artist = ServiceArtist(ProviderId.SPOTIFY, "sp-real-maniac", "Maniac"),
+            monthlyListeners = 42_000L,
+            verified = true,
+            topTracks = listOf(t("Real Underground Track", "Maniac", id = "sp-real-m")),
+        )
+        assertFalse(AiSlopFilter.isSlopProfile(realProfile))
+
+        val catalog = object : ArtistCatalog {
+            override val provider = ProviderId.SPOTIFY
+            override suspend fun findArtists(query: String, limit: Int) = listOf(ghostProfile.artist, realProfile.artist)
+            override suspend fun artist(id: String) = if (id == "sp-ghost-maniac") ghostProfile else realProfile
+            override suspend fun release(id: String) = error("unused")
+        }
+        val directory = ArtistDirectory(
+            catalogs = { listOf(catalog) },
+            priority = { listOf(ProviderId.SPOTIFY) },
+            playable = { true },
+        )
+        val opened = directory.open("Maniac", knownTitles = setOf(songTitleKey("Real Underground Track")))
+        assertEquals(listOf("sp-real-m"), opened.popular.map { it.id }, "knownTitles + ghost rejection must pick the real Maniac")
+
+        val taste = tasteOf("Maniac")
+        val stuffed = t("En V", "igor bird, Loko G, Maniac, Coyote Winter Summer", id = "sp-env")
+        val realSong = t("Real Track", "Maniac", id = "sp-real-m")
+        assertTrue(AiSlopFilter.isCreditStuffedSlop(stuffed, setOf("maniac"), taste))
+        assertFalse(AiSlopFilter.isCreditStuffedSlop(realSong, setOf("maniac"), taste))
+
+        val mixer = SmartMixer(
+            search = { emptyList() },
+            artistTop = { name -> if (name == "Maniac") listOf(stuffed, realSong) else emptyList() },
+            random = Random(36),
+        )
+        val mix = mixer.build(SmartSpec(sources = setOf(SmartSource.Favourites), size = 10, discovery = 0.7f), taste)
+        assertTrue(mix.none { it.id == "sp-env" }, "credit-stuffed 4-artist AI slop must never ride in under Maniac: $mix")
+        assertTrue(mix.any { it.id == "sp-real-m" }, "real Maniac track stays: $mix")
+    }
+
+    @Test
+    fun `empty 0-follower YouTube channel KYS and SoundCloud leaked fallback are blocked`() = runBlocking {
+        // Reproduces "KYS · 0 followers · 4 Korean playlists" on YT Music and SoundCloud "Lijpe - Crimesites (Leaked)".
+        val emptyYtmChannel = ArtistProfile(
+            artist = ServiceArtist(ProviderId.YOUTUBE_MUSIC, "uc-kys-kr", "KYS"),
+            followers = 0L,
+            verified = false,
+            topTracks = emptyList(),
+            releases = emptyList(),
+            playlists = listOf(ServicePlaylist(ProviderId.YOUTUBE_MUSIC, "pl1", "추억노래")),
+        )
+        assertTrue(AiSlopFilter.isSlopProfile(emptyYtmChannel), "empty 0-follower playlist channel is not a musician")
+
+        val ytmCatalog = object : ArtistCatalog {
+            override val provider = ProviderId.YOUTUBE_MUSIC
+            override suspend fun findArtists(query: String, limit: Int) = listOf(emptyYtmChannel.artist)
+            override suspend fun artist(id: String) = emptyYtmChannel
+            override suspend fun release(id: String) = error("unused")
+        }
+        val directory = ArtistDirectory(
+            catalogs = { listOf(ytmCatalog) },
+            priority = { listOf(ProviderId.YOUTUBE_MUSIC) },
+            playable = { true },
+        )
+        var threw = false
+        try {
+            directory.open("kys", knownTitles = setOf(songTitleKey("Real Kys Song")))
+        } catch (_: IllegalStateException) {
+            threw = true
+        }
+        assertTrue(threw, "opening 'kys' must reject empty 0-follower YT channel instead of showing Korean playlists")
+
+        // When hasArtistPages == true (production PlaybackCoordinator), an empty artistTop must NOT
+        // fall back to raw SoundCloud search pulling random leaker accounts named "kys".
+        val leakedSc = t("Lijpe - Crimesites (Leaked)", "kys", id = "sc-leak", provider = ProviderId.SOUNDCLOUD)
+        assertTrue(SmartMixer.derivative(leakedSc, tasteOf("kys")), "(Leaked) upload is caught by derivative gate")
+        val mixer = SmartMixer(
+            search = { listOf(leakedSc, t("youtube", "kys", id = "sc-yt", provider = ProviderId.SOUNDCLOUD)) },
+            artistTop = { emptyList() },
+            hasArtistPages = true,
+            random = Random(38),
+        )
+        val mix = mixer.build(SmartSpec(sources = setOf(SmartSource.Favourites), size = 10, discovery = 0.7f), tasteOf("kys"))
+        assertTrue(mix.none { it.id == "sc-leak" || it.id == "sc-yt" }, "raw SoundCloud fallback must never inject random same-named uploader: $mix")
+    }
+
+    @Test
+    fun `autoSkip dropdown rules skip categories, genres, specific songs, and always-on hygiene works by default`() {
+        val skippedSong = t("Skip Me", "Artist A", id = "sp-skip")
+        val log = evidenceLog(
+            "Artist A",
+            extra = mapOf(skippedSong.key to Listened("Skip Me", "Artist A", provider = ProviderId.SPOTIFY, ms = 10_000, plays = 2)),
+            skips = mapOf(skippedSong.key to 3),
+        )
+        val taste = Taste(log, listOf("Artist A"), emptyList(), dislikedArtists = listOf("Disliked Band"))
+        val defaultSettings = AppSettings()
+        val prev = t("Track 1", "Artist A", id = "sp-1")
+
+        // Always-on default hygiene (even while user Auto Skip dropdown is off).
+        val dup = t("Track 1", "Artist A", id = "yt-1", provider = ProviderId.YOUTUBE_MUSIC)
+        assertEquals("duplicate", SmartAutoSkip.decide(dup, prev, taste, defaultSettings, emptyMap(), emptySet(), generatedQueue = false)?.reason)
+        assertEquals("skipped often", SmartAutoSkip.decide(skippedSong, prev, taste, defaultSettings, emptyMap(), emptySet(), generatedQueue = false)?.reason)
+        assertEquals("disliked artist", SmartAutoSkip.decide(t("Nope", "Disliked Band", id = "sp-d"), prev, taste, defaultSettings, emptyMap(), emptySet(), generatedQueue = false)?.reason)
+        assertEquals(
+            "AI slop",
+            SmartAutoSkip.decide(t("En V", "igor bird, Loko G, Artist A, Coyote Winter Summer", id = "sp-env"), prev, taste, defaultSettings, emptyMap(), emptySet(), generatedQueue = true, seedArtists = listOf("Artist A"))?.reason,
+        )
+
+        // User Auto Skip quick dropdown rules (Spicetify-style categories + genres + specific songs).
+        val specificSong = t("Annoying Track", "Band X", id = "sp-annoy")
+        val autoSkipSettings = AppSettings(
+            autoSkip = AutoSkipConfig(
+                enabled = true,
+                rules = setOf(
+                    AutoSkipRule.ACOUSTIC,
+                    AutoSkipRule.REMIXES,
+                    AutoSkipRule.LIVE,
+                    AutoSkipRule.SPED_UP,
+                    AutoSkipRule.SLOWED_DOWN,
+                    AutoSkipRule.CHRISTMAS,
+                    AutoSkipRule.LIKED,
+                ),
+                skippedGenres = listOf("Country", "Phonk"),
+                skippedSongs = listOf(SkippedSongEntry(recordingKey(specificSong.title, specificSong.artist), specificSong.title, specificSong.artist)),
+            ),
+        )
+        val likedRecs = setOf(recordingKey("Loved Song", "Artist A"))
+        assertTrue(SmartAutoSkip.matchUserRules(t("Creep (Acoustic)", "Radiohead"), autoSkipSettings.autoSkip, taste)?.reason?.contains("Acoustic") == true)
+        assertTrue(SmartAutoSkip.matchUserRules(t("Song (Club Remix)", "Artist"), autoSkipSettings.autoSkip, taste)?.reason?.contains("Remix") == true)
+        assertTrue(SmartAutoSkip.matchUserRules(t("Song (Live at Red Rocks)", "Artist"), autoSkipSettings.autoSkip, taste)?.reason?.contains("Live") == true)
+        assertTrue(SmartAutoSkip.matchUserRules(t("Song (Sped Up)", "Artist"), autoSkipSettings.autoSkip, taste)?.reason?.contains("Sped up") == true)
+        assertTrue(SmartAutoSkip.matchUserRules(t("Jingle Bells", "Frank Sinatra"), autoSkipSettings.autoSkip, taste)?.reason?.contains("Christmas") == true)
+        assertTrue(SmartAutoSkip.matchUserRules(t("Loved Song", "Artist A"), autoSkipSettings.autoSkip, taste, likedRecordingKeys = likedRecs)?.reason?.contains("Liked") == true)
+        assertTrue(SmartAutoSkip.matchUserRules(t("Drift Phonk Madness", "DJ X"), autoSkipSettings.autoSkip, taste)?.reason?.contains("Phonk") == true)
+        assertTrue(SmartAutoSkip.matchUserRules(specificSong, autoSkipSettings.autoSkip, taste)?.reason?.contains("song") == true)
+        // Turning master Auto Skip off disables user rules immediately.
+        assertEquals(null, SmartAutoSkip.matchUserRules(t("Creep (Acoustic)", "Radiohead"), autoSkipSettings.autoSkip.copy(enabled = false), taste))
+    }
+
+    @Test
+    fun `taste-anchored genres prioritize the listener's own indie rock neighborhood over generic hits`() = runBlocking {
+        val taste = tasteOf("without a life", "14 days after february")
+        val genericHit = t("Generic Mainstream Anthem", "Mainstream Band", id = "sp-gen")
+        val tasteAnchored = t("Bedroom Fuzz Cut", "Underground Peer", id = "sp-peer")
+        val mixer = SmartMixer(
+            search = { q ->
+                when {
+                    q.contains("without a life") || q.contains("14 days after february") -> listOf(tasteAnchored)
+                    q == "Indie rock" -> listOf(genericHit, tasteAnchored)
+                    else -> emptyList()
+                }
+            },
+            related = { listOf(RelatedArtist("Underground Peer", ProviderId.SPOTIFY, "sp-up", 0)) },
+            artistTop = { name ->
+                when (name) {
+                    "Mainstream Band" -> listOf(genericHit)
+                    "Underground Peer" -> listOf(tasteAnchored)
+                    else -> emptyList()
+                }
+            },
+            random = Random(37),
+        )
+        val mix = mixer.build(
+            SmartSpec(sources = setOf(SmartSource.Genres), genres = listOf("Indie rock"), size = 6, discovery = 0.8f),
+            taste,
+        )
+        val peerIdx = mix.indexOfFirst { it.id == "sp-peer" }
+        val genIdx = mix.indexOfFirst { it.id == "sp-gen" }
+        assertTrue(peerIdx >= 0, "taste-anchored genre track must be included: $mix")
+        if (genIdx >= 0) {
+            assertTrue(peerIdx < genIdx, "taste-aligned indie rock track must outrank generic hit: $mix")
+        }
+
+        val sortedGenres = GenreCatalog.sortedForTaste(
+            tasteOf("without a life", "Burnt Skull", "Crustsox"),
+            ListeningLog(),
+            HomeEngine.ExploreGenres,
+        )
+        val punkAndAlt = sortedGenres.take(5).map { it.name }
+        assertTrue("Punk" in punkAndAlt || "Alternative" in punkAndAlt || "Indie rock" in punkAndAlt, "taste-aligned genres rise to top: $punkAndAlt")
+    }
 }

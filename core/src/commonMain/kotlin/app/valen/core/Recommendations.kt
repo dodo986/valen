@@ -9,6 +9,13 @@ package app.valen.core
 interface RecommendationCatalog {
     val provider: ProviderId
 
+    /**
+     * Whether [trackRadio] and [artistRadio] can answer using public endpoints without an account
+     * session (and without waking any browser or WebView). Defaults to false so signed-out
+     * account-only services are never queried.
+     */
+    val supportsAnonymousRadio: Boolean get() = false
+
     /** Personalized tracks for the signed-in user ("Made for you", home picks, top tracks). */
     suspend fun forYou(limit: Int = 30): List<Track> = emptyList()
 

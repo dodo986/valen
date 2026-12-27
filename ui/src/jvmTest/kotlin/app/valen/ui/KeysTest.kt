@@ -32,6 +32,7 @@ class KeysTest {
         assertEquals(Shortcut.Search, shortcutOf(Press(Key.Slash, '/')))
         assertEquals(Shortcut.Stage, shortcutOf(Press(Key.N, 'n')))
         assertEquals(Shortcut.Queue, shortcutOf(Press(Key.Q, 'q')))
+        assertEquals(Shortcut.MiniPlayer, shortcutOf(Press(Key.I, 'i')))
         assertNull(shortcutOf(Press(Key.X, 'x')))
     }
 

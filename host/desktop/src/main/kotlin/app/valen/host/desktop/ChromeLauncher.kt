@@ -203,9 +203,10 @@ class ChromeLauncher(
             add("--no-default-browser-check")
             add("--disable-default-apps")
             add("--disable-background-networking")
-            // Keep the bundled playback engine out of desktop MPRIS / media-key ownership; Valen's
-            // own MprisService owns media integration.
-            add("--disable-features=HardwareMediaKeyHandling,MediaSessionService")
+            // Keep the bundled playback engine out of desktop MPRIS / media-key ownership (Valen's
+            // own MprisService/SMTC owns media integration) and prevent OS screen-off / lock
+            // occlusion from suspending or throttling background Spotify Web Player audio.
+            add("--disable-features=HardwareMediaKeyHandling,MediaSessionService,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling")
             add("--autoplay-policy=no-user-gesture-required")
             add("--disable-background-timer-throttling")
             add("--disable-renderer-backgrounding")

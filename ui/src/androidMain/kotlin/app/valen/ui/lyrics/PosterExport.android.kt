@@ -7,7 +7,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.compose.runtime.Composable
@@ -117,6 +119,9 @@ private class AndroidPosterExporter(private val context: Context) : PosterExport
         mimeType: String,
     ): String? {
         val displayName = "$fileNameBase-${System.currentTimeMillis() / 1000}.$ext"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return saveBytesLegacy(bytes, displayName, mimeType)
+        }
         val relativeDir = "${Environment.DIRECTORY_PICTURES}/Valen"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
@@ -141,6 +146,28 @@ private class AndroidPosterExporter(private val context: Context) : PosterExport
             return null
         }
         return "Pictures/Valen/$displayName"
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveBytesLegacy(bytes: ByteArray, displayName: String, mimeType: String): String? {
+        val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Valen")
+        val target = runCatching {
+            if (publicDir.isDirectory || publicDir.mkdirs()) File(publicDir, displayName) else null
+        }.getOrNull()?.takeIf { candidate ->
+            runCatching {
+                candidate.writeBytes(bytes)
+                MediaScannerConnection.scanFile(context, arrayOf(candidate.absolutePath), arrayOf(mimeType), null)
+                true
+            }.getOrDefault(false)
+        }
+        if (target != null) return "Pictures/Valen/$displayName"
+        val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: return null, "Valen")
+        return runCatching {
+            fallbackDir.mkdirs()
+            val file = File(fallbackDir, displayName)
+            file.writeBytes(bytes)
+            file.absolutePath
+        }.getOrNull()
     }
 
     private suspend fun shareBytesUri(

@@ -53,14 +53,18 @@ class SoundDsp {
     private var crossfeedL = 0f
     private var crossfeedR = 0f
 
-    // Compressor.
+    // Compressor (evaluated at control rate every CONTROL_STRIDE frames with linear gain smoothing).
     private var compressing = false
     private var thresholdDb = 0f
     private var ratio = 1f
     private var makeup = 1f
     private var envelopeDb = -120f
-    private var attack = 0f
-    private var release = 0f
+    private var attackBlock = 0f
+    private var releaseBlock = 0f
+    private var compCounter = 0
+    private var compPeak = 0f
+    private var compGain = 1f
+    private var compGainStep = 0f
 
     // Echo: a delay line per channel, darkened a little every time round.
     private var echoLine = Array(2) { FloatArray(1) }
@@ -72,8 +76,13 @@ class SoundDsp {
     // Reverb.
     private var reverb: Freeverb? = null
 
-    // 8D.
+    // 8D (evaluated at control rate every CONTROL_STRIDE frames).
     private var phase = 0.0
+    private var panCounter = 0
+    private var panLL = 1f
+    private var panLR = 0f
+    private var panRL = 0f
+    private var panRR = 1f
 
     // Limiter.
     private var limit = 1f
@@ -86,8 +95,14 @@ class SoundDsp {
         // Everything is laid out again for the new rate: the newest settings if some are waiting.
         pending.compareAndSet(null, e)
         envelopeDb = -120f
+        compCounter = 0
+        compPeak = 0f
+        compGain = 1f
+        compGainStep = 0f
         limit = 1f
         phase = 0.0
+        panCounter = 0
+        panLL = 1f; panLR = 0f; panRL = 0f; panRR = 1f
     }
 
     /** Clears filter, echo, reverb, and envelope memory (e.g., on seek or flush). */
@@ -98,8 +113,14 @@ class SoundDsp {
         echoTone.fill(0f)
         reverb?.reset()
         envelopeDb = -120f
+        compCounter = 0
+        compPeak = 0f
+        compGain = 1f
+        compGainStep = 0f
         limit = 1f
         phase = 0.0
+        panCounter = 0
+        panLL = 1f; panLR = 0f; panRL = 0f; panRR = 1f
         crossfeedL = 0f
         crossfeedR = 0f
     }
@@ -140,18 +161,26 @@ class SoundDsp {
             if (n == 1) r = l
             if (compressing) {
                 val level = max(abs(l), abs(r))
-                val db = if (level > 1e-6f) 20f * log10(level) else -120f
-                val coef = if (db > envelopeDb) attack else release
-                envelopeDb = db + coef * (envelopeDb - db)
-                val over = envelopeDb - thresholdDb
-                val reduce = when {
-                    over <= -KNEE_DB / 2 -> 0f
-                    over >= KNEE_DB / 2 -> over * (1f - 1f / ratio)
-                    else -> (1f - 1f / ratio) * (over + KNEE_DB / 2).pow(2) / (2 * KNEE_DB)
+                if (level > compPeak) compPeak = level
+                if (compCounter <= 0) {
+                    val db = if (compPeak > 1e-6f) 20f * log10(compPeak) else -120f
+                    compPeak = 0f
+                    val coef = if (db > envelopeDb) attackBlock else releaseBlock
+                    envelopeDb = db + coef * (envelopeDb - db)
+                    val over = envelopeDb - thresholdDb
+                    val reduce = when {
+                        over <= -KNEE_DB / 2 -> 0f
+                        over >= KNEE_DB / 2 -> over * (1f - 1f / ratio)
+                        else -> (1f - 1f / ratio) * (over + KNEE_DB / 2) * (over + KNEE_DB / 2) / (2 * KNEE_DB)
+                    }
+                    val target = 10f.pow(-reduce / 20f) * makeup
+                    compGainStep = (target - compGain) * (1f / CONTROL_STRIDE)
+                    compCounter = CONTROL_STRIDE
                 }
-                val g = 10f.pow(-reduce / 20f) * makeup
-                l *= g
-                r *= g
+                compGain += compGainStep
+                compCounter--
+                l *= compGain
+                r *= compGain
             }
             if (e.echo >= 0.005f) {
                 val back = echoLine[0][echoPos]
@@ -160,7 +189,7 @@ class SoundDsp {
                 echoTone[1] += echoToneCoef * (backR - echoTone[1])
                 echoLine[0][echoPos] = l + echoTone[0] * e.echoRepeats
                 echoLine[1][echoPos] = r + echoTone[1] * e.echoRepeats
-                echoPos = (echoPos + 1) % echoLength
+                if (++echoPos >= echoLength) echoPos = 0
                 val scale = 1f / (1f + 0.6f * e.echo)
                 l = (l + back * e.echo) * scale
                 r = (r + backR * e.echo) * scale
@@ -192,22 +221,30 @@ class SoundDsp {
             }
             if (n == 2 && e.rotate > 0f) {
                 // The Web Audio stereo panner, swept by a slow sine: the same 8D as the page engine.
-                phase += 2.0 * PI / (e.rotate * rate)
-                if (phase > 2 * PI) phase -= 2 * PI
-                val pan = (0.85 * sin(phase)).toFloat()
-                if (pan <= 0f) {
-                    val x = (pan + 1f) * (PI.toFloat() / 2f)
-                    val nl = l + r * cos(x)
-                    val nr = r * sin(x)
-                    l = nl
-                    r = nr
-                } else {
-                    val x = pan * (PI.toFloat() / 2f)
-                    val nl = l * cos(x)
-                    val nr = r + l * sin(x)
-                    l = nl
-                    r = nr
+                if (panCounter <= 0) {
+                    phase += 2.0 * PI * CONTROL_STRIDE / (e.rotate * rate)
+                    if (phase > 2 * PI) phase -= 2 * PI
+                    val pan = (0.85 * sin(phase)).toFloat()
+                    if (pan <= 0f) {
+                        val x = (pan + 1f) * (PI.toFloat() / 2f)
+                        panLL = 1f
+                        panLR = cos(x)
+                        panRL = 0f
+                        panRR = sin(x)
+                    } else {
+                        val x = pan * (PI.toFloat() / 2f)
+                        panLL = cos(x)
+                        panLR = 0f
+                        panRL = sin(x)
+                        panRR = 1f
+                    }
+                    panCounter = CONTROL_STRIDE
                 }
+                panCounter--
+                val nl = l * panLL + r * panLR
+                val nr = l * panRL + r * panRR
+                l = nl
+                r = nr
             }
             // Nothing leaves louder than the limit: the gain drops at once and comes back slowly.
             if (e.peakLimiter) {
@@ -255,8 +292,10 @@ class SoundDsp {
         thresholdDb = -10f - 18f * s.evenOut
         ratio = 1.5f + 6.5f * s.evenOut
         makeup = 10f.pow((-thresholdDb * (1f - 1f / ratio) * 0.55f) / 20f)
-        attack = exp(-1f / (0.008f * sr))
-        release = exp(-1f / (0.18f * sr))
+        attackBlock = exp(-CONTROL_STRIDE.toFloat() / (0.008f * sr))
+        releaseBlock = exp(-CONTROL_STRIDE.toFloat() / (0.18f * sr))
+        compCounter = 0
+        panCounter = 0
 
         val length = (s.echoMs / 1000f * sr).roundToInt().coerceAtLeast(1)
         if (length != echoLength || echoLine[0].size != length) {
@@ -313,8 +352,8 @@ class SoundDsp {
     /** Eight combs and four all-passes per side, the right side a little longer (Freeverb's tuning). */
     private class Freeverb(val rate: Int) {
         private val scale = rate / 44_100f
-        private val combs = Array(2) { side -> COMBS.map { Comb(((it + side * SPREAD) * scale).roundToInt()) } }
-        private val passes = Array(2) { side -> PASSES.map { AllPass(((it + side * SPREAD) * scale).roundToInt()) } }
+        private val combs = Array(2) { side -> Array(COMBS.size) { i -> Comb(((COMBS[i] + side * SPREAD) * scale).roundToInt()) } }
+        private val passes = Array(2) { side -> Array(PASSES.size) { i -> AllPass(((PASSES[i] + side * SPREAD) * scale).roundToInt()) } }
         private var wet = 0f
         var outL = 0f
             private set
@@ -357,7 +396,7 @@ class SoundDsp {
                 val y = line[pos]
                 low = y * (1f - damp) + low * damp
                 line[pos] = x + low * feedback
-                pos = (pos + 1) % line.size
+                if (++pos >= line.size) pos = 0
                 return y
             }
             fun reset() { line.fill(0f); pos = 0; low = 0f }
@@ -369,7 +408,7 @@ class SoundDsp {
             fun run(x: Float): Float {
                 val y = line[pos]
                 line[pos] = x + y * 0.5f
-                pos = (pos + 1) % line.size
+                if (++pos >= line.size) pos = 0
                 return y - x
             }
             fun reset() { line.fill(0f); pos = 0 }
@@ -383,6 +422,7 @@ class SoundDsp {
     }
 
     private companion object {
+        const val CONTROL_STRIDE = 16
         const val KNEE_DB = 4f
         const val LIMIT = 0.95f
     }

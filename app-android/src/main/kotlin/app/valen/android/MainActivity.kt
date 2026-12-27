@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private var hiddenContainer: FrameLayout? = null
+    private var composeView: ComposeView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
         val root = FrameLayout(this)
         val compose = ComposeView(this)
+        composeView = compose
         root.addView(compose, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // A WebView that is never attached to a window runs no media: a 1 px, invisible box keeps
         // the hidden pages and the Web Player in a window without showing anything.
@@ -176,6 +178,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (ValenRuntime.isStarted) ValenRuntime.setForeground(true)
+        nudgeComposeRedraw()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        nudgeComposeRedraw()
     }
 
     override fun onStop() {
@@ -195,6 +203,7 @@ class MainActivity : ComponentActivity() {
             ValenRuntime.detachHidden(container)
         }
         hiddenContainer = null
+        composeView = null
         super.onDestroy()
     }
 
@@ -211,17 +220,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // The screen's own setting may have changed while the app was away (60 ↔ 120 Hz).
-        preferFastestRefresh()
+        nudgeComposeRedraw()
+    }
+
+    private fun nudgeComposeRedraw() {
+        composeView?.let { view ->
+            view.post { view.invalidate() }
+        }
     }
 
     /**
      * Runs at the screen's fastest refresh rate (90, 120, 144 Hz…) at its current resolution.
-     * Several phone makers keep an app at 60 Hz unless it asks; Compose draws at whatever rate
-     * the window gets. The app asks for frames only while something moves, so the faster rate
-     * costs little when nothing does.
+     * Called once in `onCreate` on API < 35 (API 35+ votes per-view via `requestedFrameRate`
+     * without forcing display-mode renegotiations on every lock/unlock resume).
      */
     private fun preferFastestRefresh() {
+        if (Build.VERSION.SDK_INT >= 35) return
         runCatching {
             val shown = if (Build.VERSION.SDK_INT >= 30) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
             val now = shown?.mode ?: return

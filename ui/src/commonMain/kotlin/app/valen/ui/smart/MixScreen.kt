@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.core.ArtistFollows
+import app.valen.core.GenreCatalog
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistManager
 import app.valen.core.ProviderId
@@ -108,12 +109,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Sounds to build from. Plain names; each is searched as it is. */
-private val Genres = listOf(
-    "Pop", "Hip hop", "R&B", "Rock", "Indie", "Alternative", "Electronic", "House", "Techno",
-    "Drum and bass", "Lo-fi", "Jazz", "Soul", "Funk", "Metal", "Punk", "Classical", "Ambient",
-    "K-pop", "J-pop", "Latin", "Afrobeats", "Reggae", "Country", "Phonk", "Hyperpop",
-)
+/** Sounds organized cleanly by family and sorted against the listener's taste. */
+private val GenreGroups = GenreCatalog.Groups
 
 private class SourceInfo(val source: SmartSource, val label: String, val hint: String, val icon: ImageVector)
 
@@ -213,8 +210,7 @@ fun MixScreen(
                         }
                         if (SmartSource.Genres in sources) {
                             Spacer(Modifier.height(Space.step5))
-                            Label("Genres")
-                            PickChips(options = Genres, selected = { it in genres }, onToggle = { if (it in genres) genres.remove(it) else genres.add(it) })
+                            GenrePicker(coordinator = coordinator, selected = genres)
                         }
                         Spacer(Modifier.height(Space.step6))
                         Label("Length")
@@ -348,6 +344,78 @@ private fun SourceTiles(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun GenrePicker(coordinator: PlaybackCoordinator, selected: MutableList<String>) {
+    Label("Genres")
+    Text(
+        text = "Genres blend with your listening taste so \"Indie rock\" follows your sound, not generic charts.",
+        style = MaterialTheme.typography.bodySmall,
+        color = ValenColors.Text2,
+    )
+    Spacer(Modifier.height(Space.step3))
+    var custom by remember { mutableStateOf("") }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SearchField(
+            value = custom,
+            onValueChange = { custom = it.take(40) },
+            placeholder = "Add custom genre (e.g. epunk, darkwave)",
+            onClear = { custom = "" },
+            modifier = Modifier.weight(1f),
+        )
+        val trimmed = custom.trim()
+        if (trimmed.isNotEmpty()) {
+            QuietButton(
+                label = "Add",
+                small = true,
+                onClick = {
+                    if (selected.none { it.equals(trimmed, ignoreCase = true) }) {
+                        selected.add(trimmed)
+                    }
+                    custom = ""
+                },
+            )
+        }
+    }
+    val customChosen = selected.filter { chosen -> GenreCatalog.AllGenres.none { it.name.equals(chosen, ignoreCase = true) } }
+    if (customChosen.isNotEmpty()) {
+        Spacer(Modifier.height(Space.step3))
+        PickChips(
+            options = customChosen,
+            selected = { true },
+            onToggle = { selected.remove(it) },
+        )
+    }
+    val tasteRanked = remember(coordinator) {
+        val taste = coordinator.taste()
+        val log = coordinator.stats.log.value
+        GenreCatalog.sortedForTaste(taste, log, GenreCatalog.AllGenres).take(6).map { it.name }
+    }
+    if (tasteRanked.isNotEmpty()) {
+        Spacer(Modifier.height(Space.step4))
+        Text("Tuned to your taste", style = MaterialTheme.typography.labelLarge, color = ValenColors.Primary)
+        Spacer(Modifier.height(Space.step2))
+        PickChips(
+            options = tasteRanked,
+            selected = { it in selected },
+            onToggle = { if (it in selected) selected.remove(it) else selected.add(it) },
+        )
+    }
+    GenreGroups.forEach { group ->
+        Spacer(Modifier.height(Space.step4))
+        Text(group.name, style = MaterialTheme.typography.labelLarge, color = ValenColors.Text2)
+        Spacer(Modifier.height(Space.step2))
+        PickChips(
+            options = group.genres.map { it.name },
+            selected = { it in selected },
+            onToggle = { if (it in selected) selected.remove(it) else selected.add(it) },
+        )
     }
 }
 

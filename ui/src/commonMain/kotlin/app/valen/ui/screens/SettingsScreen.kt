@@ -14,7 +14,9 @@ import app.valen.ui.profile.forgetPicture
 import app.valen.ui.components.QuietButton
 import app.valen.core.PlaylistManager
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.DeleteForever
@@ -135,6 +137,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -178,6 +181,7 @@ fun SettingsScreen(
     val parts = remember(coordinator) {
         SettingsPart.entries.filter {
             when (it) {
+                SettingsPart.Sync -> coordinator.sync != null
                 SettingsPart.Downloads -> coordinator.offline != null
                 SettingsPart.Discord -> coordinator.presence != null
                 else -> true
@@ -194,14 +198,42 @@ fun SettingsScreen(
 
     var query by rememberPageValue("settings:query", "")
     var wideSearchOpen by rememberPageValue("settings:wideSearch", false)
+    var highlightSection by remember { mutableStateOf<String?>(null) }
+    var highlightNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(highlightNonce) {
+        if (highlightSection != null) {
+            kotlinx.coroutines.delay(2_400L)
+            highlightSection = null
+        }
+    }
+    CompositionLocalProvider(app.valen.ui.components.LocalSectionHighlight provides highlightSection) {
     Box(modifier = modifier.fillMaxSize().background(ValenColors.Background)) {
         if (LocalChrome.current.compact) {
-            PhoneSettings(parts, open, onOpen = { openName = it?.name }, query = query, onQuery = { query = it }, onBack = onBack, coordinator = coordinator, content = content)
+            PhoneSettings(
+                parts = parts,
+                open = open,
+                onOpen = { openName = it?.name },
+                onPickEntry = { entry ->
+                    openName = entry.part.name
+                    highlightSection = entry.section
+                    highlightNonce++
+                },
+                query = query,
+                onQuery = { query = it },
+                onBack = onBack,
+                coordinator = coordinator,
+                content = content,
+            )
         } else {
             WideSettings(
                 parts = parts,
                 open = open ?: parts.first(),
                 onOpen = { openName = it.name },
+                onPickEntry = { entry ->
+                    openName = entry.part.name
+                    highlightSection = entry.section
+                    highlightNonce++
+                },
                 searchOpen = wideSearchOpen || query.isNotEmpty(),
                 onSearchOpen = { wideSearchOpen = it },
                 query = query,
@@ -211,11 +243,13 @@ fun SettingsScreen(
             )
         }
     }
+    }
 }
 
 /** The parts of Settings, in the order the index lists them. */
 internal enum class SettingsPart(val title: String, val icon: ImageVector) {
     Services("Services", Icons.Rounded.Link),
+    Sync("Sync", Icons.Rounded.Devices),
     Playback("Playback", Icons.Rounded.Headphones),
     Customizability("Customizability", Icons.Rounded.Palette),
     Downloads("Downloads", Icons.Rounded.Download),
@@ -228,28 +262,32 @@ private data class SettingsSearchEntry(
     val title: String,
     val part: SettingsPart,
     val keywords: String,
+    val section: String? = null,
 )
 
 private val SettingsSearchIndex = listOf(
     SettingsSearchEntry("Streaming services & accounts", SettingsPart.Services, "spotify youtube music soundcloud sign in connect"),
-    SettingsSearchEntry("Source priority order", SettingsPart.Services, "sources priority order search"),
-    SettingsSearchEntry("Scrobbling (Last.fm & Libre.fm)", SettingsPart.Services, "scrobble lastfm librefm audioscrobbler"),
-    SettingsSearchEntry("Audio quality", SettingsPart.Playback, "auto standard high bitrate stream"),
-    SettingsSearchEntry("Normalize volume & Skip silence", SettingsPart.Playback, "normalize loudness skip silence mono crossfeed"),
-    SettingsSearchEntry("Mono audio & Headphone crossfeed", SettingsPart.Playback, "mono crossfeed stereo headphones"),
-    SettingsSearchEntry("Keep playing (Auto-radio)", SettingsPart.Playback, "queue radio keep playing"),
-    SettingsSearchEntry("Private mode", SettingsPart.Playback, "private incognito history stats recap"),
-    SettingsSearchEntry("Lyrics & Pen marks", SettingsPart.Playback, "lyrics stage pen marks moving words sparse standard frequent"),
-    SettingsSearchEntry("Translate lyrics language", SettingsPart.Playback, "translate translation language code"),
+    SettingsSearchEntry("Source priority order", SettingsPart.Services, "sources priority order search", section = "Sources"),
+    SettingsSearchEntry("Scrobbling (Last.fm & Libre.fm)", SettingsPart.Services, "scrobble lastfm librefm audioscrobbler", section = "Scrobbling"),
+    SettingsSearchEntry("Wi-Fi Sync & QR pairing", SettingsPart.Sync, "sync wifi qr code pair desktop android phone remote control handoff profile playlists taste"),
+    SettingsSearchEntry("Pause other device when playing", SettingsPart.Sync, "auto pause remote control sync wifi devices", section = "Sync preferences"),
+    SettingsSearchEntry("Audio quality", SettingsPart.Playback, "auto standard high bitrate stream", section = "Audio quality"),
+    SettingsSearchEntry("Normalize volume & Skip silence", SettingsPart.Playback, "normalize loudness skip silence mono crossfeed", section = "Audio defaults"),
+    SettingsSearchEntry("Mono audio & Headphone crossfeed", SettingsPart.Playback, "mono crossfeed stereo headphones", section = "Audio defaults"),
+    SettingsSearchEntry("Keep playing (Auto-radio)", SettingsPart.Playback, "queue radio keep playing", section = "Queue & Radio"),
+    SettingsSearchEntry("Filter AI slop music", SettingsPart.Playback, "ai slop suno udio generated filter recommendations mixes radio", section = "Queue & Radio"),
+    SettingsSearchEntry("Private mode", SettingsPart.Playback, "private incognito history stats recap", section = "Listening"),
+    SettingsSearchEntry("Lyrics & Pen marks", SettingsPart.Playback, "lyrics stage pen marks moving words sparse standard frequent", section = "Lyrics"),
+    SettingsSearchEntry("Translate lyrics language", SettingsPart.Playback, "translate translation language code", section = "Lyrics"),
     SettingsSearchEntry("Crossfade & DJ Crossmix", SettingsPart.Customizability, "crossfade crossmix overlap gapless transition auto manual"),
-    SettingsSearchEntry("Color presets & Cover colour", SettingsPart.Customizability, "colour color pink preset accent palette theme"),
+    SettingsSearchEntry("Color presets & Cover colour", SettingsPart.Customizability, "colour color pink preset accent palette theme", section = "Color presets"),
     SettingsSearchEntry("Now Playing layout & Music videos", SettingsPart.Customizability, "now playing stage immersive classic room crt tv vhs music video"),
     SettingsSearchEntry("Navigation bar & layout", SettingsPart.Customizability, "navigation sidebar topbar top bar dock rail studio frame auto hide peek crate quick search"),
-    SettingsSearchEntry("Motion speed & Element blur", SettingsPart.Customizability, "motion speed animation blur glass performance"),
+    SettingsSearchEntry("Motion speed & Element blur", SettingsPart.Customizability, "motion speed animation blur glass performance", section = "Motion & blur"),
     SettingsSearchEntry("Downloads & Offline folder", SettingsPart.Downloads, "offline downloads folder storage"),
-    SettingsSearchEntry("Backup & restore (.zip)", SettingsPart.Downloads, "backup restore zip export import playlists"),
+    SettingsSearchEntry("Backup & restore (.zip)", SettingsPart.Downloads, "backup restore zip export import playlists", section = "Backup & restore"),
     SettingsSearchEntry("Discord Rich Presence", SettingsPart.Discord, "discord presence status"),
-    SettingsSearchEntry("Updates, Version & Clear data", SettingsPart.About, "about version updates license clear data reset"),
+    SettingsSearchEntry("Updates, Version & Clear data", SettingsPart.About, "about version updates license clear data reset", section = "Updates"),
     SettingsSearchEntry("Your week on Home", SettingsPart.Test, "test recap your week experimental"),
 )
 
@@ -263,6 +301,7 @@ private fun WideSettings(
     parts: List<SettingsPart>,
     open: SettingsPart,
     onOpen: (SettingsPart) -> Unit,
+    onPickEntry: (SettingsSearchEntry) -> Unit,
     searchOpen: Boolean,
     onSearchOpen: (Boolean) -> Unit,
     query: String,
@@ -335,7 +374,7 @@ private fun WideSettings(
                     onPick = { picked ->
                         onQuery("")
                         onSearchOpen(false)
-                        onOpen(picked)
+                        onPickEntry(picked)
                     },
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
@@ -394,15 +433,17 @@ private fun WideSettings(
                                 }
                             },
                         ) {
-                            KineticText(
-                                text = part.title,
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = ValenColors.Text,
-                                modifier = Modifier.padding(top = Space.step2),
-                            )
-                            Spacer(Modifier.height(Space.step2))
-                            content(part)
-                            PageBottom()
+                            Column(modifier = Modifier.fillMaxWidth().padding(end = Space.step4)) {
+                                KineticText(
+                                    text = part.title,
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = ValenColors.Text,
+                                    modifier = Modifier.padding(top = Space.step2),
+                                )
+                                Spacer(Modifier.height(Space.step2))
+                                content(part)
+                                PageBottom()
+                            }
                         }
                     }
                 }
@@ -496,6 +537,7 @@ private fun PhoneSettings(
     parts: List<SettingsPart>,
     open: SettingsPart?,
     onOpen: (SettingsPart?) -> Unit,
+    onPickEntry: (SettingsSearchEntry) -> Unit,
     query: String,
     onQuery: (String) -> Unit,
     onBack: (() -> Unit)?,
@@ -551,7 +593,7 @@ private fun PhoneSettings(
                                 matches = matches,
                                 onPick = { picked ->
                                     onQuery("")
-                                    onOpen(picked)
+                                    onPickEntry(picked)
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -622,6 +664,7 @@ private fun PartSummary(part: SettingsPart, coordinator: PlaybackCoordinator, co
                 first?.let { "${it.label} first" },
             ).joinToString(" · ")
         }
+        SettingsPart.Sync -> app.valen.ui.sync.syncPartSummary(coordinator)
         SettingsPart.Playback ->
             buildList {
                 add(if (settings.privateMode) "Private mode" else "${settings.quality.label} quality")
@@ -680,6 +723,7 @@ private fun PartContent(
 ) {
     when (part) {
         SettingsPart.Services -> ServicesPart(coordinator)
+        SettingsPart.Sync -> app.valen.ui.sync.SyncSettingsPart(coordinator)
         SettingsPart.Playback -> PlaybackPart(coordinator)
         SettingsPart.Customizability -> CustomizabilityPart(coordinator)
         SettingsPart.Downloads -> DownloadsPart(coordinator)
@@ -967,6 +1011,14 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
                     onChange = coordinator::setKeepPlaying,
                 )
             },
+            {
+                SwitchRow(
+                    title = "Filter AI slop music",
+                    body = "Keeps AI-generated tracks, Suno/Udio content farms, and release-flood slop out of your mixes, radio, and Home recommendations.",
+                    checked = settings.filterAiSlop,
+                    onChange = coordinator::setFilterAiSlop,
+                )
+            },
         ),
         modifier = Modifier.arrive(7),
     )
@@ -1200,6 +1252,7 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
             })
             append(" · ")
             append(if (settings.nowPlayingMusicVideo) "Music videos on" else "Cover art only")
+            if (settings.nowPlayingVisualizer) append(" · Visualizer on")
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
@@ -1482,6 +1535,14 @@ private fun NowPlayingSubcategory(coordinator: PlaybackCoordinator) {
             },
             {
                 SwitchRow(
+                    title = "Graffiti visualizer in background",
+                    body = "Sprays a beat-reactive graffiti piece with wet drips and splatters across Now Playing backgrounds.",
+                    checked = settings.nowPlayingVisualizer,
+                    onChange = coordinator::setNowPlayingVisualizer,
+                )
+            },
+            {
+                SwitchRow(
                     title = "Lyrics on stage",
                     body = "Show synchronised lyrics beside the cover in Now Playing.",
                     checked = settings.lyrics,
@@ -1520,7 +1581,7 @@ private fun NavigationSubcategory(coordinator: PlaybackCoordinator) {
 private fun SettingsSearchResults(
     query: String,
     matches: List<SettingsSearchEntry>,
-    onPick: (SettingsPart) -> Unit,
+    onPick: (SettingsSearchEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1543,7 +1604,7 @@ private fun SettingsSearchResults(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 60.dp)
-                                .tap(onClick = { onPick(entry.part) })
+                                .tap(onClick = { onPick(entry) })
                                 .padding(horizontal = Space.step4, vertical = Space.step3),
                         ) {
                             Box(
@@ -1739,6 +1800,37 @@ private fun AboutPart(
         Spacer(Modifier.height(Space.step8))
         SectionHeader(title = "Updates", modifier = Modifier.arrive(3, ItemArrival.Swing))
         UpdatesGroup(updates, settings.updates, onChange = coordinator::setUpdates, modifier = Modifier.arrive(4))
+    }
+
+    val crashAccess = app.valen.ui.rememberCrashLogAccess()
+    var crashLog by remember(crashAccess) { mutableStateOf(crashAccess?.read()) }
+    if (!crashLog.isNullOrBlank()) {
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        Spacer(Modifier.height(Space.step8))
+        SectionHeader(title = "Diagnostics", modifier = Modifier.arrive(5, ItemArrival.Swing))
+        Note(
+            "A crash report was saved from a previous run. Copy it to share the exact error trace.",
+            Modifier.arrive(6),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.step2), modifier = Modifier.arrive(6)) {
+            QuietButton(
+                label = "Copy last crash log",
+                onClick = {
+                    crashLog?.let { text ->
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
+                        coordinator.confirm("Crash log copied")
+                    }
+                },
+            )
+            QuietButton(
+                label = "Dismiss",
+                onClick = {
+                    crashAccess?.clear()
+                    crashLog = null
+                    coordinator.confirm("Crash log cleared")
+                },
+            )
+        }
     }
 
     Spacer(Modifier.height(Space.step8))

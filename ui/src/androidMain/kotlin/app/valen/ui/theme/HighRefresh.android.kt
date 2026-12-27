@@ -64,7 +64,7 @@ private object HostRefreshVoter {
 
     private fun apply(view: View, voting: Boolean) {
         if (Build.VERSION.SDK_INT >= 35) {
-            val maxHz = view.display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 120f
+            val maxHz = (view.display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 90f).coerceAtMost(90f)
             view.requestedFrameRate = if (voting) maxHz else 0f
         }
     }

@@ -45,7 +45,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,6 +99,7 @@ import app.valen.ui.components.drawDrip
 import app.valen.ui.components.hoverLift
 import app.valen.ui.components.pressScale
 import app.valen.ui.components.rememberInteraction
+import app.valen.ui.components.damageBoundary
 import app.valen.ui.components.rememberPosition
 import app.valen.ui.components.repaintFrom
 import app.valen.ui.components.tap
@@ -271,7 +272,7 @@ fun HomeHeroCard(
         Spacer(
             Modifier
                 .matchParentSize()
-                .drawBehind {
+                .drawWithCache {
                     val brush = if (compact) {
                         Brush.verticalGradient(
                             0f to tones.deep.copy(alpha = 0.36f),
@@ -285,7 +286,7 @@ fun HomeHeroCard(
                             1f to tones.deep.copy(alpha = 0.14f),
                         )
                     }
-                    drawRect(brush)
+                    onDrawBehind { drawRect(brush) }
                 },
         )
 
@@ -516,34 +517,33 @@ private fun HeroGlassBackdrop(artworkUrl: String?, tones: ArtworkTones) {
         Spacer(
             Modifier
                 .fillMaxSize()
-                .drawBehind {
-                    val reach = maxOf(size.width, size.height)
-                    drawRect(
-                        Brush.radialGradient(
-                            0f to tones.poolLeft.copy(alpha = 0.52f),
-                            0.65f to tones.poolLeft.copy(alpha = 0.14f),
-                            1f to Color.Transparent,
-                            center = Offset(size.width * 0.14f, size.height * 0.12f),
-                            radius = reach * 0.72f,
-                        ),
+                .drawWithCache {
+                    val reach = maxOf(size.width, size.height).coerceAtLeast(1f)
+                    val b1 = Brush.radialGradient(
+                        0f to tones.poolLeft.copy(alpha = 0.52f),
+                        0.65f to tones.poolLeft.copy(alpha = 0.14f),
+                        1f to Color.Transparent,
+                        center = Offset(size.width * 0.14f, size.height * 0.12f),
+                        radius = reach * 0.72f,
                     )
-                    drawRect(
-                        Brush.radialGradient(
-                            0f to tones.poolRight.copy(alpha = 0.44f),
-                            0.6f to tones.poolRight.copy(alpha = 0.12f),
-                            1f to Color.Transparent,
-                            center = Offset(size.width * 0.88f, size.height * 0.42f),
-                            radius = reach * 0.62f,
-                        ),
+                    val b2 = Brush.radialGradient(
+                        0f to tones.poolRight.copy(alpha = 0.44f),
+                        0.6f to tones.poolRight.copy(alpha = 0.12f),
+                        1f to Color.Transparent,
+                        center = Offset(size.width * 0.88f, size.height * 0.42f),
+                        radius = reach * 0.62f,
                     )
-                    drawRect(
-                        Brush.radialGradient(
-                            0f to tones.poolAccent.copy(alpha = 0.34f),
-                            1f to Color.Transparent,
-                            center = Offset(size.width * 0.50f, size.height * 1.05f),
-                            radius = reach * 0.64f,
-                        ),
+                    val b3 = Brush.radialGradient(
+                        0f to tones.poolAccent.copy(alpha = 0.34f),
+                        1f to Color.Transparent,
+                        center = Offset(size.width * 0.50f, size.height * 1.05f),
+                        radius = reach * 0.64f,
                     )
+                    onDrawBehind {
+                        drawRect(b1)
+                        drawRect(b2)
+                        drawRect(b3)
+                    }
                 },
         )
     }
@@ -554,33 +554,32 @@ private fun HeroGlassFallback(tones: ArtworkTones) {
     Spacer(
         Modifier
             .fillMaxSize()
-            .drawBehind {
-                drawRect(tones.deep)
-                val reach = maxOf(size.width, size.height)
-                drawRect(
-                    Brush.radialGradient(
-                        0f to tones.poolLeft.copy(alpha = 0.68f),
-                        1f to Color.Transparent,
-                        center = Offset(size.width * 0.12f, size.height * 0.10f),
-                        radius = reach * 0.78f,
-                    ),
+            .drawWithCache {
+                val reach = maxOf(size.width, size.height).coerceAtLeast(1f)
+                val b1 = Brush.radialGradient(
+                    0f to tones.poolLeft.copy(alpha = 0.68f),
+                    1f to Color.Transparent,
+                    center = Offset(size.width * 0.12f, size.height * 0.10f),
+                    radius = reach * 0.78f,
                 )
-                drawRect(
-                    Brush.radialGradient(
-                        0f to tones.poolRight.copy(alpha = 0.58f),
-                        1f to Color.Transparent,
-                        center = Offset(size.width * 0.86f, size.height * 0.38f),
-                        radius = reach * 0.68f,
-                    ),
+                val b2 = Brush.radialGradient(
+                    0f to tones.poolRight.copy(alpha = 0.58f),
+                    1f to Color.Transparent,
+                    center = Offset(size.width * 0.86f, size.height * 0.38f),
+                    radius = reach * 0.68f,
                 )
-                drawRect(
-                    Brush.radialGradient(
-                        0f to tones.poolAccent.copy(alpha = 0.42f),
-                        1f to Color.Transparent,
-                        center = Offset(size.width * 0.48f, size.height * 1.0f),
-                        radius = reach * 0.64f,
-                    ),
+                val b3 = Brush.radialGradient(
+                    0f to tones.poolAccent.copy(alpha = 0.42f),
+                    1f to Color.Transparent,
+                    center = Offset(size.width * 0.48f, size.height * 1.0f),
+                    radius = reach * 0.64f,
                 )
+                onDrawBehind {
+                    drawRect(tones.deep)
+                    drawRect(b1)
+                    drawRect(b2)
+                    drawRect(b3)
+                }
             },
     )
 }
@@ -671,8 +670,11 @@ private fun MorphingCreditLine(
             showSecondary = false
             return@LaunchedEffect
         }
+        // Give mobile readers a calmer dwell on the artist link before morphing, so tapping the
+        // artist rarely collides with an unexpected mid-tap swap.
+        val holdMs = if (compact) CreditHoldMs + 1_600L else CreditHoldMs
         while (true) {
-            delay(CreditHoldMs)
+            delay(holdMs)
             showSecondary = !showSecondary
         }
     }
@@ -688,24 +690,10 @@ private fun MorphingCreditLine(
         )
     }
 
-    AnimatedContent(
-        targetState = if (showingSecondary) secondary else null,
-        transitionSpec = {
-            if (reduced) {
-                fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
-            } else {
-                (fadeIn(tween(MorphEnterMs, easing = Motion.Enter)) +
-                    slideInVertically(tween(MorphSlideMs, easing = Motion.Enter)) { (it * 0.45f).roundToInt() } +
-                    scaleIn(tween(MorphSlideMs, easing = Motion.Enter), initialScale = 0.94f)) togetherWith
-                    (fadeOut(tween(MorphExitMs, easing = Motion.Exit)) +
-                        slideOutVertically(tween(MorphExitMs, easing = Motion.Exit)) { -(it * 0.45f).roundToInt() } +
-                        scaleOut(tween(MorphExitMs, easing = Motion.Exit), targetScale = 0.94f)) using
-                    SizeTransform(clip = false) { _, _ -> Motion.liquid() }
-            }
-        },
-        modifier = modifier,
-        label = "heroCreditMorph",
-    ) { shownSecondary ->
+    // Avoid AnimatedContent subcomposition inside HomeScreen's LazyColumn (known Compose
+    // RectList crash vector on LazyColumn teardown, and eliminates layout churn every 5s).
+    val shownSecondary = if (showingSecondary) secondary else null
+    Box(modifier = modifier) {
         if (shownSecondary == null) {
             Text(
                 text = buildAnnotatedString {
@@ -924,20 +912,23 @@ private fun CircularGraffitiRing(
 ) {
     val positionState = rememberPosition(coordinator)
     val reduced = LocalReducedMotion.current
+    val lowEnd = app.valen.ui.theme.LocalLowEndDevice.current
     val wallVisible = LocalWallVisible.current
-    val targetFraction = if (durationMs > 0L) {
-        (positionState.value.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val showPaint = durationMs > 0L && (isPlaying || positionState.value > 0L)
 
-    val progress = remember(trackKey) { Animatable(targetFraction) }
-    LaunchedEffect(targetFraction, isPlaying, reduced, wallVisible, trackKey) {
-        if (reduced || !isPlaying || !wallVisible || abs(targetFraction - progress.value) > SeekSnapThreshold) {
-            progress.snapTo(targetFraction)
-        } else {
-            progress.animateTo(targetFraction, tween(ProgressStepMs, easing = LinearEasing))
+    val progress = remember(trackKey) {
+        val initial = if (durationMs > 0L) (positionState.value.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+        Animatable(initial)
+    }
+    LaunchedEffect(trackKey, durationMs, isPlaying, reduced, lowEnd, wallVisible) {
+        snapshotFlow { positionState.value }.collect { pos ->
+            val targetFraction = if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+            // On Android, snap cleanly on each 250ms position tick instead of running a continuous
+            // 260ms Animatable tween (which forced 90-144 fps full-screen Wall backdrop re-records).
+            if (app.valen.ui.isAndroid || reduced || lowEnd || !isPlaying || !wallVisible || abs(targetFraction - progress.value) > SeekSnapThreshold) {
+                progress.snapTo(targetFraction)
+            } else {
+                progress.animateTo(targetFraction, tween(ProgressStepMs, easing = LinearEasing))
+            }
         }
     }
     val paintAlpha = remember { Animatable(if (isPlaying || reduced) 1f else PausedRingAlpha) }
@@ -952,27 +943,21 @@ private fun CircularGraffitiRing(
         }
     }
 
-    // Dynamic gravity clock read only in the draw phase so flowing drips never recompose Home.
+    // Dynamic gravity clock stepped on a calm timer (never a 60-120 fps frame loop) so drips
+    // stay smooth without invalidating Home's Wall backdrop on every display vsync.
     val dripTime = remember(trackKey) { mutableFloatStateOf(0f) }
-    val animatingDrips = isPlaying && !reduced && wallVisible
+    val animatingDrips = isPlaying && !reduced && !lowEnd && wallVisible
     LaunchedEffect(animatingDrips, compact, trackKey) {
         if (!animatingDrips) return@LaunchedEffect
-        if (compact) {
-            while (true) {
-                delay(CompactDripStepMs)
-                dripTime.floatValue += CompactDripStepMs / 1000f
-            }
-        } else {
-            var last = -1L
-            while (true) {
-                withFrameNanos { now ->
-                    if (last >= 0L) {
-                        val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                        dripTime.floatValue += dt
-                    }
-                    last = now
-                }
-            }
+        val stepMs = when {
+            app.valen.ui.isAndroid -> AndroidDripStepMs
+            compact -> CompactDripStepMs
+            else -> DesktopDripStepMs
+        }
+        val dt = stepMs / 1000f
+        while (true) {
+            delay(stepMs)
+            dripTime.floatValue += dt
         }
     }
 
@@ -982,7 +967,9 @@ private fun CircularGraffitiRing(
 
     androidx.compose.runtime.key(trackKey, coverSize, compact) {
         Spacer(
-            modifier = modifier.drawWithCache {
+            modifier = modifier
+                .damageBoundary()
+                .drawWithCache {
                 val seed = trackKey.hashCode()
                 val random = Random(seed)
                 val center = Offset(size.width / 2f, size.height / 2f)
@@ -1090,6 +1077,7 @@ private fun CircularGraffitiRing(
 
                 onDrawBehind {
                     drawPath(guidePath, guideColor, style = guidePen)
+                    val showPaint = durationMs > 0L && (isPlaying || positionState.value > 0L)
                     if (!showPaint) return@onDrawBehind
                     val p = progress.value.coerceIn(0f, 1f)
                     if (p <= 0.002f) return@onDrawBehind
@@ -1250,7 +1238,9 @@ private const val MorphEnterMs = 340
 private const val MorphSlideMs = 380
 private const val MorphExitMs = 220
 private const val ProgressStepMs = 260
-private const val CompactDripStepMs = 33L
+private const val AndroidDripStepMs = 250L
+private const val CompactDripStepMs = 90L
+private const val DesktopDripStepMs = 66L
 private const val SeekSnapThreshold = 0.08f
 private const val PausedCoverScale = 0.95f
 private const val PausedRingAlpha = 0.58f

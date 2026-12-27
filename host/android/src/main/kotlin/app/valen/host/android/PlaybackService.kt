@@ -52,7 +52,11 @@ import java.util.concurrent.TimeUnit
  */
 class PlaybackService : Service() {
     private lateinit var session: MediaSessionCompat
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, err ->
+            android.util.Log.e("Valen", "PlaybackService coroutine error: ${err.message}", err)
+        },
+    )
     private val main = Handler(Looper.getMainLooper())
 
     private var foreground = false
@@ -123,6 +127,7 @@ class PlaybackService : Service() {
         foreground = false
         holdCpu(false)
         setNoisyReceiver(false)
+        covers.evictAll()
         runCatching { session.release() }
         scope.cancel()
         super.onDestroy()
@@ -154,6 +159,7 @@ class PlaybackService : Service() {
     internal fun endSession() = main.post {
         AndroidPlayback.ended()
         covered(null)
+        covers.evictAll()
         holdCpu(false)
         setNoisyReceiver(false)
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
@@ -162,9 +168,11 @@ class PlaybackService : Service() {
         stopSelf()
     }
 
-    /** Partial wake lock + WifiLock while playing: Doze would otherwise stall timers and streams. */
+    internal fun trimCovers() = main.post { covers.evictAll() }
+
+    /** Partial wake lock (and WifiLock when streaming over network) while playing: Doze would otherwise stall timers and streams. */
     @android.annotation.SuppressLint("WakelockTimeout")
-    private fun holdCpu(on: Boolean) {
+    private fun holdCpu(on: Boolean, needWifi: Boolean = false) {
         runCatching {
             if (on) {
                 val lock = wakeLock ?: getSystemService(android.os.PowerManager::class.java)
@@ -172,18 +180,22 @@ class PlaybackService : Service() {
                     .apply { setReferenceCounted(false) }
                     .also { wakeLock = it }
                 lock.acquire(LOCK_TIMEOUT_MS)
-                val wifi = wifiLock ?: runCatching {
-                    val mode = if (Build.VERSION.SDK_INT >= 29) {
-                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                    } else {
-                        @Suppress("DEPRECATION")
-                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                    }
-                    applicationContext.getSystemService(WifiManager::class.java)
-                        ?.createWifiLock(mode, "Valen:wifi")
-                        ?.apply { setReferenceCounted(false) }
-                }.getOrNull()?.also { wifiLock = it }
-                wifi?.takeIf { !it.isHeld }?.acquire()
+                if (needWifi) {
+                    val wifi = wifiLock ?: runCatching {
+                        val mode = if (Build.VERSION.SDK_INT >= 29) {
+                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                        }
+                        applicationContext.getSystemService(WifiManager::class.java)
+                            ?.createWifiLock(mode, "Valen:wifi")
+                            ?.apply { setReferenceCounted(false) }
+                    }.getOrNull()?.also { wifiLock = it }
+                    wifi?.takeIf { !it.isHeld }?.acquire()
+                } else {
+                    wifiLock?.takeIf { it.isHeld }?.release()
+                }
             } else {
                 wakeLock?.takeIf { it.isHeld }?.release()
                 wifiLock?.takeIf { it.isHeld }?.release()
@@ -237,7 +249,10 @@ class PlaybackService : Service() {
         lastRate = rate
         lastIndex = AndroidPlayback.index
         // Also while the next song starts (it is looked up over the network with the screen off).
-        holdCpu(info?.isPlaying == true || info?.isBuffering == true)
+        // Skip the WifiLock for local/offline tracks so local playback does not keep the radio awake.
+        val activePlayback = info?.isPlaying == true || info?.isBuffering == true
+        val needWifi = activePlayback && info?.track?.provider != app.valen.core.ProviderId.LOCAL
+        holdCpu(activePlayback, needWifi = needWifi)
         val webViewSpotifyPlaying = info?.isPlaying == true &&
             info.track?.provider == app.valen.core.ProviderId.SPOTIFY &&
             !AndroidPlayback.nativeSpotifyActive
@@ -291,11 +306,13 @@ class PlaybackService : Service() {
             else -> PlaybackStateCompat.STATE_PAUSED
         }
         val active = if (AndroidPlayback.index >= 0) AndroidPlayback.index.toLong() else MediaSessionCompat.QueueItem.UNKNOWN_ID.toLong()
-        session.setPlaybackState(PlaybackStateCompat.Builder()
-            .setActions(ACTIONS)
-            .setState(state, info?.positionMs ?: 0L, if (info?.isPlaying == true && info.isBuffering.not()) AndroidPlayback.rate else 0f)
-            .setActiveQueueItemId(active)
-            .build())
+        runCatching {
+            session.setPlaybackState(PlaybackStateCompat.Builder()
+                .setActions(ACTIONS)
+                .setState(state, info?.positionMs ?: 0L, if (info?.isPlaying == true && info.isBuffering.not()) AndroidPlayback.rate else 0f)
+                .setActiveQueueItemId(active)
+                .build())
+        }
     }
 
     /** [next] is [last] carried on by its own clock for [elapsedMs]: same song and state, position within a second and a half. */
@@ -309,14 +326,33 @@ class PlaybackService : Service() {
 
     private fun applyQueue() {
         val queue = AndroidPlayback.queue
-        session.setQueueTitle(AndroidPlayback.queueTitle)
-        session.setQueue(queue.mapIndexed { i, track ->
-            MediaSessionCompat.QueueItem(MediaDescriptionCompat.Builder()
-                .setMediaId(track.key)
-                .setTitle(track.title)
-                .setSubtitle(track.artist)
-                .build(), i.toLong())
-        }.takeIf { it.isNotEmpty() })
+        runCatching {
+            session.setQueueTitle(AndroidPlayback.queueTitle)
+            if (queue.isEmpty()) {
+                session.setQueue(null)
+                return@runCatching
+            }
+            // Cap MediaSession queue IPC window to avoid Binder TransactionTooLargeException on large playlists.
+            val cur = AndroidPlayback.index.coerceIn(0, queue.lastIndex)
+            val windowHalf = MAX_SESSION_QUEUE / 2
+            val start = (cur - windowHalf).coerceAtLeast(0)
+            val end = (start + MAX_SESSION_QUEUE).coerceAtMost(queue.size)
+            val items = ArrayList<MediaSessionCompat.QueueItem>(end - start)
+            for (i in start until end) {
+                val track = queue[i]
+                items.add(
+                    MediaSessionCompat.QueueItem(
+                        MediaDescriptionCompat.Builder()
+                            .setMediaId(track.key)
+                            .setTitle(track.title)
+                            .setSubtitle(track.artist)
+                            .build(),
+                        i.toLong(),
+                    ),
+                )
+            }
+            session.setQueue(items)
+        }
     }
 
     private fun loadCover(url: String?) {
@@ -498,6 +534,7 @@ class PlaybackService : Service() {
         /** Artwork kept for the notification and the session: 256 px is crisp on Android media controls. */
         private const val COVER_MAX_PX = 256
         private const val COVER_CACHE_BYTES = 2 * 1024 * 1024
+        private const val MAX_SESSION_QUEUE = 40
         /** A safety net against a lock leaked by a missed pause; every state refresh renews it. */
         private const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
 

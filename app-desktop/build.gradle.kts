@@ -92,6 +92,7 @@ dependencies {
     implementation(project(":providers:native"))
     implementation(project(":providers:lyrics"))
     implementation(project(":libs:update"))
+    implementation(project(":libs:sync"))
     implementation(project(":libs:audio"))
     implementation(project(":host:desktop"))
     implementation(libs.kotlinx.coroutines.swing)
@@ -252,7 +253,8 @@ compose.desktop {
             "-XX:MaxMetaspaceSize=160m",
             "-XX:ReservedCodeCacheSize=64m",
             "-XX:MaxDirectMemorySize=128m",
-            "-XX:G1PeriodicGCInterval=15000",
+            "-XX:G1PeriodicGCInterval=45000",
+            "-XX:+G1PeriodicGCInvokesConcurrent",
             "-XX:MinHeapFreeRatio=10",
             "-XX:MaxHeapFreeRatio=30",
             "-XX:ParallelGCThreads=2",

@@ -27,8 +27,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
+import java.util.LinkedHashMap
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Aggregates keyless public track, album, and artist editorial facts from Genius,
@@ -38,11 +38,18 @@ class AggregatedTrackInfoCatalog(private val http: OkHttpClient) : TrackInfoCata
     private val genius = GeniusInfoSource(http)
     private val wiki = WikipediaInfoSource(http)
     private val apple = AppleEditorialSource(http)
-    private val cache = ConcurrentHashMap<String, TrackInfo>()
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<String, TrackInfo>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TrackInfo>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    /** Drops cached editorial facts (used on low-memory trim). */
+    fun clearCache() = synchronized(cacheLock) { cache.clear() }
 
     override suspend fun infoFor(track: Track): TrackInfo? = coroutineScope {
         val cacheKey = "${track.title.lowercase()}|${track.artist.lowercase()}"
-        cache[cacheKey]?.let { return@coroutineScope it }
+        synchronized(cacheLock) { cache[cacheKey] }?.let { return@coroutineScope it }
 
         val gDef = async(Dispatchers.IO) { runCatching { genius.lookup(track.title, track.artist) }.getOrNull() }
         val wDef = async(Dispatchers.IO) { runCatching { wiki.lookup(track.title, track.artist) }.getOrNull() }
@@ -75,8 +82,12 @@ class AggregatedTrackInfoCatalog(private val http: OkHttpClient) : TrackInfoCata
             genres = (g?.genres.orEmpty() + w?.genres.orEmpty()).distinct(),
             links = links,
         )
-        cache[cacheKey] = info
+        synchronized(cacheLock) { cache[cacheKey] = info }
         info
+    }
+
+    private companion object {
+        const val MAX_CACHE_ENTRIES = 128
     }
 }
 

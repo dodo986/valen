@@ -140,7 +140,11 @@ fun LyricsPane(
         value = book.lyricsFor(track, again = attempt > 0)
     }
     val reduced = LocalReducedMotion.current
-    HighRefreshWhile { playing && (state as? LyricsState.Found)?.lyrics?.timing != LyricsTiming.None }
+    // On Android, keep normal refresh during long lyrics sessions instead of forcing 144 Hz
+    // offscreen-composited SungText + LyricsBlur draws continuously for an entire song.
+    if (!app.valen.ui.isAndroid) {
+        HighRefreshWhile { playing && (state as? LyricsState.Found)?.lyrics?.timing == LyricsTiming.Words }
+    }
     AnimatedContent(
         targetState = state,
         contentKey = { s -> if (s is LyricsState.Found) s.lyrics else s::class },
@@ -271,11 +275,11 @@ private fun TimedLyrics(
     val anchorShare = if (compact) 0.24f else 0.3f
     val maxLagPx = with(density) { 180.dp.toPx() }
 
-    // The row standing at the anchor, as a fractional row index, sprung toward the active row.
+    // The row standing at the anchor, as a fractional row index, gliding smoothly to the active row
+    // while rows below trail on independent critically-damped springs ([LyricsStagger]).
     val pos = remember { Animatable(max(active, 0).toFloat()) }
-    // LaunchedEffect cancels the previous spring before starting the next one; Animatable clears
-    // its velocity on cancellation. Keep the last frame's velocity for a continuous retarget.
-    val followVelocity = remember { mutableFloatStateOf(0f) }
+    val stagger = remember(rows) { LyricsStagger(rows.size + 1) }
+    LaunchedEffect(stagger) { stagger.run() }
     var following by remember { mutableStateOf(true) }
     var manual by remember { mutableFloatStateOf(0f) }
     var touches by remember { mutableIntStateOf(0) }
@@ -303,15 +307,32 @@ private fun TimedLyrics(
         }
     }
 
-    LaunchedEffect(active, following) {
-        if (!following) {
-            followVelocity.floatValue = 0f
-            return@LaunchedEffect
+    LaunchedEffect(active, following, soft) {
+        if (!following) return@LaunchedEffect
+        val targetRow = max(active, 0)
+        val target = targetRow.toFloat()
+        val jump = abs(target - pos.value)
+        if (soft || jump > 6f) stagger.clear()
+        stagger.anchorRow = targetRow
+        var prevY = yAt(pos.value)
+        pos.animateTo(target, if (soft) Motion.soft() else Motion.lyricsRecenter()) {
+            val nowY = yAt(value)
+            val deltaY = nowY - prevY
+            prevY = nowY
+            if (!soft && jump <= 6f && deltaY != 0f) {
+                if (deltaY > 0f) {
+                    val last = (targetRow + Motion.LyricsStaggerMaxRows + 2).coerceAtMost(rows.lastIndex)
+                    for (i in (targetRow + 1)..last) {
+                        stagger.holdBack(i, deltaY, maxLagPx)
+                    }
+                } else {
+                    val first = (targetRow - Motion.LyricsStaggerMaxRows - 2).coerceAtLeast(0)
+                    for (i in first until targetRow) {
+                        stagger.holdBack(i, deltaY, maxLagPx)
+                    }
+                }
+            }
         }
-        val target = max(active, 0).toFloat()
-        pos.animateTo(target, if (soft) Motion.soft() else Motion.lyricsFollow(),
-            initialVelocity = followVelocity.floatValue) { followVelocity.floatValue = velocity }
-        followVelocity.floatValue = 0f
     }
     LaunchedEffect(touches) {
         if (touches == 0) return@LaunchedEffect
@@ -320,12 +341,16 @@ private fun TimedLyrics(
         following = true
     }
     val scrolling = rememberScrollableState { delta ->
-        following = false
+        if (following) {
+            following = false
+            stagger.clear()
+        }
         val here = yAt(pos.value)
         val lastTop = tops[(rows.size - 1).coerceAtLeast(0)].toFloat()
+        val before = manual
         manual = (manual - delta).coerceIn(tops[0] - here, lastTop - here)
         touches++
-        delta
+        before - manual
     }
 
     val onLineTap = remember(onSeek, scope) {
@@ -353,8 +378,13 @@ private fun TimedLyrics(
             // same one curve, so nothing steps as a line crosses that edge. The depth is not a
             // motion: it stays on under reduced motion too, so the stage never goes flat.
             val lead = max(active, 0)
-            val blurOn = LyricsBlur.supported && LocalElementBlur.current
-            val blurReach = if (compact) 3 else Motion.LyricBlurLines
+            val lowEnd = app.valen.ui.theme.LocalLowEndDevice.current
+            val blurOn = LyricsBlur.supported && LocalElementBlur.current && !lowEnd
+            val blurReach = when {
+                !blurOn -> 0
+                compact || app.valen.ui.isAndroid -> 2
+                else -> Motion.LyricBlurLines
+            }
             rows.forEachIndexed { i, row ->
                 key(row.id) {
                     val phase = when {
@@ -413,24 +443,12 @@ private fun TimedLyrics(
             val anchor = height * anchorShare
             val p = pos.value
             val base = yAt(p) + manual
-            // Velocity and position stay continuous when the target changes. The old remaining
-            // distance jumped by a whole row at each new phrase, kicking the cascade backwards.
-            val rowHeight = LyricsFollow.rowHeight(tops, p)
-            val velocityPx = if (following) followVelocity.floatValue * rowHeight else 0f
-            val normVel = (velocityPx / 1800f).coerceIn(-1f, 1f)
-            val stretch = if (soft) 0f else abs(normVel) * 0.032f
+            val applyLag = following && !soft
             placeables.forEachIndexed { i, placeable ->
-                val cascade = LyricsFollow.cascadeOffset(i - p, velocityPx, maxLagPx)
-                val yPos = (tops[i] - base + anchor + cascade).roundToInt()
+                val lag = if (applyLag) stagger.lagOf(i) else 0f
+                val yPos = (tops[i] - base + anchor + lag).roundToInt()
                 if (yPos + placeable.height >= -200 && yPos <= height + 200) {
-                    if (stretch > 0.001f) {
-                        placeable.placeWithLayer(0, yPos) {
-                            scaleY = 1f + stretch
-                            scaleX = 1f - stretch * 0.35f
-                        }
-                    } else {
-                        placeable.place(0, yPos)
-                    }
+                    placeable.place(0, yPos)
                 }
             }
         }

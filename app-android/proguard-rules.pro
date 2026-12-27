@@ -17,6 +17,7 @@
 
 # Keep kotlinx.serialization models and generated serializers.
 -keepattributes RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
+-keep class app.valen.sync.** { *; }
 -keepclassmembers class app.valen.** {
     @kotlinx.serialization.Serializable <fields>;
 }

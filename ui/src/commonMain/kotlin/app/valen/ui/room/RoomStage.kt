@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -63,7 +64,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -126,7 +130,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private class RoomPlates(
+internal class RoomPlates(
     val bg: ImageBitmap,
     val spillMap: ImageBitmap,
     val tvShell: ImageBitmap,
@@ -136,8 +140,12 @@ private class RoomPlates(
     val vhsShadow: ImageBitmap,
 )
 
-private object RoomPlateCache {
-    var cached: RoomPlates? = null
+internal object RoomPlateCache {
+    @Volatile var cached: RoomPlates? = null
+
+    fun clear() {
+        cached = null
+    }
 }
 
 private data class DustSpec(val x: Float, val y: Float, val speed: Float, val phase: Float, val radius: Float)
@@ -168,6 +176,7 @@ internal fun RoomStage(
     next: Track?,
     tones: ArtworkTones,
     lyricsShown: Boolean,
+    visualizerEnabled: Boolean = true,
     videoStream: MusicVideoStream?,
     preferCover: Boolean,
     onPreferCoverChange: (Boolean) -> Unit,
@@ -192,6 +201,8 @@ internal fun RoomStage(
     modifier: Modifier = Modifier,
 ) {
     val reduced = LocalReducedMotion.current
+    val lowEnd = app.valen.ui.theme.LocalLowEndDevice.current
+    val blurOn = app.valen.ui.theme.LocalElementBlur.current
     val density = LocalDensity.current
     val resEnv = rememberResourceEnvironment()
     val songMenu = LocalSongMenu.current
@@ -218,18 +229,18 @@ internal fun RoomStage(
         plates = loaded
     }
 
-    // Continuous clock for gentle curtain wind, CRT hum wave, and dust motes
+    // Calm clock for gentle curtain wind, CRT hum wave, and dust motes: pauses when idle/paused
+    // and steps at ~30 fps instead of running a continuous 60-120 fps frame loop.
     val timeSec = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(reduced) {
-        if (reduced) {
-            timeSec.floatValue = 0f
+    val animateRoom = !reduced && !lowEnd && track != null && (isPlaying || isBuffering)
+    LaunchedEffect(animateRoom) {
+        if (!animateRoom) {
+            if (reduced || lowEnd || track == null) timeSec.floatValue = 0f
             return@LaunchedEffect
         }
-        val start = withFrameNanos { it }
         while (true) {
-            withFrameNanos { now ->
-                timeSec.floatValue = (now - start) / 1_000_000_000f
-            }
+            delay(33L)
+            timeSec.floatValue += 0.033f
         }
     }
 
@@ -332,44 +343,63 @@ internal fun RoomStage(
         }
     }
 
-    // Subtle 2.5D pointer (desktop) / gyro (phone) parallax
+    // Subtle 2.5D pointer (desktop) / gyro (phone) parallax.
+    // Read gyro.x / gyro.y ONLY inside graphicsLayer / Canvas draw scopes so sensor ticks NEVER
+    // recompose the 1200-line RoomStage tree!
     val gyro = rememberGyroTilt(!reduced)
     var pointerAimX by remember { mutableFloatStateOf(0f) }
     var pointerAimY by remember { mutableFloatStateOf(0f) }
-    val paraX by animateFloatAsState(
-        targetValue = if (reduced) 0f else (pointerAimX + gyro.x * 0.65f).coerceIn(-1f, 1f),
-        animationSpec = Motion.lean(),
-        label = "roomParaX",
-    )
-    val paraY by animateFloatAsState(
-        targetValue = if (reduced) 0f else (pointerAimY + gyro.y * 0.65f).coerceIn(-1f, 1f),
-        animationSpec = Motion.lean(),
-        label = "roomParaY",
-    )
+    val pointerParaX = if (app.valen.ui.isAndroid || reduced) {
+        null
+    } else {
+        animateFloatAsState(
+            targetValue = pointerAimX.coerceIn(-1f, 1f),
+            animationSpec = Motion.lean(),
+            label = "roomParaX",
+        )
+    }
+    val pointerParaY = if (app.valen.ui.isAndroid || reduced) {
+        null
+    } else {
+        animateFloatAsState(
+            targetValue = pointerAimY.coerceIn(-1f, 1f),
+            animationSpec = Motion.lean(),
+            label = "roomParaY",
+        )
+    }
+    fun currentParaX(): Float = if (reduced) 0f else ((pointerParaX?.value ?: 0f) + gyro.x * 0.65f).coerceIn(-1f, 1f)
+    fun currentParaY(): Float = if (reduced) 0f else ((pointerParaY?.value ?: 0f) + gyro.y * 0.65f).coerceIn(-1f, 1f)
 
-    // Reusable SkSL/AGSL shader wrappers (compiled once per stage lifetime)
-    val backdropFx = remember { RoomShaders.backdrop() }
-    val tubeFx = remember { RoomShaders.tube() }
+    // Reusable SkSL/AGSL shader wrappers (disabled on low-end devices or when element blur is off)
+    val shadersOn = blurOn && !lowEnd && !reduced && RoomShaders.supported
+    val backdropFx = remember(shadersOn) { if (shadersOn) RoomShaders.backdrop() else null }
+    val tubeFx = remember(shadersOn) { if (shadersOn) RoomShaders.tube() else null }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(RoomColors.Backdrop)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val ev = awaitPointerEvent(PointerEventPass.Initial)
-                        val ch = ev.changes.firstOrNull() ?: continue
-                        if (ev.type == PointerEventType.Exit) {
-                            pointerAimX = 0f
-                            pointerAimY = 0f
-                        } else if (ch.type == PointerType.Mouse && size.width > 0 && size.height > 0) {
-                            pointerAimX = ((ch.position.x / size.width) * 2f - 1f).coerceIn(-1f, 1f)
-                            pointerAimY = ((ch.position.y / size.height) * 2f - 1f).coerceIn(-1f, 1f)
+            .then(
+                if (app.valen.ui.isAndroid || reduced) {
+                    Modifier
+                } else {
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull() ?: continue
+                                if (ev.type == PointerEventType.Exit) {
+                                    pointerAimX = 0f
+                                    pointerAimY = 0f
+                                } else if (ch.type == PointerType.Mouse && size.width > 0 && size.height > 0) {
+                                    pointerAimX = ((ch.position.x / size.width) * 2f - 1f).coerceIn(-1f, 1f)
+                                    pointerAimY = ((ch.position.y / size.height) * 2f - 1f).coerceIn(-1f, 1f)
+                                }
+                            }
                         }
                     }
-                }
-            },
+                },
+            ),
     ) {
         val fullW = constraints.maxWidth.toFloat()
         val fullH = constraints.maxHeight.toFloat()
@@ -381,8 +411,8 @@ internal fun RoomStage(
             topInsetPx = topInset.toSafePx(d),
         )
         val maxParaPx = Motion.RoomParallaxMaxDp.toSafePx(d)
-        val airShiftX = paraX * (6.dp).toSafePx(d)
-        val airShiftY = paraY * (3.dp).toSafePx(d)
+        val airMaxX = (6.dp).toSafePx(d)
+        val airMaxY = (3.dp).toSafePx(d)
 
         val loaded = plates
         if (loaded != null) {
@@ -397,12 +427,14 @@ internal fun RoomStage(
                         .fillMaxSize()
                         .graphicsLayer {
                             if (!reduced) {
+                                val px = currentParaX()
+                                val py = currentParaY()
                                 scaleX = Motion.RoomCameraOverscan
                                 scaleY = Motion.RoomCameraOverscan
-                                translationX = -paraX * maxParaPx
-                                translationY = -paraY * maxParaPx * 0.50f
-                                rotationY = paraX * Motion.RoomCameraTiltYDeg
-                                rotationX = -paraY * Motion.RoomCameraTiltXDeg
+                                translationX = -px * maxParaPx
+                                translationY = -py * maxParaPx * 0.50f
+                                rotationY = px * Motion.RoomCameraTiltYDeg
+                                rotationX = -py * Motion.RoomCameraTiltXDeg
                                 cameraDistance = 26f * d
                             }
                         },
@@ -492,6 +524,19 @@ internal fun RoomStage(
                                         1f to RoomColors.Backdrop,
                                     ),
                                 ),
+                        )
+                    }
+
+                    // Optional beat-reactive liquid graffiti mural sprayed across the bedroom wall behind the CRT
+                    if (visualizerEnabled && track != null) {
+                        app.valen.ui.components.StageGraffitiBackdrop(
+                            trackKey = track.key,
+                            positionMs = { position.value },
+                            playing = isPlaying,
+                            accent = tones.bright,
+                            placement = app.valen.ui.components.StageBackdropPlacement.BEHIND_TV,
+                            intensity = 0.85f,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
 
@@ -620,21 +665,29 @@ internal fun RoomStage(
                             }
                             // Fallback scanlines + curved vignette when runtime shaders are unavailable
                             if (tubeFx == null) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    var y = 0f
-                                    while (y < size.height) {
-                                        drawLine(
-                                            Color.Black.copy(alpha = 0.16f),
-                                            Offset(0f, y),
-                                            Offset(size.width, y),
-                                            strokeWidth = 1f,
-                                        )
-                                        y += 3f
-                                    }
-                                    if (lit < 0.99f) {
-                                        drawRect(Color.Black.copy(alpha = (1f - lit) * 0.65f))
-                                    }
+                                val scanBrush = remember {
+                                    val tile = ImageBitmap(1, 3)
+                                    androidx.compose.ui.graphics.Canvas(tile).drawRect(
+                                        0f,
+                                        0f,
+                                        1f,
+                                        1f,
+                                        androidx.compose.ui.graphics.Paint().apply {
+                                            color = Color.Black.copy(alpha = 0.16f)
+                                        },
+                                    )
+                                    ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
                                 }
+                                Spacer(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .drawBehind {
+                                            drawRect(scanBrush)
+                                            if (lit < 0.99f) {
+                                                drawRect(Color.Black.copy(alpha = ((1f - lit) * 0.65f).coerceIn(0f, 1f)))
+                                            }
+                                        },
+                                )
                             }
                             // Retro VCR on-screen display readout
                             AnimatedVisibility(
@@ -662,11 +715,14 @@ internal fun RoomStage(
                     }
 
                     // ── Layer 3: Sculpted Silver CRT Cabinet + Raytraced Bezel Spill + Glass Reflection ──
+                    val hasTvSpill = track != null && lit > 0.01f
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(shellRect.left.roundToInt(), shellRect.top.roundToInt()) }
                             .size(width = (shellRect.width / d).dp, height = (shellRect.height / d).dp)
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+                            .graphicsLayer {
+                                compositingStrategy = if (hasTvSpill) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                            },
                     ) {
                         Image(
                             bitmap = loaded.tvShell,
@@ -862,6 +918,8 @@ internal fun RoomStage(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val t = timeSec.floatValue
                     DustMotes.forEach { mote ->
+                        val airShiftX = currentParaX() * airMaxX
+                        val airShiftY = currentParaY() * airMaxY
                         val mx = vp.originX + (mote.x + sin(t * mote.speed * 2f + mote.phase) * 0.018f) * vp.sceneW + airShiftX
                         val my = vp.originY + (mote.y - ((t * mote.speed * 0.045f + mote.phase) % 0.14f)) * vp.sceneH + airShiftY
                         val twinkle = (0.45f + 0.55f * sin(t * 0.9f + mote.phase * 2.1f))
@@ -1011,7 +1069,7 @@ internal fun RoomStage(
                         .padding(start = leftChrome + gutter, end = gutter, top = Space.step4, bottom = Space.step4),
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(Space.step5),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1047,9 +1105,16 @@ internal fun RoomStage(
                                 modifier = Modifier.widthIn(max = 540.dp),
                             )
                         }
+                        val bottomChrome = LocalChrome.current.bottom
+                        val rightToolsLift by androidx.compose.animation.core.animateDpAsState(
+                            targetValue = if (bottomChrome > 0.dp) bottomChrome + Space.step1 else 0.dp,
+                            animationSpec = if (reduced) Motion.fade() else Motion.liquid(),
+                            label = "roomRightToolsLift",
+                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                            modifier = Modifier.padding(bottom = rightToolsLift),
                         ) {
                             if (onToggleLiked != null) {
                                 key(track.key) {

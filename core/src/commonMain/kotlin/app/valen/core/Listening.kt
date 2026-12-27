@@ -194,6 +194,17 @@ class ListeningStats(
     private var lastSave = 0L
     private var playing: String? = null
 
+    /**
+     * Optional observer notified on every local listening slice or early skip committed on this
+     * device (never invoked for [replaceLog]), allowing Wi-Fi Sync to maintain an exact per-device
+     * CRDT contribution ledger without double-counting.
+     */
+    @Volatile
+    var onLocalIncrement: ((track: Track, ms: Long, newPlay: Boolean, playlist: String?, generated: Boolean, nowMs: Long) -> Unit)? = null
+
+    @Volatile
+    var onLocalSkip: ((track: Track, nowMs: Long) -> Unit)? = null
+
     /** Time heard but not yet added to [log]: the coordinator ticks four times a second. */
     private var pendingTrack: Track? = null
     private var pendingPlaylist: String? = null
@@ -292,6 +303,16 @@ class ListeningStats(
             lastSave = now
             store.save(_log.value)
         }
+        runCatching { onLocalIncrement?.invoke(track, ms, newPlay, playlist, generated, now) }
+    }
+
+    /** Replaces the merged listening log from Wi-Fi Sync without firing local increment hooks. */
+    @Synchronized
+    fun replaceLog(merged: ListeningLog) {
+        if (merged == _log.value) return
+        _log.value = merged
+        lastSave = clock()
+        store.save(merged)
     }
 
     /** Forgets everything counted, on disk too: the start of a clean slate. */
@@ -309,8 +330,10 @@ class ListeningStats(
     @Synchronized
     fun skip(track: Track) {
         publish()
+        val now = clock()
         val log = _log.value
         _log.value = log.copy(skips = log.skips + (track.key to ((log.skips[track.key] ?: 0) + 1)))
+        runCatching { onLocalSkip?.invoke(track, now) }
     }
 
     /** Adds anything gathered and writes the log now: on quit, and when the app leaves the screen. */

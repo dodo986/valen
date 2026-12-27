@@ -97,19 +97,29 @@ object HomeEngine {
         "Linkin Park",
     )
 
-    /** Tactile genre/sound stickers shown in Explore by sound. */
+    /** Tactile genre/sound stickers shown in Explore by sound (sorted by taste at runtime). */
     val ExploreGenres: List<ExploreGenre> = listOf(
-        ExploreGenre("Indie", "Guitars & hazy rooms", "graphic_eq"),
+        ExploreGenre("Indie rock", "Guitars & hazy rooms", "graphic_eq"),
+        ExploreGenre("Alternative", "Left-of-centre cuts", "blur_on"),
+        ExploreGenre("Shoegaze", "Walls of reverb & fuzz", "blur_on"),
+        ExploreGenre("Post-punk", "Cold bass & sharp drums", "album"),
+        ExploreGenre("Midwest emo", "Twinkly riffs & confession", "graphic_eq"),
+        ExploreGenre("Punk", "Fast, loud & raw", "whatshot"),
         ExploreGenre("Electronic", "Synths & late clubs", "bolt"),
         ExploreGenre("Hip hop", "Drums & verses", "headphones"),
-        ExploreGenre("Alternative", "Left-of-centre cuts", "blur_on"),
         ExploreGenre("Lo-fi", "Tape hiss & study", "nightlight"),
+        ExploreGenre("Bedroom pop", "Lo-fi hooks & tape warmth", "nightlight"),
         ExploreGenre("Rock", "Loud amps & riffs", "album"),
         ExploreGenre("R&B", "Warm bass & vocals", "favorite"),
         ExploreGenre("Ambient", "Slow drift & space", "spa"),
         ExploreGenre("Metal", "Heavy & fast", "whatshot"),
         ExploreGenre("Hyperpop", "Glitch & bright hooks", "auto_awesome"),
+        ExploreGenre("Breakcore", "Chopped breaks & chaos", "whatshot"),
     )
+
+    /** Returns [ExploreGenres] ranked so sounds closest to the listener's taste appear first. */
+    fun exploreGenresFor(taste: Taste, log: ListeningLog): List<ExploreGenre> =
+        GenreCatalog.sortedForTaste(taste, log, ExploreGenres)
 
     /** Builds Daily Mixes, Discovery Mix, and Time-of-Day Mix deterministically for [today] and [hour]. */
     fun dailyMixes(

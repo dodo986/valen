@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,7 +66,9 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Whatshot
@@ -728,7 +731,9 @@ fun HomeQuickGrid(
         rail -> 3
         else -> 4
     }
-    val visible = items.take(cols * 2)
+    // Keep quick access compact above the fold: 2x2 on phones, 1 clean row on desktop.
+    val maxTiles = if (compact) 4 else cols
+    val visible = items.take(maxTiles)
     val rows = remember(visible, cols) { visible.chunked(cols) }
     Column(
         verticalArrangement = Arrangement.spacedBy(Space.step2),
@@ -932,190 +937,172 @@ private fun MixThumbnail(recipe: HomeMixRecipe, size: Dp) {
 }
 
 /**
- * Bento widget strip: Listening Pulse (or Tune your taste for new listeners), Mood Tuner, and
- * Quick Studio. Horizontal peekable shelf on phone; uniform-height row on desktop.
+ * Compact mood & studio ribbon: replaces the old oversized 3-box bento row with a single calm
+ * horizontal strip of mood pills plus subtle studio shortcuts (Sound, New mix, Import).
  */
 @Composable
-fun HomeWidgetsStrip(
-    pulse: HomePulse?,
+fun MoodRibbon(
     moods: List<HomeMood>,
-    favouriteArtists: List<String>,
-    showTasteStarter: Boolean,
     buildingId: String?,
     soundLabel: String,
     soundActive: Boolean,
-    todayEpochDay: Long,
-    onOpenProfile: () -> Unit,
-    onToggleStarterArtist: (String) -> Unit,
     onPickMood: (HomeMood) -> Unit,
     onOpenSound: () -> Unit,
     onOpenMix: () -> Unit,
     onOpenImport: () -> Unit,
     modifier: Modifier = Modifier,
-    followedByService: Map<ProviderId, List<String>> = emptyMap(),
-    connectedServices: Set<ProviderId> = emptySet(),
-    availableServices: List<ProviderId> = listOf(ProviderId.SPOTIFY, ProviderId.YOUTUBE_MUSIC, ProviderId.SOUNDCLOUD),
-    loadingFollows: ProviderId? = null,
-    onLoadFollows: (ProviderId) -> Unit = {},
-    onConnectService: (ProviderId) -> Unit = {},
-    onSearchArtists: suspend (String) -> List<String> = { emptyList() },
 ) {
+    if (moods.isEmpty()) return
     val chrome = LocalChrome.current
-    val showPulse = pulse != null && pulse.totalPlays > 0 && !showTasteStarter
-    val cardHeight = 276.dp
-
-    if (chrome.compact) {
-        val leadWidth by animateDpAsState(
-            targetValue = if (showPulse) 296.dp else 316.dp,
-            animationSpec = Motion.liquid(),
-            label = "leadWidgetWidth",
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(Space.step3),
-            contentPadding = PaddingValues(horizontal = chrome.gutter),
-            modifier = modifier
-                .fillMaxWidth()
-                .bleed(chrome.gutter),
-        ) {
-            item(key = "w-lead") {
-                LeadingHomeWidgetSlot(
-                    showPulse = showPulse,
-                    pulse = pulse,
-                    favouriteArtists = favouriteArtists,
-                    todayEpochDay = todayEpochDay,
-                    followedByService = followedByService,
-                    connectedServices = connectedServices,
-                    availableServices = availableServices,
-                    loadingFollows = loadingFollows,
-                    onOpenProfile = onOpenProfile,
-                    onToggleStarterArtist = onToggleStarterArtist,
-                    onLoadFollows = onLoadFollows,
-                    onConnectService = onConnectService,
-                    onSearchArtists = onSearchArtists,
-                    modifier = Modifier.width(leadWidth).height(cardHeight),
-                )
-            }
-            item(key = "w-mood") {
-                MoodTunerWidget(
-                    moods = moods,
-                    buildingId = buildingId,
-                    onPick = onPickMood,
-                    modifier = Modifier.width(296.dp).height(cardHeight),
-                )
-            }
-            item(key = "w-studio") {
-                QuickStudioWidget(
-                    soundLabel = soundLabel,
-                    soundActive = soundActive,
-                    onSound = onOpenSound,
-                    onMix = onOpenMix,
-                    onImport = onOpenImport,
-                    modifier = Modifier.width(280.dp).height(cardHeight),
-                )
-            }
-        }
-    } else {
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(Space.step3),
-            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            LeadingHomeWidgetSlot(
-                showPulse = showPulse,
-                pulse = pulse,
-                favouriteArtists = favouriteArtists,
-                todayEpochDay = todayEpochDay,
-                followedByService = followedByService,
-                connectedServices = connectedServices,
-                availableServices = availableServices,
-                loadingFollows = loadingFollows,
-                onOpenProfile = onOpenProfile,
-                onToggleStarterArtist = onToggleStarterArtist,
-                onLoadFollows = onLoadFollows,
-                onConnectService = onConnectService,
-                onSearchArtists = onSearchArtists,
-                modifier = Modifier.weight(1f).height(cardHeight),
+            Text(
+                text = "Set the mood",
+                style = MaterialTheme.typography.titleMedium,
+                color = ValenColors.Text2,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
             )
-            MoodTunerWidget(
-                moods = moods,
-                buildingId = buildingId,
-                onPick = onPickMood,
-                modifier = Modifier.weight(1f).height(cardHeight),
-            )
-            QuickStudioWidget(
-                soundLabel = soundLabel,
-                soundActive = soundActive,
-                onSound = onOpenSound,
-                onMix = onOpenMix,
-                onImport = onOpenImport,
-                modifier = Modifier.weight(1f).height(cardHeight),
-            )
+            if (!chrome.compact) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
+                    StudioPill(
+                        icon = Icons.Rounded.Tune,
+                        label = if (soundActive) soundLabel else "Sound",
+                        accent = soundActive,
+                        onClick = onOpenSound,
+                    )
+                    StudioPill(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "Smart mix",
+                        accent = false,
+                        onClick = onOpenMix,
+                    )
+                    StudioPill(
+                        icon = Icons.Rounded.LibraryAdd,
+                        label = "Import",
+                        accent = false,
+                        onClick = onOpenImport,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(Space.step2))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bleed(chrome.gutter)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = chrome.gutter),
+        ) {
+            moods.forEach { mood ->
+                val building = buildingId == mood.id
+                val rest = if (building) ValenColors.Container else ValenColors.Surface
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                    modifier = Modifier
+                        .height(44.dp)
+                        .tap(onClick = { onPickMood(mood) }, shape = Radii.pillShape, rest = rest)
+                        .border(1.dp, ValenColors.Hairline, Radii.pillShape)
+                        .padding(start = Space.step3, end = Space.step4),
+                ) {
+                    if (building) {
+                        LiquidWait(modifier = Modifier.size(16.dp))
+                    } else {
+                        Icon(
+                            imageVector = iconForKey(mood.iconKey),
+                            contentDescription = null,
+                            tint = ValenColors.Primary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Text(
+                        text = mood.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ValenColors.Text,
+                        maxLines = 1,
+                    )
+                    if (!chrome.compact) {
+                        Text(
+                            text = mood.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ValenColors.Text3,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (chrome.compact) {
+                StudioPill(
+                    icon = Icons.Rounded.Tune,
+                    label = if (soundActive) soundLabel else "Sound",
+                    accent = soundActive,
+                    onClick = onOpenSound,
+                    height = 44.dp,
+                )
+                StudioPill(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "Smart mix",
+                    accent = false,
+                    onClick = onOpenMix,
+                    height = 44.dp,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun LeadingHomeWidgetSlot(
-    showPulse: Boolean,
-    pulse: HomePulse?,
-    favouriteArtists: List<String>,
-    todayEpochDay: Long,
-    followedByService: Map<ProviderId, List<String>>,
-    connectedServices: Set<ProviderId>,
-    availableServices: List<ProviderId>,
-    loadingFollows: ProviderId?,
-    onOpenProfile: () -> Unit,
-    onToggleStarterArtist: (String) -> Unit,
-    onLoadFollows: (ProviderId) -> Unit,
-    onConnectService: (ProviderId) -> Unit,
-    onSearchArtists: suspend (String) -> List<String>,
-    modifier: Modifier = Modifier,
+private fun StudioPill(
+    icon: ImageVector,
+    label: String,
+    accent: Boolean,
+    onClick: () -> Unit,
+    height: Dp = 32.dp,
 ) {
-    val reduced = LocalReducedMotion.current
-    AnimatedContent(
-        targetState = showPulse && pulse != null,
-        transitionSpec = {
-            if (reduced) {
-                fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
-            } else {
-                (fadeIn(Motion.enter()) + scaleIn(Motion.enter(), initialScale = 0.96f)) togetherWith
-                    (fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.96f))
-            } using SizeTransform(clip = false) { _, _ -> Motion.liquid() }
-        },
-        label = "leadingHomeWidget",
-        modifier = modifier,
-    ) { pulseVisible ->
-        if (pulseVisible && pulse != null) {
-            ListeningPulseWidget(
-                pulse = pulse,
-                todayEpochDay = todayEpochDay,
-                onOpenProfile = onOpenProfile,
-                modifier = Modifier.fillMaxSize(),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step1 + 2.dp),
+        modifier = Modifier
+            .height(height)
+            .tap(
+                onClick = onClick,
+                shape = Radii.pillShape,
+                rest = if (accent) ValenColors.Container.copy(alpha = 0.7f) else ValenColors.Fill,
             )
-        } else {
-            TasteStarterWidget(
-                picked = favouriteArtists,
-                onToggle = onToggleStarterArtist,
-                followedByService = followedByService,
-                connectedServices = connectedServices,
-                availableServices = availableServices,
-                loadingFollows = loadingFollows,
-                onLoadFollows = onLoadFollows,
-                onConnectService = onConnectService,
-                onSearchArtists = onSearchArtists,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+            .padding(horizontal = Space.step3),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (accent) ValenColors.Primary else ValenColors.Text2,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (accent) ValenColors.Primary else ValenColors.Text2,
+            maxLines = 1,
+        )
     }
 }
 
-/** 7-day listening pulse with staggered paint bars, streak pill, and top artist note. */
+/**
+ * Compact 7-day listening pulse strip: single sleek Valen bar showing mini painted day bars,
+ * week total, streak pill, and top artist — opens Profile on tap without eating vertical space.
+ */
 @Composable
-fun ListeningPulseWidget(
+fun ListeningPulseRibbon(
     pulse: HomePulse,
     todayEpochDay: Long,
     onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val chrome = LocalChrome.current
     val reduced = LocalReducedMotion.current
     val grow = remember { Animatable(if (reduced) 1f else 0f) }
     LaunchedEffect(pulse.last7Days, reduced) {
@@ -1130,67 +1117,25 @@ fun ListeningPulseWidget(
     val pastBar = ValenColors.Container
     val emptyBar = ValenColors.FillStrong
     val maxDay = (pulse.last7Days.maxOrNull() ?: 0L).coerceAtLeast(1L)
-    val dayLetters = remember(todayEpochDay) {
-        // 1970-01-01 was a Thursday (index 3 in Mon=0..Sun=6).
-        val letters = arrayOf("M", "T", "W", "T", "F", "S", "S")
-        (6 downTo 0).map { offset ->
-            val dow = Math.floorMod(todayEpochDay - offset + 3L, 7L).toInt()
-            letters[dow]
-        }
-    }
 
-    Column(
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step4),
         modifier = modifier
-            .tap(onClick = onOpenProfile, shape = Radii.cardShape, rest = ValenColors.Surface)
-            .padding(Space.step4),
+            .fillMaxWidth()
+            .tap(onClick = onOpenProfile, shape = Radii.rowShape, rest = ValenColors.Surface.copy(alpha = 0.78f))
+            .border(1.dp, ValenColors.Hairline, Radii.rowShape)
+            .padding(horizontal = Space.step4, vertical = Space.step3),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "Your pulse",
-                style = MaterialTheme.typography.headlineSmall,
-                color = ValenColors.Text,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            if (pulse.streakDays >= 2) {
-                Text(
-                    text = "${pulse.streakDays}d streak",
-                    style = timeStyle().copy(color = ValenColors.OnContainer),
-                    modifier = Modifier
-                        .clip(Radii.pillShape)
-                        .background(ValenColors.Container)
-                        .padding(horizontal = Space.step2, vertical = 3.dp),
-                )
-            }
-        }
-        Spacer(Modifier.height(Space.step1))
-        Text(
-            text = if (pulse.weekMs >= 60_000L) listenedFor(pulse.weekMs) else "${pulse.totalPlays} plays",
-            style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
-            color = primary,
-            maxLines = 1,
-        )
-        Text(
-            text = pulse.topArtist?.let { "this week  ·  $it on top" } ?: "this week in Valen",
-            style = MaterialTheme.typography.bodySmall,
-            color = ValenColors.Text2,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.weight(1f))
         Canvas(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
+                .width(if (chrome.compact) 68.dp else 88.dp)
+                .height(28.dp),
         ) {
             val count = 7
-            val gap = 8.dp.toPx()
-            val slotW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(4f)
-            val barW = minOf(slotW, 14.dp.toPx())
-            val minH = 6.dp.toPx()
+            val gap = 4.dp.toPx()
+            val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(3f)
+            val minH = 4.dp.toPx()
             val p = grow.value
             val totalTime = Motion.PulseBarMs.toFloat()
             val stagger = Motion.PulseBarStaggerMs.toFloat()
@@ -1200,12 +1145,11 @@ fun ListeningPulseWidget(
                 val eased = Motion.Enter.transform(local)
                 val ratio = (pulse.last7Days.getOrElse(i) { 0L }.toFloat() / maxDay).coerceIn(0f, 1f)
                 val h = minH + (size.height - minH) * ratio * eased
-                val x = i * (slotW + gap) + (slotW - barW) / 2f
+                val x = i * (barW + gap)
                 val y = size.height - h
-                val isToday = i == count - 1
                 val color = when {
                     ratio <= 0f -> emptyBar
-                    isToday -> primary
+                    i == count - 1 -> primary
                     else -> pastBar
                 }
                 val r = barW / 2f
@@ -1217,27 +1161,52 @@ fun ListeningPulseWidget(
                 )
             }
         }
-        Spacer(Modifier.height(Space.step1))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            dayLetters.forEachIndexed { i, letter ->
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+            ) {
                 Text(
-                    text = letter,
-                    style = timeStyle(),
-                    color = if (i == 6) ValenColors.Text else ValenColors.Text3,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
+                    text = if (pulse.weekMs >= 60_000L) "${listenedFor(pulse.weekMs)} this week" else "${pulse.totalPlays} plays this week",
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    color = ValenColors.Text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (pulse.streakDays >= 2) {
+                    Text(
+                        text = "${pulse.streakDays}d streak",
+                        style = timeStyle().copy(color = ValenColors.OnContainer),
+                        modifier = Modifier
+                            .clip(Radii.pillShape)
+                            .background(ValenColors.Container)
+                            .padding(horizontal = Space.step2, vertical = 2.dp),
+                    )
+                }
+            }
+            pulse.topArtist?.let { top ->
+                Text(
+                    text = "$top on top  ·  Your week in Valen",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ValenColors.Text2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = "Open profile",
+            tint = ValenColors.Text3,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
 /**
- * Interactive taste builder card: live artist search across services, followed-account filters
- * for Spotify / YouTube Music / SoundCloud, and a vertically scrollable chip picker.
+ * Spacious, breathy interactive taste tuner panel: live artist search across services,
+ * followed-account filters for Spotify / YouTube Music / SoundCloud, and a natural flow of
+ * artist chips — never trapped inside a tiny 276dp box.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1253,6 +1222,7 @@ fun TasteStarterWidget(
     onConnectService: (ProviderId) -> Unit = {},
     onSearchArtists: suspend (String) -> List<String> = { emptyList() },
 ) {
+    val chrome = LocalChrome.current
     var query by remember { mutableStateOf("") }
     var remoteMatches by remember { mutableStateOf<List<String>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -1346,96 +1316,125 @@ fun TasteStarterWidget(
 
     Column(
         modifier = modifier
+            .fillMaxWidth()
             .clip(Radii.cardShape)
             .background(ValenColors.Surface)
-            .padding(Space.step4),
+            .border(1.dp, ValenColors.Hairline, Radii.cardShape)
+            .padding(Space.step5),
     ) {
-        Text(
-            text = "Tune your taste",
-            style = MaterialTheme.typography.headlineSmall,
-            color = ValenColors.Text,
-            maxLines = 1,
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = ValenColors.Text2,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(Space.step2))
-
         val searchBorder by animateColorAsState(
-            targetValue = if (searchFocused) ValenColors.Primary.copy(alpha = 0.55f) else Color.Transparent,
+            targetValue = if (searchFocused) ValenColors.Primary.copy(alpha = 0.55f) else ValenColors.Hairline,
             animationSpec = Motion.standard(),
             label = "tasteSearchBorder",
         )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.step2),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(34.dp)
-                .clip(Radii.pillShape)
-                .background(ValenColors.Fill)
-                .border(1.dp, searchBorder, Radii.pillShape)
-                .padding(horizontal = Space.step3),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                tint = if (searchFocused) ValenColors.Primary else ValenColors.Text3,
-                modifier = Modifier.size(16.dp),
-            )
-            Box(
-                contentAlignment = Alignment.CenterStart,
-                modifier = Modifier.weight(1f),
+        val searchField: @Composable (Modifier) -> Unit = { mod ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                modifier = mod
+                    .height(38.dp)
+                    .clip(Radii.pillShape)
+                    .background(ValenColors.Fill)
+                    .border(1.dp, searchBorder, Radii.pillShape)
+                    .padding(horizontal = Space.step3),
             ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Search artists...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ValenColors.Text3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = if (searchFocused) ValenColors.Primary else ValenColors.Text3,
+                    modifier = Modifier.size(16.dp),
+                )
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search artists...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ValenColors.Text3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        interactionSource = searchSource,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = ValenColors.Text),
+                        cursorBrush = SolidColor(ValenColors.Primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                        modifier = Modifier.fillMaxWidth().typing(),
                     )
                 }
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    interactionSource = searchSource,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = ValenColors.Text),
-                    cursorBrush = SolidColor(ValenColors.Primary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                    modifier = Modifier.fillMaxWidth().typing(),
-                )
-            }
-            if (searching) {
-                LiquidWait(modifier = Modifier.size(14.dp))
-            }
-            if (query.isNotEmpty()) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { query = "" }
-                        .semantics { contentDescription = "Clear artist search" },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = null,
-                        tint = ValenColors.Text2,
-                        modifier = Modifier.size(14.dp),
-                    )
+                if (searching) {
+                    LiquidWait(modifier = Modifier.size(14.dp))
+                }
+                if (query.isNotEmpty()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { query = "" }
+                            .semantics { contentDescription = "Clear artist search" },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = ValenColors.Text2,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
 
+        if (chrome.compact) {
+            Text(
+                text = "Tune your taste",
+                style = MaterialTheme.typography.headlineSmall,
+                color = ValenColors.Text,
+                maxLines = 1,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(Space.step3))
+            searchField(Modifier.fillMaxWidth())
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.step4),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tune your taste",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = ValenColors.Text,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ValenColors.Text2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                searchField(Modifier.width(260.dp))
+            }
+        }
+
         if (availableServices.isNotEmpty()) {
-            Spacer(Modifier.height(Space.step2))
+            Spacer(Modifier.height(Space.step3))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(Space.step2),
                 modifier = Modifier
@@ -1471,54 +1470,30 @@ fun TasteStarterWidget(
             }
         }
 
-        Spacer(Modifier.height(Space.step2))
-        val thumbColor = ValenColors.Text3.copy(alpha = 0.45f)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .drawWithContent {
-                    drawContent()
-                    val max = listScroll.maxValue
-                    if (displayed.isNotEmpty() && max > 0) {
-                        val viewport = size.height
-                        val total = viewport + max
-                        val thumbH = (viewport * (viewport / total)).coerceAtLeast(24.dp.toPx()).coerceAtMost(viewport)
-                        val frac = (listScroll.value.toFloat() / max.toFloat()).coerceIn(0f, 1f)
-                        val topY = frac * (viewport - thumbH)
-                        val thumbW = 3.dp.toPx()
-                        drawRoundRect(
-                            color = thumbColor,
-                            topLeft = Offset(size.width - thumbW, topY),
-                            size = Size(thumbW, thumbH),
-                            cornerRadius = CornerRadius(thumbW / 2f, thumbW / 2f),
-                        )
-                    }
+        Spacer(Modifier.height(Space.step3))
+        if (displayed.isEmpty()) {
+            Text(
+                text = when {
+                    searching || serviceLoading -> "Fetching artists..."
+                    activeService != null -> "No followed artists found on ${activeService.short}."
+                    else -> "Try another artist name."
                 },
-        ) {
-            if (displayed.isEmpty()) {
-                Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier.fillMaxSize().padding(vertical = Space.step2),
-                ) {
-                    Text(
-                        text = when {
-                            searching || serviceLoading -> "Fetching artists..."
-                            activeService != null -> "No followed artists found on ${activeService.short}."
-                            else -> "Try another artist name."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ValenColors.Text3,
-                    )
-                }
-            } else {
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text3,
+                modifier = Modifier.padding(vertical = Space.step2),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = if (chrome.compact) 168.dp else 188.dp),
+            ) {
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(Space.step1),
-                    verticalArrangement = Arrangement.spacedBy(Space.step1),
+                    horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                    verticalArrangement = Arrangement.spacedBy(Space.step2),
                     modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(listScroll)
-                        .padding(end = Space.step2),
+                        .fillMaxWidth()
+                        .verticalScroll(listScroll),
                 ) {
                     displayed.forEach { artist ->
                         val selected = Taste.artistKey(artist) in pickedKeys
@@ -1820,7 +1795,7 @@ private fun StudioRow(
     }
 }
 
-/** "Made for you" shelf of Daily Mixes, Discovery Mix, and Time-of-Day Mix. */
+/** Clean, editorial Daily Mix card: unobstructed artwork, subtle corner index stamp, crisp caption. */
 @Composable
 fun DailyMixShelf(
     mixes: List<HomeMixRecipe>,
@@ -1830,7 +1805,7 @@ fun DailyMixShelf(
 ) {
     if (mixes.isEmpty()) return
     val chrome = LocalChrome.current
-    val cardSize = if (chrome.compact) 156.dp else 184.dp
+    val cardSize = if (chrome.compact) 152.dp else 176.dp
     Column(modifier = modifier.fillMaxWidth()) {
         SectionHeader(title = "Made for you")
         Spacer(Modifier.height(Space.step2))
@@ -1873,80 +1848,43 @@ private fun DailyMixCard(
             modifier = Modifier
                 .size(size)
                 .clip(Radii.cardShape)
-                .background(ValenColors.Container),
+                .background(ValenColors.Container)
+                .border(1.dp, ValenColors.Hairline, Radii.cardShape),
         ) {
             MixThumbnail(recipe = recipe, size = size)
-            // Dark scrim at bottom edge so the street-layer stamp reads over any cover.
-            Spacer(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(size * 0.42f)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.86f),
-                        ),
-                    ),
-            )
-            // Street-layer stamp at bottom edge + Primary accent stripe.
-            Column(
+            // Subtle top-left corner stamp instead of heavy bottom scrim + neon bar.
+            val badge = recipe.number
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth(),
+                    .align(Alignment.TopStart)
+                    .padding(Space.step2)
+                    .clip(Radii.pillShape)
+                    .background(ValenColors.CoverScrim)
+                    .padding(horizontal = Space.step2, vertical = 3.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Space.step3, vertical = Space.step2),
-                ) {
+                if (badge != null) {
                     Text(
-                        text = when (recipe.kind) {
-                            HomeMixKind.Daily -> "Daily mix"
-                            HomeMixKind.Discovery -> "Discovery"
-                            HomeMixKind.TimeOfDay -> recipe.title
-                            else -> recipe.title
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = ValenColors.Text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        text = badge,
+                        style = timeStyle().copy(color = ValenColors.Primary),
                     )
-                    val badge = recipe.number
-                    if (badge != null) {
-                        Text(
-                            text = badge,
-                            style = timeStyle().copy(color = ValenColors.OnPrimary),
-                            modifier = Modifier
-                                .clip(Radii.pillShape)
-                                .background(ValenColors.Primary)
-                                .padding(horizontal = Space.step2, vertical = 2.dp),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (recipe.kind == HomeMixKind.Discovery) Icons.Rounded.AutoAwesome else Icons.Rounded.NightsStay,
-                            contentDescription = null,
-                            tint = ValenColors.Primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                } else {
+                    Icon(
+                        imageVector = if (recipe.kind == HomeMixKind.Discovery) Icons.Rounded.AutoAwesome else Icons.Rounded.NightsStay,
+                        contentDescription = null,
+                        tint = ValenColors.Primary,
+                        modifier = Modifier.size(13.dp),
+                    )
                 }
-                Spacer(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(ValenColors.Primary),
-                )
             }
             if (building) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
+                        .align(Alignment.BottomEnd)
                         .padding(Space.step2)
-                        .size(30.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(ValenColors.CoverScrim),
                 ) {
@@ -1974,7 +1912,7 @@ private fun DailyMixCard(
     }
 }
 
-/** "Mixes for you": tall editorial artist mix posters with full-bleed backdrop, pasted cover, and play button. */
+/** "Mixes for you": sleek horizontal Valen editorial mix slips (no bloated double-artwork posters). */
 @Composable
 fun FeaturedMixShelf(
     mixes: List<HomeMixRecipe>,
@@ -1984,13 +1922,13 @@ fun FeaturedMixShelf(
 ) {
     if (mixes.isEmpty()) return
     val chrome = LocalChrome.current
-    val width = if (chrome.compact) 256.dp else 300.dp
-    val height = if (chrome.compact) 284.dp else 332.dp
+    val width = if (chrome.compact) 280.dp else 324.dp
+    val height = if (chrome.compact) 116.dp else 128.dp
     Column(modifier = modifier.fillMaxWidth()) {
         SectionHeader(title = "Mixes for you")
         Spacer(Modifier.height(Space.step2))
         HorizontalShelf(
-            arrowCenterY = null,
+            arrowCenterY = height / 2,
             label = "Mixes for you",
         ) {
             items(mixes, key = { it.id }) { recipe ->
@@ -2016,120 +1954,96 @@ private fun FeaturedMixPoster(
 ) {
     val source = rememberInteraction()
     val coverUrl = recipe.artworkUrls.firstOrNull()
-    Box(
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .size(width = width, height = height)
             .cardTransform(seed = recipe.id.hashCode(), source = source)
             .tap(onClick = onClick, shape = Radii.cardShape, source = source, rest = ValenColors.Surface)
             .border(1.dp, ValenColors.Hairline, Radii.cardShape),
     ) {
-        if (coverUrl != null) {
-            Artwork(
-                url = coverUrl,
-                shape = RectangleShape,
-                decodeSize = width,
-                iconSize = 48.dp,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize().background(ValenColors.Container),
-            ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(height)
+                .background(ValenColors.Container),
+        ) {
+            if (coverUrl != null) {
+                Artwork(
+                    url = coverUrl,
+                    shape = RectangleShape,
+                    decodeSize = height,
+                    iconSize = 32.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
                 Tag(
-                    ink = ValenColors.Primary.copy(alpha = 0.28f),
-                    mist = ValenColors.Primary.copy(alpha = 0.16f),
+                    ink = ValenColors.Primary.copy(alpha = 0.65f),
+                    mist = ValenColors.Primary.copy(alpha = 0.2f),
                     initial = true,
                     animate = false,
-                    modifier = Modifier.width(width * 0.56f),
+                    modifier = Modifier.width(height * 0.48f),
                 )
             }
         }
-        // Multi-stop dark scrim (no blur shader) for crisp white typography over any cover.
-        Spacer(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to ValenColors.Background.copy(alpha = 0.42f),
-                        0.38f to ValenColors.Background.copy(alpha = 0.60f),
-                        0.72f to ValenColors.Background.copy(alpha = 0.84f),
-                        1f to ValenColors.Background.copy(alpha = 0.96f),
-                    ),
-                ),
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.step3),
+        Column(
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .fillMaxWidth()
-                .padding(Space.step4),
-        ) {
-            Artwork(
-                url = coverUrl,
-                shape = Radii.coverShape,
-                decodeSize = 52.dp,
-                iconSize = 20.dp,
-                modifier = Modifier
-                    .size(52.dp)
-                    .graphicsLayer { rotationZ = -2.2f },
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = recipe.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = ValenColors.Text,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "Valen mix",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ValenColors.Text2,
-                    maxLines = 1,
-                )
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(Space.step3),
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(Space.step4),
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(horizontal = Space.step4, vertical = Space.step3),
         ) {
             Text(
+                text = "Valen mix",
+                style = MaterialTheme.typography.labelSmall,
+                color = ValenColors.Primary,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = recipe.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = ValenColors.Text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
                 text = recipe.subtitle,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = ValenColors.Text2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(ValenColors.Primary),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                if (building) {
-                    LiquidWait(modifier = Modifier.size(20.dp))
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play ${recipe.title}",
-                        tint = ValenColors.OnPrimary,
-                        modifier = Modifier.size(24.dp),
-                    )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(ValenColors.Primary),
+                ) {
+                    if (building) {
+                        LiquidWait(modifier = Modifier.size(16.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Play ${recipe.title}",
+                            tint = ValenColors.OnPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** "More like {Artist}" shelf with the artist's circular portrait leading into the section header. */
+/** "More like {Artist}" shelf with circular portrait, optional artist-spin button, and play actions. */
 @Composable
 fun MoreLikeSection(
     artist: String,
@@ -2138,6 +2052,9 @@ fun MoreLikeSection(
     onOpenArtist: () -> Unit,
     onPlay: (Track) -> Unit,
     modifier: Modifier = Modifier,
+    onSpin: (() -> Unit)? = null,
+    spinning: Boolean = false,
+    onShuffle: (() -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) return
     val chrome = LocalChrome.current
@@ -2145,40 +2062,86 @@ fun MoreLikeSection(
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.step3),
-            modifier = Modifier
-                .tap(onClick = onOpenArtist, shape = Radii.pillShape)
-                .padding(end = Space.step2, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Artwork(
-                url = avatar,
-                shape = CircleShape,
-                decodeSize = 36.dp,
-                iconSize = 16.dp,
-                modifier = Modifier.size(36.dp),
-            )
-            Column {
-                Text(
-                    text = "More like",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ValenColors.Text2,
-                    maxLines = 1,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .tap(onClick = onOpenArtist, shape = Radii.pillShape)
+                    .padding(end = Space.step2, top = 4.dp, bottom = 4.dp),
+            ) {
+                Artwork(
+                    url = avatar,
+                    shape = CircleShape,
+                    decodeSize = 36.dp,
+                    iconSize = 16.dp,
+                    modifier = Modifier.size(36.dp),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Column {
                     Text(
-                        text = artist,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = ValenColors.Text,
+                        text = "More like",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ValenColors.Text2,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = ValenColors.Text3,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = artist,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = ValenColors.Text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = ValenColors.Text3,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
+            }
+            Spacer(Modifier.weight(1f))
+            if (onSpin != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.step1),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .tap(onClick = onSpin, shape = Radii.pillShape, rest = ValenColors.Fill)
+                        .padding(horizontal = Space.step3),
+                ) {
+                    if (spinning) {
+                        LiquidWait(modifier = Modifier.size(14.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Try another artist",
+                            tint = ValenColors.Text2,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    if (!chrome.compact) {
+                        Text(
+                            text = "Another artist",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ValenColors.Text2,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (onShuffle != null) {
+                IconTap(
+                    icon = Icons.Rounded.Shuffle,
+                    label = "Shuffle more like $artist",
+                    onClick = onShuffle,
+                    tint = ValenColors.Text3,
+                    iconSize = 18.dp,
+                    size = 38.dp,
+                )
             }
         }
         Spacer(Modifier.height(Space.step2))
@@ -2282,33 +2245,32 @@ private fun GenreSticker(
 ) {
     val source = rememberInteraction()
     val rest = if (building) ValenColors.Container else ValenColors.Surface
+    val wash = ValenColors.Container.copy(alpha = 0.42f)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.step3),
         modifier = modifier
-            .height(68.dp)
+            .height(62.dp)
             .cardTransform(seed = genre.name.hashCode(), source = source)
             .tap(onClick = onClick, shape = Radii.rowShape, source = source, rest = rest)
-            .border(1.dp, ValenColors.Hairline, Radii.rowShape)
-            .padding(horizontal = Space.step3),
+            .background(
+                Brush.horizontalGradient(
+                    0f to wash,
+                    0.55f to Color.Transparent,
+                ),
+                Radii.rowShape,
+            )
+            .padding(horizontal = Space.step4),
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(ValenColors.Container),
-        ) {
-            if (building) {
-                LiquidWait(modifier = Modifier.size(18.dp))
-            } else {
-                Icon(
-                    imageVector = iconForKey(genre.iconKey),
-                    contentDescription = null,
-                    tint = ValenColors.Primary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+        if (building) {
+            LiquidWait(modifier = Modifier.size(18.dp))
+        } else {
+            Icon(
+                imageVector = iconForKey(genre.iconKey),
+                contentDescription = null,
+                tint = ValenColors.Primary,
+                modifier = Modifier.size(20.dp),
+            )
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(

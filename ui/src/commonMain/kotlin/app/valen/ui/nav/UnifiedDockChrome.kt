@@ -2,6 +2,7 @@
 package app.valen.ui.nav
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,6 +29,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -47,6 +49,7 @@ import app.valen.ui.components.pressScale
 import app.valen.ui.components.rememberInteraction
 import app.valen.ui.components.tap
 import app.valen.ui.theme.Layout
+import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
@@ -69,14 +72,23 @@ internal fun UnifiedDockChrome(
     onStage: Boolean,
     playerContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    alignEnd: Boolean = false,
 ) {
+    val reduced = LocalReducedMotion.current
     val playlistOpen = model.current == Route.Playlists && model.activePlaylistKey != null
     val activeId = barActiveIdOf(model.current, playlistOpen, crateOpen = crate.open)
     var replay by remember { mutableIntStateOf(0) }
     val tagSource = rememberInteraction()
+    // Glides smoothly to the right when paired with the Room TV scene so it never clashes with the
+    // centered CRT desk transport & seek bar.
+    val horizontalBias by animateFloatAsState(
+        targetValue = if (alignEnd) 1f else 0f,
+        animationSpec = if (reduced) Motion.fade() else Motion.liquid(),
+        label = "unifiedDockHorizontalBias",
+    )
 
     Box(
-        contentAlignment = Alignment.BottomCenter,
+        contentAlignment = BiasAlignment(horizontalBias, 1f),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = Layout.chromeInset, vertical = Space.step4),

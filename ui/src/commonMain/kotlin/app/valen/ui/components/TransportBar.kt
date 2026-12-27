@@ -179,13 +179,21 @@ fun PlayToggle(
     size: Dp = max(Layout.hitTarget, iconSize + 16.dp),
 ) {
     val reduced = LocalReducedMotion.current
+    val haptics = app.valen.ui.util.LocalHaptics.current
     val source = rememberInteraction()
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
             .pressScale(source)
-            .tap(onClick = onToggle, shape = CircleShape, source = source),
+            .tap(
+                onClick = {
+                    haptics.play(app.valen.ui.util.HapticCue.GlassSnap)
+                    onToggle()
+                },
+                shape = CircleShape,
+                source = source,
+            ),
     ) {
         AnimatedContent(
             targetState = isPlaying,
@@ -232,6 +240,7 @@ internal fun SkipTap(
     onSpeedHold: ((Float?) -> Unit)? = null,
 ) {
     val reduced = LocalReducedMotion.current
+    val haptics = app.valen.ui.util.LocalHaptics.current
     val source = rememberInteraction()
     val kick = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
@@ -244,6 +253,7 @@ internal fun SkipTap(
             .pressScale(source)
             .tap(
                 onClick = {
+                    haptics.play(app.valen.ui.util.HapticCue.PaperSlap)
                     onClick()
                     if (!reduced) {
                         scope.launch {
@@ -254,6 +264,7 @@ internal fun SkipTap(
                 },
                 onLongClick = if (onSpeedHold != null) {
                     {
+                        haptics.play(app.valen.ui.util.HapticCue.PaperLift)
                         val speed = if (forward) 2f else 0.5f
                         heldSpeed = speed
                         onSpeedHold(speed)

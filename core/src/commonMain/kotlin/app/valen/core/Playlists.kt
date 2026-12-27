@@ -142,7 +142,7 @@ class PlaylistStore private constructor(
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
-        prettyPrint = true
+        prettyPrint = false
         coerceInputValues = true
     }
 
@@ -191,6 +191,14 @@ class PlaylistStore private constructor(
  * re-import of the same source playlist replaces that entry (same id, same place in the list) —
  * importing twice must not leave two copies of the same list.
  */
+/** Local playlist mutation emitted by [PlaylistLibrary] for Wi-Fi Sync change tracking. */
+sealed interface PlaylistMutation {
+    data class Upserted(val playlist: Playlist) : PlaylistMutation
+    data class Removed(val id: String, val sourceKey: String?) : PlaylistMutation
+    data class LikedChanged(val track: Track, val liked: Boolean) : PlaylistMutation
+    data object Cleared : PlaylistMutation
+}
+
 class PlaylistLibrary(
     private val store: PlaylistStore,
     private val clock: () -> Long = { 0L },
@@ -199,6 +207,13 @@ class PlaylistLibrary(
 
     private val _playlists = MutableStateFlow(store.load())
     val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
+
+    /**
+     * Optional observer notified on local user mutations (never on [replaceSynced] or [setOffline]),
+     * so Wi-Fi Sync records exact per-playlist timestamps, tombstones, and Liked Songs edits.
+     */
+    @Volatile
+    var onLocalMutation: ((PlaylistMutation) -> Unit)? = null
 
     fun get(id: String): Playlist? = _playlists.value.firstOrNull { it.id == id }
 
@@ -239,6 +254,7 @@ class PlaylistLibrary(
         val next = if (existing == null) current + playlist else current.map { if (it.id == existing.id) playlist else it }
         _playlists.value = next
         store.save(next)
+        runCatching { onLocalMutation?.invoke(PlaylistMutation.Upserted(playlist)) }
         playlist
     }
 
@@ -246,15 +262,20 @@ class PlaylistLibrary(
     suspend fun clear() = mutex.withLock {
         _playlists.value = emptyList()
         store.save(emptyList())
+        runCatching { onLocalMutation?.invoke(PlaylistMutation.Cleared) }
     }
 
     suspend fun remove(id: String): Boolean = mutex.withLock {
+        val removedItem = _playlists.value.firstOrNull { it.id == id }
         val next = _playlists.value.filterNot { it.id == id }
         if (next.size == _playlists.value.size) {
             false
         } else {
             _playlists.value = next
             store.save(next)
+            if (removedItem != null && !removedItem.isOffline) {
+                runCatching { onLocalMutation?.invoke(PlaylistMutation.Removed(id, removedItem.source?.key)) }
+            }
             true
         }
     }
@@ -262,39 +283,41 @@ class PlaylistLibrary(
     suspend fun rename(id: String, name: String): Boolean = mutex.withLock {
         val clean = name.trim()
         if (clean.isEmpty()) return@withLock false
-        var changed = false
+        var updated: Playlist? = null
         val next = _playlists.value.map {
             if (it.id == id && it.name != clean) {
-                changed = true
-                it.copy(name = clean, renamed = it.isSourced)
+                it.copy(name = clean, renamed = it.isSourced).also { u -> updated = u }
             } else {
                 it
             }
         }
-        if (changed) {
+        if (updated != null) {
+            val saved = updated
             _playlists.value = next
             store.save(next)
+            runCatching { onLocalMutation?.invoke(PlaylistMutation.Upserted(saved)) }
         }
-        changed
+        updated != null
     }
 
     /** Sets or clears a playlist's cover image; [custom] pins it across source refreshes. */
     suspend fun setCover(id: String, artworkUrl: String?, custom: Boolean = artworkUrl != null): Boolean = mutex.withLock {
         val clean = artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
-        var changed = false
+        var updated: Playlist? = null
         val next = _playlists.value.map {
             if (it.id == id && (it.artworkUrl != clean || it.customArtwork != custom)) {
-                changed = true
-                it.copy(artworkUrl = clean, customArtwork = custom)
+                it.copy(artworkUrl = clean, customArtwork = custom).also { u -> updated = u }
             } else {
                 it
             }
         }
-        if (changed) {
+        if (updated != null) {
+            val saved = updated
             _playlists.value = next
             store.save(next)
+            runCatching { onLocalMutation?.invoke(PlaylistMutation.Upserted(saved)) }
         }
-        changed
+        updated != null
     }
 
     /** A new empty list of the person's own, at the end of the library. */
@@ -325,6 +348,9 @@ class PlaylistLibrary(
         }
         _playlists.value = next
         store.save(next)
+        next.firstOrNull { it.id == id }?.let { updated ->
+            runCatching { onLocalMutation?.invoke(PlaylistMutation.Upserted(updated)) }
+        }
         fresh.size
     }
 
@@ -332,6 +358,7 @@ class PlaylistLibrary(
     suspend fun removeTrack(id: String, key: String): Boolean = mutex.withLock {
         val current = _playlists.value
         val list = current.firstOrNull { it.id == id } ?: return@withLock false
+        val removedTrack = list.tracks.firstOrNull { it.key == key }
         val kept = list.tracks.filterNot { it.key == key }
         if (kept.size == list.tracks.size) return@withLock false
         val next = when {
@@ -350,6 +377,13 @@ class PlaylistLibrary(
         }
         _playlists.value = next
         store.save(next)
+        if (list.isLiked && removedTrack != null) {
+            runCatching { onLocalMutation?.invoke(PlaylistMutation.LikedChanged(removedTrack, liked = false)) }
+        } else {
+            next.firstOrNull { it.id == id }?.let { updated ->
+                runCatching { onLocalMutation?.invoke(PlaylistMutation.Upserted(updated)) }
+            }
+        }
         true
     }
 
@@ -383,8 +417,56 @@ class PlaylistLibrary(
         }
         _playlists.value = next
         store.save(next)
+        runCatching { onLocalMutation?.invoke(PlaylistMutation.LikedChanged(track, liked = nowLiked)) }
         nowLiked
     }
+
+    /**
+     * Replaces all synced playlists with a merged list from Wi-Fi Sync, preserving this device's
+     * local [OFFLINE_PLAYLIST_ID], local-folder playlists (`source?.provider == ProviderId.LOCAL`),
+     * and any device-local tracks inside Liked songs untouched, without firing [onLocalMutation].
+     */
+    suspend fun replaceSynced(synced: List<Playlist>) = mutex.withLock {
+        val current = _playlists.value
+        val offline = current.firstOrNull { it.isOffline }
+        val localOnlyPlaylists = current.filter { !it.isOffline && !it.isLiked && it.isLocalOnly() }
+        val localLikedTracks = current.firstOrNull { it.isLiked }?.tracks?.filter { it.provider == ProviderId.LOCAL }.orEmpty()
+
+        val clean = synced.filterNot { it.isOffline || it.isLocalOnly() }.toMutableList()
+        if (localLikedTracks.isNotEmpty()) {
+            val likedIdx = clean.indexOfFirst { it.isLiked }
+            if (likedIdx >= 0) {
+                val existing = clean[likedIdx]
+                val seen = existing.tracks.mapTo(HashSet()) { it.key }
+                clean[likedIdx] = existing.copy(tracks = existing.tracks + localLikedTracks.filter { seen.add(it.key) })
+            } else {
+                val prevLiked = current.firstOrNull { it.isLiked }
+                clean.add(
+                    0,
+                    Playlist(
+                        id = LIKED_PLAYLIST_ID,
+                        name = LIKED_PLAYLIST_NAME,
+                        tracks = localLikedTracks,
+                        addedAt = prevLiked?.addedAt ?: clock(),
+                    ),
+                )
+            }
+        }
+        val keptIds = clean.mapTo(HashSet()) { it.id }
+        val withLocalLists = clean + localOnlyPlaylists.filter { it.id !in keptIds }
+        val next = if (offline == null) {
+            withLocalLists
+        } else {
+            val at = withLocalLists.indexOfFirst { it.isLiked } + 1
+            withLocalLists.take(at) + offline + withLocalLists.drop(at)
+        }
+        if (next == current) return@withLock
+        _playlists.value = next
+        store.save(next)
+    }
+
+    private fun Playlist.isLocalOnly(): Boolean =
+        source?.provider == ProviderId.LOCAL || (tracks.isNotEmpty() && tracks.all { it.provider == ProviderId.LOCAL })
 
     /**
      * Sets "Offline" to [tracks]: made after Liked songs when it first has a song, left alone when

@@ -250,6 +250,7 @@ fun Sidebar(
     playlists: List<SidebarPlaylist> = emptyList(),
     activePlaylistKey: String? = null,
     onOpenPlaylist: (SidebarPlaylist) -> Unit = {},
+    syncSlot: (@Composable () -> Unit)? = null,
 ) {
     val reduced = LocalReducedMotion.current
     val density = LocalDensity.current
@@ -579,6 +580,10 @@ fun Sidebar(
                 )
                 Spacer(Modifier.height(Space.step1))
                 PrivateModeEye(checked = privateMode, onChange = onPrivateMode)
+                syncSlot?.let {
+                    Spacer(Modifier.height(Space.step1))
+                    it()
+                }
                 Spacer(Modifier.height(Space.step1))
                 SidebarItem(
                     route = Route.Settings,
@@ -599,13 +604,21 @@ fun Sidebar(
                     geometry = geometry,
                 )
                 Spacer(Modifier.height(Space.step1))
-                SidebarItem(
-                    route = Route.Settings,
-                    selected = current == Route.Settings,
-                    condensed = false,
-                    onClick = { onNavigate(Route.Settings) },
-                    modifier = Modifier.onGloballyPositioned { geometry.register(SidebarSlot.Place(Route.Settings), it.boundsInRoot()) },
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SidebarItem(
+                        route = Route.Settings,
+                        selected = current == Route.Settings,
+                        condensed = false,
+                        onClick = { onNavigate(Route.Settings) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .onGloballyPositioned { geometry.register(SidebarSlot.Place(Route.Settings), it.boundsInRoot()) },
+                    )
+                    syncSlot?.invoke()
+                }
             }
         }
     }

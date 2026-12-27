@@ -33,9 +33,14 @@ actual fun rememberGyroTilt(enabled: Boolean): GyroTiltState {
         var basePitch = 0f
         var baseRoll = 0f
         var hasBase = false
+        var lastEmitNs = 0L
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
+                // Cap gyro updates to ~30 Hz and smooth in-place so graphicsLayer parallax stays
+                // fluid without hammering Compose snapshots or needing Compose-side animations.
+                if (event.timestamp - lastEmitNs < 30_000_000L) return
+                lastEmitNs = event.timestamp
                 SensorManager.getRotationMatrixFromVector(rot, event.values)
                 SensorManager.getOrientation(rot, ori)
                 val pitch = ori[1]
@@ -46,13 +51,15 @@ actual fun rememberGyroTilt(enabled: Boolean): GyroTiltState {
                     hasBase = true
                 } else {
                     // Gently auto-recenter baseline so held angles relax back to neutral.
-                    basePitch += (pitch - basePitch) * 0.02f
-                    baseRoll += (roll - baseRoll) * 0.02f
+                    basePitch += (pitch - basePitch) * 0.03f
+                    baseRoll += (roll - baseRoll) * 0.03f
                 }
                 val dx = ((roll - baseRoll) / 0.35f).coerceIn(-1f, 1f)
                 val dy = ((pitch - basePitch) / 0.35f).coerceIn(-1f, 1f)
-                if (abs(dx - state.xState.floatValue) > 0.004f) state.xState.floatValue = dx
-                if (abs(dy - state.yState.floatValue) > 0.004f) state.yState.floatValue = dy
+                val nextX = state.xState.floatValue + (dx - state.xState.floatValue) * 0.25f
+                val nextY = state.yState.floatValue + (dy - state.yState.floatValue) * 0.25f
+                if (abs(nextX - state.xState.floatValue) > 0.008f) state.xState.floatValue = nextX
+                if (abs(nextY - state.yState.floatValue) > 0.008f) state.yState.floatValue = nextY
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}

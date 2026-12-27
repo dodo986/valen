@@ -158,6 +158,13 @@ proprietary Chrome/Widevine binaries requires appropriate authorization from Goo
 - Inter — SIL Open Font License 1.1.
 - Material Symbols Rounded — Apache License 2.0.
 
+## Wi-Fi Sync & QR scanner dependencies
+
+- ZXing Core (`com.google.zxing:core`) — Apache License 2.0. Used on Android for offline camera QR
+  decoding inside the built-in Wi-Fi Sync scanner (no Google Play Services dependency).
+- AndroidX CameraX (`androidx.camera:camera-*`) — Apache License 2.0. Used on Android for the
+  built-in Wi-Fi Sync QR viewfinder.
+
 ## Mochy Music
 
 Selected subsystems, playback optimizations, and UI patterns were adapted or ported from

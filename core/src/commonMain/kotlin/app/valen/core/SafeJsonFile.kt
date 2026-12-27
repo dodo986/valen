@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference
  * for Windows. Reads fall back to `.bak` and `.tmp` before returning [default] and quarantine
  * unreadable files instead of silently letting the next save overwrite `.bak`.
  *
- * Uses Java 8 / Android API 29+ file calls only (`File`, `FileOutputStream`, `Files.move`).
+ * Uses Java 8 / Android API 26+ file calls only (`File`, `FileOutputStream`, `Files.move`).
  */
 class SafeJsonFile(
     val file: File,
@@ -111,9 +111,23 @@ class SafeJsonFile(
             if (keepBackup && !primaryWasCorrupt && file.isFile && file.length() > 0L) {
                 val bakTmp = File(parent, "${file.name}.bak.tmp")
                 try {
-                    val prevBytes = file.readBytes()
-                    writeSync(bakTmp, prevBytes)
-                    applyOwnerFilePerms(bakTmp)
+                    // Prefer a zero-copy hard link on POSIX desktop filesystems so backup rotation
+                    // does not read, duplicate, and double-fsync the previous file on every save.
+                    // Skip link(2) on Android where SELinux denies untrusted_app hard links.
+                    runCatching { bakTmp.delete() }
+                    val linked = if (!IS_ANDROID) {
+                        runCatching {
+                            Files.createLink(bakTmp.toPath(), file.toPath())
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                    if (!linked) {
+                        val prevBytes = file.readBytes()
+                        writeSync(bakTmp, prevBytes)
+                        applyOwnerFilePerms(bakTmp)
+                    }
                     moveReplacing(bakTmp.toPath(), backup.toPath())
                     applyOwnerFilePerms(backup)
                 } catch (t: Throwable) {
@@ -210,6 +224,9 @@ class SafeJsonFile(
 
     companion object {
         private const val MAX_QUARANTINE = 3
+        private val IS_ANDROID: Boolean =
+            System.getProperty("java.vendor")?.contains("Android", ignoreCase = true) == true ||
+                System.getProperty("java.vm.name")?.contains("Dalvik", ignoreCase = true) == true
 
         fun moveReplacing(source: Path, target: Path) {
             for (attempt in 0 until 5) {
@@ -274,6 +291,10 @@ class AsyncJsonWriter(private val file: SafeJsonFile) {
     }
 
     private companion object {
-        val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+        val ioScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.IO.limitedParallelism(1) + kotlinx.coroutines.CoroutineExceptionHandler { _, err ->
+                System.err.println("valen: async json save error: ${err.message}")
+            },
+        )
     }
 }

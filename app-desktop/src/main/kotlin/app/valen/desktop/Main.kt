@@ -40,6 +40,7 @@ import app.valen.core.SettingsStore
 import app.valen.core.Track
 import app.valen.core.distinctRecordings
 import app.valen.host.desktop.ChromeLauncher
+import app.valen.host.desktop.DesktopAwake
 import app.valen.host.desktop.DesktopHosts
 import app.valen.host.desktop.DiscordPresence
 import app.valen.host.desktop.MprisService
@@ -53,6 +54,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -71,6 +74,10 @@ import kotlin.system.exitProcess
  * The command line is for development and the screenshot pass only (see [Cli]).
  */
 fun main(args: Array<String>) {
+    if (args.contains(MINI_PLAYER_FLAG) || System.getenv(ENV_MINI_MODE) == "1") {
+        runMiniPlayerProcess()
+        return
+    }
     val cli = try {
         Cli.parse(args)
     } catch (e: IllegalArgumentException) {
@@ -100,6 +107,7 @@ private fun appIconStream(): java.io.InputStream? =
 /** The normal app: a window, the services, MPRIS. */
 private fun windowRun(cli: Cli) {
     X11WindowSizing.prepareBeforeWindow()
+    DesktopWindowBackground.installDefaults()
     // The dock and overview find Valen's entry and icon in the user's XDG folders when the
     // running copy is an AppImage or app image the desktop never integrated. A .deb installs
     // its own, so nothing is written there.
@@ -141,6 +149,9 @@ private fun windowRun(cli: Cli) {
         val closed = remember { AtomicBoolean(false) }
         var tray: DesktopTray? by remember { mutableStateOf(null) }
         var visible by remember { mutableStateOf(true) }
+        var miniPlayerOpen by remember { mutableStateOf(false) }
+        val miniHostRef = remember { AtomicReference<MiniPlayerProcessHost?>(null) }
+        val restoreMainWindow = remember { AtomicReference<() -> Unit> {} }
         var pendingPlay by remember { mutableStateOf<String?>(null) }
         // The window and tray carry the same icon the packages install (`valen.png`).
         val windowIcon = remember {
@@ -154,6 +165,8 @@ private fun windowRun(cli: Cli) {
             // Stop accepting IPC activations immediately while keeping the OS lock held until
             // teardown finishes, so a rapid relaunch waits cleanly for this copy to exit.
             SingleInstance.beginShutdown()
+            miniHostRef.getAndSet(null)?.close()
+            miniPlayerOpen = false
             saveWindowBounds(boundsFile, windowState)
             tray?.close()
             tray = null
@@ -167,6 +180,8 @@ private fun windowRun(cli: Cli) {
             boot?.coordinator?.flushSettings()
             boot?.mpris?.close()
             boot?.media?.close()
+            boot?.awake?.close()
+            boot?.sync?.close()
             hosts.close()
             runCatching { http.dispatcher.executorService.shutdown() }
             runCatching { http.connectionPool.evictAll() }
@@ -186,6 +201,12 @@ private fun windowRun(cli: Cli) {
             val built = buildProvidersOrNothing(hosts, scope, http)
             status = "Starting the player…"
             val presence = DiscordPresence(scope)
+            val sync = app.valen.sync.WifiSyncEngine(
+                localPlatform = app.valen.core.SyncPlatform.DESKTOP,
+                storeFile = PlatformDirs.data.resolve("sync.json").toFile(),
+                profileDir = PlatformDirs.data.resolve("profile").toFile(),
+                scope = scope,
+            )
             val coordinator = PlaybackCoordinator(
                 built.providers, scope, settings,
                 stats = ListeningStats(listeningStore(async = true)),
@@ -211,21 +232,35 @@ private fun windowRun(cli: Cli) {
                 ),
                 cast = app.valen.audio.cast.LanCastController(http, scope),
                 videoResolver = app.valen.audio.YoutubeVideoResolver(http),
+                sync = sync,
             )
-            // Hibernate headless Spotify Chrome when idle for 3 min or 60 s after another provider starts.
+            // Hibernate headless Spotify Chrome reactively when idle for 3 min or 60 s after another provider starts.
             val spotifyRetrying = built.providers.firstOrNull { it.id == ProviderId.SPOTIFY } as? RetryingProvider
             if (spotifyRetrying != null) {
                 scope.launch {
-                    while (isActive) {
-                        delay(15_000)
-                        val active = coordinator.nowPlaying.value?.track?.provider
-                        val isPlaying = coordinator.snapshot.value?.isPlaying == true
-                        spotifyRetrying.hibernateIfIdle(otherPlaying = isPlaying && active != null && active != ProviderId.SPOTIFY)
-                    }
+                    var hibernateJob: kotlinx.coroutines.Job? = null
+                    coordinator.nowPlaying
+                        .map { snap -> (snap?.track?.provider) to (snap?.isPlaying == true) }
+                        .distinctUntilChanged()
+                        .collect { (active, isPlaying) ->
+                            hibernateJob?.cancel()
+                            hibernateJob = null
+                            if (!(isPlaying && active == ProviderId.SPOTIFY)) {
+                                val otherPlaying = isPlaying && active != null && active != ProviderId.SPOTIFY
+                                val waitMs = if (otherPlaying) 62_000L else 182_000L
+                                hibernateJob = launch {
+                                    delay(waitMs)
+                                    val cur = coordinator.nowPlaying.value
+                                    val curOther = cur?.isPlaying == true && cur.track?.provider != null && cur.track?.provider != ProviderId.SPOTIFY
+                                    spotifyRetrying.hibernateIfIdle(otherPlaying = curOther)
+                                }
+                            }
+                        }
                 }
             }
             updater.follow(coordinator)
             val playlists = buildPlaylists(built, coordinator, scope, async = true, http = http)
+            sync.attach(coordinator, playlists.library)
             presence.start(coordinator)
             // MPRIS is a Linux bus name: Windows has no session bus, so there the media controls
             // are Windows' own (SMTC), opened on the window once it exists (below).
@@ -235,12 +270,13 @@ private fun windowRun(cli: Cli) {
                 System.err.println("valen: MPRIS unavailable: ${mpris.lastError}")
             }
             val media = if (windows) WindowsMediaControls(coordinator, scope) else null
+            val awake = DesktopAwake(scope).also { it.start(coordinator) }
 
             // Spotify is warmed in the background (its browser is headless); its tile reports the
             // outcome, so a placeholder reason is not worth a line at every start.
             built.failures.filterKeys { it != ProviderId.SPOTIFY }
                 .forEach { (id, reason) -> System.err.println("valen: ${id.label} unavailable: $reason") }
-            boot = Boot(coordinator, playlists, mpris, media, built)
+            boot = Boot(coordinator, playlists, mpris, media, awake, built, sync)
         }
 
         // Every key nothing in the window took: Valen's shortcuts.
@@ -249,7 +285,7 @@ private fun windowRun(cli: Cli) {
         val dynamicTitle = snap?.track?.let { t -> "${t.title} — ${t.artist} · Valen" } ?: "Valen"
         Window(
             onCloseRequest = {
-                if (tray?.available == true) visible = false else quit.get()()
+                if (tray?.available == true || miniPlayerOpen) visible = false else quit.get()()
             },
             visible = visible,
             state = windowState,
@@ -277,6 +313,7 @@ private fun windowRun(cli: Cli) {
                 }
             }
             DisposableEffect(window) {
+                restoreMainWindow.set(::showWindow)
                 SingleInstance.onActivate { playRaw ->
                     showWindow()
                     if (!playRaw.isNullOrBlank()) {
@@ -289,6 +326,8 @@ private fun windowRun(cli: Cli) {
                     }
                 }
                 val detach = X11WindowSizing.attachSyncWatcher(window)
+                DesktopWindowBackground.apply(window)
+                val detachWake = DesktopDisplayWake.attach(window)
                 val target = java.awt.dnd.DropTarget(
                     window,
                     object : java.awt.dnd.DropTargetAdapter() {
@@ -326,10 +365,34 @@ private fun windowRun(cli: Cli) {
                 onDispose {
                     SingleInstance.onActivate(null)
                     target.isActive = false
+                    detachWake()
                     detach()
                 }
             }
             val ready = boot
+            val miniHost = remember(ready) {
+                ready?.let { b ->
+                    MiniPlayerProcessHost(
+                        coordinator = b.coordinator,
+                        playlists = b.playlists,
+                        scope = scope,
+                        onRestoreMain = {
+                            javax.swing.SwingUtilities.invokeLater {
+                                miniPlayerOpen = false
+                                restoreMainWindow.get()()
+                            }
+                        },
+                        onClosed = {
+                            javax.swing.SwingUtilities.invokeLater {
+                                miniPlayerOpen = false
+                                if (!visible && tray?.available != true) {
+                                    restoreMainWindow.get()()
+                                }
+                            }
+                        },
+                    ).also { miniHostRef.set(it) }
+                }
+            }
             LaunchedEffect(ready) {
                 val b = ready ?: return@LaunchedEffect
                 val image = appIconStream()?.use { javax.imageio.ImageIO.read(it) }
@@ -337,6 +400,7 @@ private fun windowRun(cli: Cli) {
                     tray = DesktopTray(image, command = { action ->
                         when (action) {
                             TrayCommand.Show -> showWindow()
+                            TrayCommand.MiniPlayer -> miniHostRef.get()?.let { miniPlayerOpen = it.toggle() }
                             TrayCommand.Previous -> scope.launch { b.coordinator.previous() }
                             TrayCommand.Toggle -> scope.launch { b.coordinator.toggle() }
                             TrayCommand.Next -> scope.launch { b.coordinator.next() }
@@ -357,7 +421,26 @@ private fun windowRun(cli: Cli) {
             if (ready == null) {
                 Starting(status)
             } else {
-                ValenApp(ready.coordinator, ready.playlists, cli.route.name, cli.query, keys = keys)
+                val beatTap = remember { DesktopAudioBeatTap() }
+                DisposableEffect(beatTap) {
+                    onDispose { beatTap.dispose() }
+                }
+                androidx.compose.runtime.CompositionLocalProvider(app.valen.ui.components.LocalAudioBeat provides beatTap) {
+                    ValenApp(
+                        ready.coordinator,
+                        ready.playlists,
+                        cli.route.name,
+                        cli.query,
+                        keys = keys,
+                        miniPlayerOpen = miniPlayerOpen,
+                        onToggleMiniPlayer = {
+                            val host = miniHost ?: miniHostRef.get()
+                            if (host != null) {
+                                miniPlayerOpen = host.toggle()
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -400,6 +483,7 @@ private fun screenshotRun(cli: Cli) {
             // A screenshot never looks for updates; VALEN_CAPTURE_UPDATE shows one state of them.
             updates = Capture.updates(),
             signInPrompt = Capture.signInPrompt() ?: hosts.signInPrompt,
+            sync = Capture.sync(),
         )
         cli.play?.let { play(coordinator, it) }
         coordinator to buildPlaylists(built, coordinator, scope, http = http)
@@ -423,7 +507,9 @@ private class Boot(
     val playlists: PlaylistManager,
     val mpris: MprisService?,
     val media: WindowsMediaControls?,
+    val awake: DesktopAwake,
     val providers: ProviderSet,
+    val sync: app.valen.sync.WifiSyncEngine,
 )
 
 private suspend fun buildProvidersOrNothing(hosts: DesktopHosts, scope: CoroutineScope, http: OkHttpClient): ProviderSet =

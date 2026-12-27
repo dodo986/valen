@@ -33,6 +33,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.aspectRatio
@@ -75,7 +76,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -90,14 +93,18 @@ import app.valen.ui.components.StageGestureState
 import app.valen.ui.components.powerampStageGestures
 import app.valen.ui.components.rememberPosition
 import app.valen.ui.components.rememberStageGestureState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -188,11 +195,11 @@ fun NowPlayingScreen(
     val position = rememberPosition(coordinator)
     val settings by remember(coordinator) {
         coordinator.settings.map { s ->
-            StageSettings(s.keepScreenOn, s.shuffle, s.repeat, s.lyrics, s.volume, s.nowPlayingStyle, s.nowPlayingMusicVideo)
+            StageSettings(s.keepScreenOn, s.shuffle, s.repeat, s.lyrics, s.volume, s.nowPlayingStyle, s.nowPlayingMusicVideo, s.nowPlayingVisualizer)
         }.distinctUntilChanged()
     }.collectAsState(
         coordinator.settings.value.let { s ->
-            StageSettings(s.keepScreenOn, s.shuffle, s.repeat, s.lyrics, s.volume, s.nowPlayingStyle, s.nowPlayingMusicVideo)
+            StageSettings(s.keepScreenOn, s.shuffle, s.repeat, s.lyrics, s.volume, s.nowPlayingStyle, s.nowPlayingMusicVideo, s.nowPlayingVisualizer)
         },
     )
     val queue by coordinator.queue.collectAsState()
@@ -204,8 +211,19 @@ fun NowPlayingScreen(
     val spot = remember { app.valen.ui.components.RepaintSpot() }
     val next = if (index >= 0) queue.getOrNull(index + 1) else null
     val library = playlists?.library
-    val kept by remember(library) { library?.playlists ?: MutableStateFlow(emptyList<Playlist>()) }.collectAsState()
-    val liked = track != null && kept.firstOrNull { it.isLiked }?.tracks?.any { it.key == track.key } == true
+    val trackKey = track?.key
+    val liked by remember(library, trackKey) {
+        if (library == null || trackKey == null) {
+            MutableStateFlow(false)
+        } else {
+            library.playlists
+                .map { list -> list.firstOrNull { it.isLiked }?.tracks?.any { it.key == trackKey } == true }
+                .distinctUntilChanged()
+        }
+    }.collectAsState(
+        initial = library != null && trackKey != null &&
+            library.playlists.value.firstOrNull { it.isLiked }?.tracks?.any { it.key == trackKey } == true,
+    )
     // The screen stays awake on the stage when asked (on a phone; a desktop has no say here).
     KeepScreenOn(settings.keepScreenOn)
 
@@ -262,6 +280,7 @@ fun NowPlayingScreen(
     )
 
     val reduced = LocalReducedMotion.current
+    val lowEnd = app.valen.ui.theme.LocalLowEndDevice.current
     var preferCover by remember(track?.key) { mutableStateOf(false) }
     val videoStream by produceState<app.valen.core.MusicVideoStream?>(
         initialValue = null,
@@ -269,6 +288,7 @@ fun NowPlayingScreen(
         settings.nowPlayingStyle,
         settings.nowPlayingMusicVideo,
         reduced,
+        lowEnd,
     ) {
         val current = track
         val resolver = coordinator.videoResolver
@@ -276,6 +296,7 @@ fun NowPlayingScreen(
             (settings.nowPlayingStyle == NowPlayingStyle.IMMERSIVE || settings.nowPlayingStyle == NowPlayingStyle.ROOM) &&
             settings.nowPlayingMusicVideo &&
             !reduced &&
+            !lowEnd &&
             resolver != null
         ) {
             kotlinx.coroutines.delay(450L)
@@ -293,53 +314,16 @@ fun NowPlayingScreen(
     app.valen.ui.SystemBack(enabled = showCast) { showCast = false }
 
     if (bedsideOled && track != null) {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .clickable { bedsideOled = false }
-                .padding(Space.step6),
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.align(Alignment.Center),
-            ) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = ValenColors.Text.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(Space.step1))
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ValenColors.Text3,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(Space.step6))
-                TransportBar(
-                    isPlaying = snapshot?.isPlaying == true,
-                    isBuffering = snapshot?.isBuffering == true,
-                    canSkipPrevious = snapshot?.canSkip != false,
-                    canSkipNext = snapshot?.canSkip != false,
-                    onPrevious = { scope.launch { coordinator.previous() } },
-                    onToggle = { scope.launch { coordinator.toggle() } },
-                    onNext = { scope.launch { coordinator.next() } },
-                    playSize = 56.dp,
-                    skipSize = 36.dp,
-                )
-                Spacer(Modifier.height(Space.step4))
-                Text(
-                    text = "Tap anywhere to exit bedside mode",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ValenColors.Text3.copy(alpha = 0.6f),
-                )
-            }
-        }
+        BedsideNightstand(
+            track = track,
+            snapshot = snapshot,
+            position = position,
+            onPrevious = { scope.launch { coordinator.previous() } },
+            onToggle = { scope.launch { coordinator.toggle() } },
+            onNext = { scope.launch { coordinator.next() } },
+            onExit = { bedsideOled = false },
+            modifier = modifier,
+        )
         return
     }
 
@@ -354,6 +338,7 @@ fun NowPlayingScreen(
                 next = next,
                 tones = tones,
                 lyricsShown = settings.lyrics,
+                visualizerEnabled = settings.nowPlayingVisualizer,
                 videoStream = videoStream,
                 preferCover = preferCover,
                 onPreferCoverChange = { preferCover = it },
@@ -430,12 +415,43 @@ fun NowPlayingScreen(
                                 iconSize = 24.dp,
                             )
                         }
+                        app.valen.ui.menu.AutoSkipButton(
+                            coordinator = coordinator,
+                            currentTrack = track,
+                            iconSize = 22.dp,
+                            inactiveTint = ValenColors.Text,
+                        )
                         if (coordinator.cast != null) {
                             IconTap(
                                 icon = Icons.Rounded.Cast,
                                 label = "Devices & Cast",
                                 onClick = { showCast = !showCast },
                                 tint = if (castState is app.valen.core.CastState.Connected) ValenColors.Primary else ValenColors.Text,
+                                iconSize = 22.dp,
+                            )
+                        }
+                        val syncSheet = app.valen.ui.sync.LocalSyncRemoteSheet.current
+                        val roomSync = coordinator.sync
+                        val roomPeersFlow = remember(roomSync) { roomSync?.peers ?: kotlinx.coroutines.flow.flowOf(emptyList()) }
+                        val roomRemoteFlow = remember(roomSync) { roomSync?.activeRemote ?: kotlinx.coroutines.flow.flowOf(null) }
+                        val roomSyncPeers by roomPeersFlow.collectAsState(initial = roomSync?.peers?.value ?: emptyList())
+                        val roomSyncRemote by roomRemoteFlow.collectAsState(initial = roomSync?.activeRemote?.value)
+                        if (roomSyncPeers.any { it.connected }) {
+                            IconTap(
+                                icon = Icons.Rounded.Devices,
+                                label = "Synced devices",
+                                onClick = { syncSheet.show() },
+                                tint = if (roomSyncRemote?.isPlaying == true) ValenColors.Primary else ValenColors.Text,
+                                iconSize = 22.dp,
+                            )
+                        }
+                        val miniPlayer = app.valen.ui.components.LocalMiniPlayer.current
+                        if (miniPlayer != null) {
+                            IconTap(
+                                icon = Icons.Rounded.PictureInPictureAlt,
+                                label = if (miniPlayer.open) "Close mini player" else "Mini player",
+                                onClick = miniPlayer.toggle,
+                                tint = if (miniPlayer.open) ValenColors.Primary else ValenColors.Text,
                                 iconSize = 22.dp,
                             )
                         }
@@ -498,6 +514,10 @@ fun NowPlayingScreen(
             ImmersiveBlurredBackdrop(
                 artworkUrl = track.artworkUrl,
                 lit = snapshot?.isPlaying == true || snapshot?.isBuffering == true,
+                visualizerTrackKey = if (settings.nowPlayingVisualizer) track.key else null,
+                visualizerPositionMs = { position.value },
+                visualizerPlaying = snapshot?.isPlaying == true,
+                visualizerAccent = tones.bright,
             )
         } else {
             AmbientWash(
@@ -509,6 +529,16 @@ fun NowPlayingScreen(
                 lit = snapshot?.isPlaying == true || snapshot?.isBuffering == true,
                 modifier = Modifier.fillMaxSize(),
             )
+            if (settings.nowPlayingVisualizer && track != null) {
+                app.valen.ui.components.StageGraffitiBackdrop(
+                    trackKey = track.key,
+                    positionMs = { position.value },
+                    playing = snapshot?.isPlaying == true,
+                    accent = tones.bright,
+                    placement = app.valen.ui.components.StageBackdropPlacement.BOTTOM_WASH,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         val moveToolsDown = !chrome.compact && chrome.top > 0.dp
         androidx.compose.runtime.CompositionLocalProvider(app.valen.ui.components.LocalRepaintSpot provides spot) {
@@ -634,7 +664,19 @@ fun NowPlayingScreen(
             }
             if (track != null) {
                 val sound by coordinator.sound.collectAsState()
-                Row(
+                StageUtilityBar(
+                    coordinator = coordinator,
+                    track = track,
+                    lyricsOn = settings.lyrics,
+                    soundActive = sound.on && !sound.isFlat,
+                    soundSupported = coordinator.effectSupport(track) !is app.valen.core.EffectSupport.None,
+                    hasCast = coordinator.cast != null,
+                    castConnected = castState is app.valen.core.CastState.Connected,
+                    compact = chrome.compact,
+                    onLyrics = { coordinator.setLyricsShown(!settings.lyrics) },
+                    onSound = onSound,
+                    onCast = { showCast = !showCast },
+                    onBedside = { bedsideOled = true },
                     modifier = Modifier
                         .align(if (moveToolsDown) Alignment.BottomEnd else Alignment.TopEnd)
                         .padding(
@@ -642,62 +684,7 @@ fun NowPlayingScreen(
                             top = if (moveToolsDown) 0.dp else Space.step2,
                             bottom = if (moveToolsDown) Space.step3 else 0.dp,
                         ),
-                ) {
-                    // The song's words, beside the cover or in its place; in the one colour while shown.
-                    IconTap(
-                        icon = Icons.Rounded.Lyrics,
-                        label = if (settings.lyrics) "Hide lyrics" else "Show lyrics",
-                        onClick = { coordinator.setLyricsShown(!settings.lyrics) },
-                        tint = if (settings.lyrics) ValenColors.Primary else ValenColors.Text,
-                        iconSize = 24.dp,
-                    )
-                    val songMenu = app.valen.ui.menu.LocalSongMenu.current
-                    IconTap(
-                        icon = Icons.Rounded.AutoAwesome,
-                        label = "Lyric poster",
-                        onClick = {
-                            songMenu.open(
-                                track = track,
-                                origin = MenuOrigin.Player,
-                                page = app.valen.ui.menu.MenuPage.ShareLyric,
-                            )
-                        },
-                        tint = ValenColors.Text,
-                        iconSize = 22.dp,
-                    )
-                    if (onSound != null) {
-                        // The notebook's way in, in the one colour while effects are doing something.
-                        IconTap(
-                            icon = Icons.Rounded.GraphicEq,
-                            label = "Sound",
-                            onClick = onSound,
-                            // Faint while the song's service keeps its own sound; the one colour while effects work.
-                            tint = when {
-                                coordinator.effectSupport(track) is app.valen.core.EffectSupport.None -> ValenColors.Text3
-                                sound.on && !sound.isFlat -> ValenColors.Primary
-                                else -> ValenColors.Text
-                            },
-                            iconSize = 24.dp,
-                        )
-                    }
-                    if (coordinator.cast != null) {
-                        IconTap(
-                            icon = Icons.Rounded.Cast,
-                            label = "Devices & Cast",
-                            onClick = { showCast = !showCast },
-                            tint = if (castState is app.valen.core.CastState.Connected) ValenColors.Primary else ValenColors.Text,
-                            iconSize = 22.dp,
-                        )
-                    }
-                    IconTap(
-                        icon = Icons.Rounded.Bedtime,
-                        label = "Bedside OLED mode",
-                        onClick = { bedsideOled = true },
-                        tint = ValenColors.Text2,
-                        iconSize = 22.dp,
-                    )
-                    MoreButton(track = track, origin = MenuOrigin.Player, tint = ValenColors.Text, iconSize = 26.dp)
-                }
+                )
             }
             if (onClose != null) {
                 IconTap(
@@ -927,6 +914,7 @@ private fun TallStage(
                         .padding(top = topInset + Space.step2, bottom = Space.step6),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        val browser = LocalBrowser.current
                         StageSlideCover(state = slide, modifier = Modifier.size(56.dp)) { pageTrack, _ ->
                             ArtworkSquare(url = pageTrack.artworkUrl, size = 56.dp, contentDescription = pageTrack.title)
                         }
@@ -939,6 +927,7 @@ private fun TallStage(
                                 color = ValenColors.Text2,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.tap(onClick = { browser.openArtistOf(track.artist) }, shape = Radii.rowShape),
                             )
                         }
                         controls.heart?.invoke()
@@ -952,9 +941,11 @@ private fun TallStage(
                         enabled = snapshot?.canSeek ?: true,
                         onSeek = controls.onSeek,
                     )
-                    Spacer(Modifier.height(Space.step1))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        VolumeSlider(volume = volume, onVolume = controls.onVolume, railWidth = 96.dp)
+                    if (showVolume) {
+                        Spacer(Modifier.height(Space.step1))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            VolumeSlider(volume = volume, onVolume = controls.onVolume, railWidth = 96.dp)
+                        }
                     }
                     Spacer(Modifier.height(Space.step1))
                     StageTransport(snapshot, controls, playSize = 64.dp, gap = Space.step4)
@@ -991,7 +982,14 @@ private fun TallStage(
                     }
                     Spacer(Modifier.height(Space.step8))
                     StageWords(coordinator = coordinator, track = track, isPlaying = snapshot?.isPlaying == true, large = false, heart = controls.heart)
-                    Spacer(Modifier.height(Space.step5))
+                    StageWhisperLine(
+                        coordinator = coordinator,
+                        track = track,
+                        position = position,
+                        onOpenLyrics = { coordinator.setLyricsShown(true) },
+                        modifier = Modifier.padding(top = Space.step3),
+                    )
+                    Spacer(Modifier.height(Space.step4))
                     LiveSeekBar(
                         position = position,
                         durationMs = snapshot?.durationMs ?: track.durationMs,
@@ -1282,6 +1280,7 @@ private data class StageSettings(
     val volume: Float,
     val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.IMMERSIVE,
     val nowPlayingMusicVideo: Boolean = true,
+    val nowPlayingVisualizer: Boolean = true,
 )
 
 @Composable
@@ -1385,12 +1384,23 @@ private fun SourcePickerPill(
 private fun ImmersiveBlurredBackdrop(
     artworkUrl: String?,
     lit: Boolean,
+    visualizerTrackKey: String? = null,
+    visualizerPositionMs: () -> Long = { 0L },
+    visualizerPlaying: Boolean = false,
+    visualizerAccent: Color = ValenColors.Primary,
 ) {
     val reduced = LocalReducedMotion.current
     val blurOn = LyricsBlur.supported && LocalElementBlur.current
-    // Hand-tune the immersive backdrop blur here: radius in dp, capped in pixels.
+    // Render and blur the 64dp cover at 1/4 layout resolution and GPU-upscale it, cutting
+    // blur shader fillrate by 16x while producing the same smooth frosted backdrop.
+    val downscale = if (blurOn) 4f else 1f
     val blurPx = with(LocalDensity.current) { 32.dp.toPx() }.coerceAtMost(48f)
-    val blurEffect = remember(blurOn, blurPx) { if (blurOn) LyricsBlur.effect(blurPx) else null }
+    val blurEffect = remember(blurOn, blurPx, downscale) {
+        if (blurOn) LyricsBlur.effect(blurPx / downscale) else null
+    }
+    val vizBlurEffect = remember(blurOn, blurPx, downscale) {
+        if (blurOn) LyricsBlur.effect((blurPx * 0.76f) / downscale) else null
+    }
     val alphaState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (lit) 0.82f else 0.52f,
         animationSpec = when {
@@ -1407,7 +1417,9 @@ private fun ImmersiveBlurredBackdrop(
             1f to Color.Black.copy(alpha = 0.50f),
         )
     }
-    Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
+        val renderW = (maxWidth / downscale).coerceAtLeast(1.dp)
+        val renderH = (maxHeight / downscale).coerceAtLeast(1.dp)
         AnimatedContent(
             targetState = artworkUrl,
             transitionSpec = {
@@ -1420,20 +1432,44 @@ private fun ImmersiveBlurredBackdrop(
             if (url.isNullOrBlank()) {
                 Box(modifier = Modifier.fillMaxSize().background(ValenColors.Background))
             } else {
-                Artwork(
-                    url = url,
-                    shape = RectangleShape,
-                    contentDescription = null,
-                    measure = false,
-                    animate = false,
-                    decodeSize = 64.dp,
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Artwork(
+                        url = url,
+                        shape = RectangleShape,
+                        contentDescription = null,
+                        measure = false,
+                        animate = false,
+                        decodeSize = 64.dp,
+                        modifier = Modifier
+                            .size(renderW, renderH)
+                            .graphicsLayer {
+                                scaleX = downscale * 1.24f
+                                scaleY = downscale * 1.24f
+                                this.alpha = alphaState.value
+                                renderEffect = blurEffect
+                            },
+                    )
+                }
+            }
+        }
+        // Liquid beat-reactive color plumes rendered over the blurred cover.
+        // On Android, skip re-running a 25-30 fps full-screen GPU Gaussian blur RenderEffect over
+        // already-soft radial-gradient plumes so Mali GPUs never stall during Immersive playback.
+        if (visualizerTrackKey != null) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                app.valen.ui.components.StageGraffitiBackdrop(
+                    trackKey = visualizerTrackKey,
+                    positionMs = visualizerPositionMs,
+                    playing = visualizerPlaying,
+                    accent = visualizerAccent,
+                    placement = app.valen.ui.components.StageBackdropPlacement.BLUR_INTEGRATED,
+                    intensity = if (blurOn) 1.0f else 0.55f,
                     modifier = Modifier
-                        .fillMaxSize()
+                        .size(renderW, renderH)
                         .graphicsLayer {
-                            scaleX = 1.24f
-                            scaleY = 1.24f
-                            this.alpha = alphaState.value
-                            renderEffect = blurEffect
+                            scaleX = downscale * 1.10f
+                            scaleY = downscale * 1.10f
+                            if (!app.valen.ui.isAndroid) renderEffect = vizBlurEffect
                         },
                 )
             }
@@ -1771,7 +1807,14 @@ private fun ImmersiveSideStage(
                             preferCover = preferCover,
                             onPreferCoverChange = onPreferCoverChange,
                         )
-                        Spacer(Modifier.height(Space.step6))
+                        StageWhisperLine(
+                            coordinator = coordinator,
+                            track = track,
+                            position = position,
+                            onOpenLyrics = { coordinator.setLyricsShown(true) },
+                            modifier = Modifier.padding(top = Space.step3),
+                        )
+                        Spacer(Modifier.height(Space.step5))
                         LiveSeekBar(
                             position = position,
                             durationMs = snapshot?.durationMs ?: track.durationMs,
@@ -1896,7 +1939,14 @@ private fun ImmersiveTallStage(
                         preferCover = preferCover,
                         onPreferCoverChange = onPreferCoverChange,
                     )
-                    Spacer(Modifier.height(Space.step4))
+                    StageWhisperLine(
+                        coordinator = coordinator,
+                        track = track,
+                        position = position,
+                        onOpenLyrics = { coordinator.setLyricsShown(true) },
+                        modifier = Modifier.padding(top = Space.step3),
+                    )
+                    Spacer(Modifier.height(Space.step3))
                     LiveSeekBar(
                         position = position,
                         durationMs = snapshot?.durationMs ?: track.durationMs,
@@ -1922,3 +1972,417 @@ private fun ImmersiveTallStage(
 @Composable
 internal fun LiveSeekBar(position: State<Long>, durationMs: Long, enabled: Boolean, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) =
     SeekBar(positionMs = { position.value }, durationMs = durationMs, enabled = enabled, onSeek = onSeek, modifier = modifier)
+
+/**
+ * Top-right Stage utility bar. On desktop all tools sit calmly in a line; on narrow phones the
+ * primary trio (Lyrics, Sound, More) stays uncluttered while secondary modes (Lyric poster, Cast,
+ * Bedside) unfold inside a small frosted tray on demand.
+ */
+@Composable
+private fun StageUtilityBar(
+    coordinator: PlaybackCoordinator,
+    track: Track,
+    lyricsOn: Boolean,
+    soundActive: Boolean,
+    soundSupported: Boolean,
+    hasCast: Boolean,
+    castConnected: Boolean,
+    compact: Boolean,
+    onLyrics: () -> Unit,
+    onSound: (() -> Unit)?,
+    onCast: () -> Unit,
+    onBedside: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val songMenu = app.valen.ui.menu.LocalSongMenu.current
+    val miniPlayer = app.valen.ui.components.LocalMiniPlayer.current
+    val syncSheet = app.valen.ui.sync.LocalSyncRemoteSheet.current
+    val sync = coordinator.sync
+    val syncPeersFlow = remember(sync) { sync?.peers ?: kotlinx.coroutines.flow.flowOf(emptyList()) }
+    val syncRemoteFlow = remember(sync) { sync?.activeRemote ?: kotlinx.coroutines.flow.flowOf(null) }
+    val syncPeers by syncPeersFlow.collectAsState(initial = sync?.peers?.value ?: emptyList())
+    val syncRemote by syncRemoteFlow.collectAsState(initial = sync?.activeRemote?.value)
+    val hasSyncedPeer = syncPeers.any { it.connected }
+    val syncRemotePlaying = syncRemote?.isPlaying == true
+    val haptics = app.valen.ui.util.LocalHaptics.current
+    var extrasOpen by remember(track.key) { mutableStateOf(false) }
+
+    Column(horizontalAlignment = Alignment.End, modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!compact && miniPlayer != null) {
+                IconTap(
+                    icon = Icons.Rounded.PictureInPictureAlt,
+                    label = if (miniPlayer.open) "Close mini player" else "Mini player",
+                    onClick = {
+                        haptics.play(app.valen.ui.util.HapticCue.GlassTap)
+                        miniPlayer.toggle()
+                    },
+                    tint = if (miniPlayer.open) ValenColors.Primary else ValenColors.Text,
+                    iconSize = 22.dp,
+                )
+            }
+            IconTap(
+                icon = Icons.Rounded.Lyrics,
+                label = if (lyricsOn) "Hide lyrics" else "Show lyrics",
+                onClick = {
+                    haptics.play(app.valen.ui.util.HapticCue.GlassTap)
+                    onLyrics()
+                },
+                tint = if (lyricsOn) ValenColors.Primary else ValenColors.Text,
+                iconSize = 24.dp,
+            )
+            if (!compact) {
+                IconTap(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "Lyric poster",
+                    onClick = {
+                        songMenu.open(
+                            track = track,
+                            origin = MenuOrigin.Player,
+                            page = app.valen.ui.menu.MenuPage.ShareLyric,
+                        )
+                    },
+                    tint = ValenColors.Text,
+                    iconSize = 22.dp,
+                )
+            }
+            if (onSound != null) {
+                IconTap(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = "Sound",
+                    onClick = onSound,
+                    tint = when {
+                        !soundSupported -> ValenColors.Text3
+                        soundActive -> ValenColors.Primary
+                        else -> ValenColors.Text
+                    },
+                    iconSize = 24.dp,
+                )
+            }
+            app.valen.ui.menu.AutoSkipButton(
+                coordinator = coordinator,
+                currentTrack = track,
+                iconSize = 22.dp,
+                inactiveTint = ValenColors.Text,
+            )
+            if (hasSyncedPeer) {
+                app.valen.ui.sync.SyncDevicesIconButton(
+                    coordinator = coordinator,
+                    iconSize = 22.dp,
+                    tint = ValenColors.Text,
+                )
+            }
+            if (!compact) {
+                if (hasCast) {
+                    IconTap(
+                        icon = Icons.Rounded.Cast,
+                        label = "Devices & Cast",
+                        onClick = onCast,
+                        tint = if (castConnected) ValenColors.Primary else ValenColors.Text,
+                        iconSize = 22.dp,
+                    )
+                }
+                IconTap(
+                    icon = Icons.Rounded.Bedtime,
+                    label = "Bedside OLED mode",
+                    onClick = onBedside,
+                    tint = ValenColors.Text2,
+                    iconSize = 22.dp,
+                )
+            } else {
+                IconTap(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = if (extrasOpen) "Hide stage tools" else "Stage tools",
+                    onClick = {
+                        haptics.play(app.valen.ui.util.HapticCue.GlassTap)
+                        extrasOpen = !extrasOpen
+                    },
+                    tint = if (extrasOpen || castConnected || syncRemotePlaying) ValenColors.Primary else ValenColors.Text2,
+                    iconSize = 22.dp,
+                )
+            }
+            MoreButton(track = track, origin = MenuOrigin.Player, tint = ValenColors.Text, iconSize = 26.dp)
+        }
+        if (compact) {
+            AnimatedVisibility(
+                visible = extrasOpen,
+                enter = fadeIn(Motion.enter()) + androidx.compose.animation.expandVertically(Motion.enter()),
+                exit = fadeOut(Motion.exit()) + androidx.compose.animation.shrinkVertically(Motion.exit()),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.step1),
+                    modifier = Modifier
+                        .padding(top = Space.step1, end = Space.step2)
+                        .clip(Radii.pillShape)
+                        .background(ValenColors.Surface.copy(alpha = 0.88f))
+                        .border(1.dp, ValenColors.GlassEdge, Radii.pillShape)
+                        .padding(horizontal = Space.step2),
+                ) {
+                    IconTap(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "Lyric poster",
+                        onClick = {
+                            extrasOpen = false
+                            songMenu.open(
+                                track = track,
+                                origin = MenuOrigin.Player,
+                                page = app.valen.ui.menu.MenuPage.ShareLyric,
+                            )
+                        },
+                        tint = ValenColors.Text,
+                        iconSize = 20.dp,
+                        size = 40.dp,
+                    )
+                    if (miniPlayer != null) {
+                        IconTap(
+                            icon = Icons.Rounded.PictureInPictureAlt,
+                            label = if (miniPlayer.open) "Close mini player" else "Mini player",
+                            onClick = {
+                                extrasOpen = false
+                                miniPlayer.toggle()
+                            },
+                            tint = if (miniPlayer.open) ValenColors.Primary else ValenColors.Text,
+                            iconSize = 20.dp,
+                            size = 40.dp,
+                        )
+                    }
+                    if (hasCast) {
+                        IconTap(
+                            icon = Icons.Rounded.Cast,
+                            label = "Devices & Cast",
+                            onClick = {
+                                extrasOpen = false
+                                onCast()
+                            },
+                            tint = if (castConnected) ValenColors.Primary else ValenColors.Text,
+                            iconSize = 20.dp,
+                            size = 40.dp,
+                        )
+                    }
+                    IconTap(
+                        icon = Icons.Rounded.Bedtime,
+                        label = "Bedside OLED mode",
+                        onClick = {
+                            extrasOpen = false
+                            onBedside()
+                        },
+                        tint = ValenColors.Text2,
+                        iconSize = 20.dp,
+                        size = 40.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Valen's quiet live-lyric whisper line on the Stage when full Lyrics are closed: one bare line of
+ * Inter SemiBold with a primary ink dot, driven solely by the coordinator's tick (zero 60fps loop).
+ * Tapping it opens the full Lyrics stage.
+ */
+@Composable
+private fun StageWhisperLine(
+    coordinator: PlaybackCoordinator,
+    track: Track,
+    position: State<Long>,
+    onOpenLyrics: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val reduced = LocalReducedMotion.current
+    val haptics = app.valen.ui.util.LocalHaptics.current
+    val lyricsState by produceState(
+        initialValue = coordinator.lyrics.known(track),
+        key1 = track.key,
+    ) {
+        value = coordinator.lyrics.known(track) ?: runCatching { coordinator.lyrics.lyricsFor(track) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrNull()
+    }
+    val lyrics = (lyricsState as? app.valen.core.LyricsState.Found)?.lyrics
+        ?.takeIf { !it.instrumental && it.timing != app.valen.core.LyricsTiming.None && it.lines.isNotEmpty() }
+        ?: return
+
+    val activeLine by remember(lyrics) {
+        androidx.compose.runtime.derivedStateOf {
+            val pos = position.value
+            val lines = lyrics.lines
+            var match: String? = null
+            for (i in lines.indices) {
+                val l = lines[i]
+                if (pos >= l.startMs && (pos <= l.endMs + 400L || i == lines.lastIndex || pos < lines[i + 1].startMs)) {
+                    match = l.text.trim().takeIf { it.isNotEmpty() }
+                    break
+                }
+            }
+            match
+        }
+    }
+    val shown = activeLine ?: return
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+        modifier = modifier
+            .fillMaxWidth()
+            .clearAndSetSemantics {
+                contentDescription = "Open lyrics"
+            }
+            .tap(
+                onClick = {
+                    haptics.play(app.valen.ui.util.HapticCue.GlassTap)
+                    onOpenLyrics()
+                },
+                shape = Radii.rowShape,
+            )
+            .padding(vertical = Space.step1, horizontal = Space.step1),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(ValenColors.Primary),
+        )
+        AnimatedContent(
+            targetState = shown,
+            transitionSpec = {
+                if (reduced) {
+                    fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
+                } else {
+                    (fadeIn(Motion.enter()) + slideInVertically(Motion.enter()) { it / 3 }) togetherWith
+                        (fadeOut(Motion.exit()) + slideOutVertically(Motion.exit()) { -it / 3 })
+                }
+            },
+            label = "stageWhisperLine",
+            modifier = Modifier.weight(1f),
+        ) { line ->
+            Text(
+                text = line,
+                style = MaterialTheme.typography.titleSmall,
+                color = ValenColors.Text.copy(alpha = 0.82f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Bedside OLED nightstand: pure black canvas, large tabular odometer clock, vertical-drag
+ * brightness dimming, bare transport, and a 2dp running-paint progress hairline at the foot.
+ */
+@Composable
+private fun BedsideNightstand(
+    track: Track,
+    snapshot: PlayerSnapshot?,
+    position: State<Long>,
+    onPrevious: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var clockText by remember { mutableStateOf(formatWallClock()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            clockText = formatWallClock()
+            kotlinx.coroutines.delay(15_000L)
+        }
+    }
+    var dim by remember { mutableFloatStateOf(0.72f) }
+    val durationMs = snapshot?.durationMs?.takeIf { it > 0L } ?: track.durationMs
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { change, dragAmount ->
+                    change.consume()
+                    dim = (dim - dragAmount / 600f).coerceIn(0.24f, 0.96f)
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onExit,
+            )
+            .padding(Space.step6),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .graphicsLayer { alpha = dim },
+        ) {
+            app.valen.ui.components.OdometerNumber(
+                value = clockText,
+                style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum"),
+                color = ValenColors.Text,
+            )
+            Spacer(Modifier.height(Space.step6))
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = ValenColors.Text.copy(alpha = 0.86f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(Space.step1))
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = ValenColors.Text3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(Space.step8))
+            TransportBar(
+                isPlaying = snapshot?.isPlaying == true,
+                isBuffering = snapshot?.isBuffering == true,
+                canSkipPrevious = snapshot?.canSkip != false,
+                canSkipNext = snapshot?.canSkip != false,
+                onPrevious = onPrevious,
+                onToggle = onToggle,
+                onNext = onNext,
+                playSize = 56.dp,
+                skipSize = 36.dp,
+            )
+            Spacer(Modifier.height(Space.step6))
+            Text(
+                text = "Slide up or down to dim  ·  Tap anywhere to exit",
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text3.copy(alpha = 0.55f),
+            )
+        }
+        // Quiet 2dp running-paint progress hairline at the bottom edge.
+        val progress = if (durationMs > 0L) (position.value.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        androidx.compose.foundation.Canvas(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = Space.step4, vertical = Space.step2)
+                .height(2.dp)
+                .graphicsLayer { alpha = dim },
+        ) {
+            val r = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
+            drawRoundRect(ValenColors.Fill, cornerRadius = r)
+            if (progress > 0f) {
+                drawRoundRect(
+                    color = ValenColors.Primary,
+                    size = androidx.compose.ui.geometry.Size(size.width * progress, size.height),
+                    cornerRadius = r,
+                )
+            }
+        }
+    }
+}
+
+private fun formatWallClock(): String {
+    val cal = java.util.Calendar.getInstance()
+    val h = cal.get(java.util.Calendar.HOUR_OF_DAY).toString().padStart(2, '0')
+    val m = cal.get(java.util.Calendar.MINUTE).toString().padStart(2, '0')
+    return "$h:$m"
+}

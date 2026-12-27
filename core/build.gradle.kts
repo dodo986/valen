@@ -10,7 +10,7 @@ kotlin {
     android {
         namespace = "app.valen.core"
         compileSdk = 37
-        minSdk = 29
+        minSdk = 26
     }
 
     sourceSets {

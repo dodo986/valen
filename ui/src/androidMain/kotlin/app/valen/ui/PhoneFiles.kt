@@ -32,10 +32,10 @@ internal object PhoneFiles {
         "text/*",
     )
 
-    /** The phone's music: Android 13 asks for audio alone; before it, storage (and writing, on 10). */
+    /** The phone's music: Android 13 asks for audio alone; before it, storage (and writing, on 8-10). */
     val permissions: List<String> = when {
         Build.VERSION.SDK_INT >= 33 -> listOf(Manifest.permission.READ_MEDIA_AUDIO)
-        Build.VERSION.SDK_INT == 29 -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        Build.VERSION.SDK_INT <= 29 -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         else -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 

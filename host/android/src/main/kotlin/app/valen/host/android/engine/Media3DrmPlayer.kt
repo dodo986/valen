@@ -87,7 +87,11 @@ internal class Media3DrmPlayer(
     private val thread = if (looper == null) HandlerThread("valen-engine-player").apply { start() } else null
     private val handler = Handler(looper ?: thread!!.looper)
     private val appDispatcher = handler.asCoroutineDispatcher()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, err ->
+            log("player scope error: ${err.message}")
+        },
+    )
     private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     @Volatile private var listener: (PlayerEvent) -> Unit = {}
@@ -180,10 +184,13 @@ internal class Media3DrmPlayer(
     }
 
     private suspend fun holdDrm() {
-        if (drmHeld || released) return
+        if (drmHeld || released || !::exo.isInitialized || !::drm.isInitialized) return
         drmHeld = true
-        withContext(Handler(exo.playbackLooper).asCoroutineDispatcher()) {
-            drm.setPlayer(exo.playbackLooper, PlayerId.UNSET)
+        val playbackLooper = runCatching { exo.playbackLooper }.getOrNull() ?: return
+        if (!playbackLooper.thread.isAlive) return
+        withContext(Handler(playbackLooper).asCoroutineDispatcher()) {
+            if (released || !::drm.isInitialized) return@withContext
+            drm.setPlayer(playbackLooper, PlayerId.UNSET)
             drm.prepare()
         }
     }
@@ -272,31 +279,49 @@ internal class Media3DrmPlayer(
         if (released) return
         this.licence = licence
         scope.launch {
-            val item = items.getOrPut(uriOf(media)) { CdnItem(media, http, log) }
-            val job = async { item.prefetch() }
-            item.prefetchJob = job
-            runCatching { job.await() }.onFailure { log("preload ${media.trackUri}: CDN failed: ${it.message}") }
-            if (released) return@launch
-            ensureCertificate(licence)
-            withContext(appDispatcher) { holdDrm() }
-            if (released) return@launch
-            val pssh = item.peekInit()?.let(::widevinePssh) ?: media.widevinePssh ?: return@launch
-            val format = Format.Builder()
-                .setSampleMimeType(MimeTypes.AUDIO_AAC)
-                .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, MimeTypes.VIDEO_MP4, pssh)))
-                .build()
-            withContext(appDispatcher) {
-                if (released || preloads.containsKey(media.fileId)) return@withContext
-                val session = withContext(Handler(exo.playbackLooper).asCoroutineDispatcher()) {
-                    drm.acquireSession(null, format)
+            runCatching {
+                val item = items.getOrPut(uriOf(media)) { CdnItem(media, http, log) }
+                val job = async { item.prefetch() }
+                item.prefetchJob = job
+                runCatching { job.await() }.onFailure { log("preload ${media.trackUri}: CDN failed: ${it.message}") }
+                if (released) return@runCatching
+                ensureCertificate(licence)
+                withContext(appDispatcher) { holdDrm() }
+                if (released) return@runCatching
+                val pssh = item.peekInit()?.let(::widevinePssh) ?: media.widevinePssh ?: return@runCatching
+                val format = Format.Builder()
+                    .setSampleMimeType(MimeTypes.AUDIO_AAC)
+                    .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, MimeTypes.VIDEO_MP4, pssh)))
+                    .build()
+                withContext(appDispatcher) {
+                    if (released || !::exo.isInitialized || !::drm.isInitialized || preloads.containsKey(media.fileId)) return@withContext
+                    val playbackLooper = runCatching { exo.playbackLooper }.getOrNull() ?: return@withContext
+                    if (!playbackLooper.thread.isAlive) return@withContext
+                    val session = withContext(Handler(playbackLooper).asCoroutineDispatcher()) {
+                        if (released || !::drm.isInitialized) null else drm.acquireSession(null, format)
+                    }
+                    if (session != null) {
+                        if (released || !::exo.isInitialized) {
+                            runCatching {
+                                if (playbackLooper.thread.isAlive) {
+                                    Handler(playbackLooper).post { runCatching { session.release(null) } }
+                                }
+                            }
+                        } else {
+                            preloads[media.fileId] = session
+                        }
+                    }
                 }
-                if (session != null) preloads[media.fileId] = session
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                log("preload ${media.trackUri} failed: ${err.message}")
             }
         }
     }
 
     private fun releaseOnPlayback(s: DrmSession) {
-        Handler(exo.playbackLooper).post { s.release(null) }
+        if (!::exo.isInitialized) return
+        runCatching { Handler(exo.playbackLooper).post { runCatching { s.release(null) } } }
     }
 
     override fun pause() = onPlayer {
@@ -364,13 +389,24 @@ internal class Media3DrmPlayer(
         released = true
         handler.post {
             handler.removeCallbacks(ticker)
-            preloads.values.forEach(::releaseOnPlayback)
-            preloads.clear()
-            items.values.forEach { it.cancel() }
-            items.clear()
-            if (drmHeld) Handler(exo.playbackLooper).post { runCatching { drm.release() } }
-            runCatching { exo.release() }
-            thread?.quitSafely()
+            if (::exo.isInitialized) {
+                val playbackLooper = runCatching { exo.playbackLooper }.getOrNull()?.takeIf { it.thread.isAlive }
+                preloads.values.forEach { s ->
+                    if (playbackLooper != null) runCatching { Handler(playbackLooper).post { runCatching { s.release(null) } } }
+                }
+                preloads.clear()
+                items.values.forEach { runCatching { it.cancel() } }
+                items.clear()
+                if (drmHeld && ::drm.isInitialized && playbackLooper != null) {
+                    runCatching { Handler(playbackLooper).post { runCatching { drm.release() } } }
+                }
+                runCatching { exo.release() }
+            } else {
+                preloads.clear()
+                items.values.forEach { runCatching { it.cancel() } }
+                items.clear()
+            }
+            runCatching { thread?.quitSafely() }
         }
         commands.close()
         scope.cancel()

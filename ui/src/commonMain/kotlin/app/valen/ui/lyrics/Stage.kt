@@ -1,8 +1,104 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.lyrics
 
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import app.valen.ui.theme.Motion
+import kotlinx.coroutines.flow.first
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.floor
+
+/**
+ * Per-row critically-damped spring follow-through for timed lyrics auto-scroll.
+ *
+ * As the active line scrolls into place on [Motion.lyricsRecenter], rows trailing behind hold back
+ * by the pixels just scrolled and then each independently catches up on an exact analytical
+ * critically-damped spring (slower the further from [anchorRow]). Sleeps completely when settled,
+ * so idle lyrics allocate zero frame ticks.
+ */
+@Stable
+internal class LyricsStagger(rowCount: Int) {
+    private val lags = FloatArray(rowCount)
+    private val velocities = FloatArray(rowCount)
+    private val version = mutableIntStateOf(0)
+    private val moving = mutableStateOf(false)
+
+    var anchorRow: Int = -1
+
+    fun lagOf(row: Int): Float {
+        version.intValue
+        return if (row in lags.indices) lags[row] else 0f
+    }
+
+    fun holdBack(row: Int, px: Float, maxLagPx: Float) {
+        if (row !in lags.indices || px == 0f) return
+        lags[row] = (lags[row] + px).coerceIn(-maxLagPx, maxLagPx)
+        version.intValue++
+        moving.value = true
+    }
+
+    fun clear() {
+        var changed = false
+        for (i in lags.indices) {
+            if (lags[i] != 0f || velocities[i] != 0f) {
+                lags[i] = 0f
+                velocities[i] = 0f
+                changed = true
+            }
+        }
+        if (changed) version.intValue++
+        moving.value = false
+    }
+
+    suspend fun run() {
+        while (true) {
+            snapshotFlow { moving.value }.first { it }
+            var lastNanos = 0L
+            var active: Boolean
+            do {
+                active = withFrameNanos { now ->
+                    val dt = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.064f)
+                    lastNanos = now
+                    step(dt).also { version.intValue++ }
+                }
+            } while (active || anyLag())
+            moving.value = false
+        }
+    }
+
+    private fun step(dt: Float): Boolean {
+        var any = false
+        for (row in lags.indices) {
+            val lag = lags[row]
+            val v = velocities[row]
+            if (lag == 0f && v == 0f) continue
+            val k = abs(row - anchorRow).coerceIn(1, Motion.LyricsStaggerMaxRows)
+            val omega = 1000f / (Motion.LyricsStaggerLagPerRowMs * k)
+            val e = exp(-omega * dt)
+            val tmp = (v + omega * lag) * dt
+            val nextLag = (lag + tmp) * e
+            val nextV = (v - omega * tmp) * e
+            if (abs(nextLag) < 0.3f && abs(nextV) < 4f) {
+                lags[row] = 0f
+                velocities[row] = 0f
+            } else {
+                lags[row] = nextLag
+                velocities[row] = nextV
+                any = true
+            }
+        }
+        return any
+    }
+
+    private fun anyLag(): Boolean {
+        for (v in lags) if (v != 0f) return true
+        return false
+    }
+}
 
 /** Cascade follows the scroll's continuous position and velocity, never the next row's target.
  * Using the distance left to a newly selected target displaced every following row immediately,

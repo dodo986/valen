@@ -65,6 +65,28 @@ internal object Windows {
         }
     }
 
+    private const val ES_CONTINUOUS = -0x80000000 // 0x80000000
+    private const val ES_SYSTEM_REQUIRED = 0x00000001
+
+    private interface PowerApi : Library {
+        fun SetThreadExecutionState(esFlags: Int): Int
+    }
+
+    private val powerApi: PowerApi? by lazy {
+        if (!isWindows) null else runCatching { Native.load("kernel32", PowerApi::class.java) }.getOrNull()
+    }
+
+    /**
+     * Prevents Windows Modern Standby (S0ix) from suspending audio/network while music is playing
+     * and the display turns off. Intentionally omits `ES_DISPLAY_REQUIRED` so the screen can still
+     * turn off normally. Must be called from the same dedicated thread for set and clear.
+     */
+    fun setSystemAwake(awake: Boolean): Boolean {
+        val api = powerApi ?: return false
+        val flags = if (awake) (ES_CONTINUOUS or ES_SYSTEM_REQUIRED) else ES_CONTINUOUS
+        return runCatching { api.SetThreadExecutionState(flags) != 0 }.getOrDefault(false)
+    }
+
     /**
      * The two kernel32 calls jna-platform does not map, declared here. Everything else in this
      * file goes through the mapped ones.

@@ -8,7 +8,10 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import app.valen.ui.theme.LocalLowEndDevice
 import app.valen.ui.theme.LocalReducedMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import valen.ui.generated.resources.Res
 
 /**
@@ -33,16 +36,20 @@ internal expect fun rememberGifBytesPainter(
 internal fun rememberResourceGifPainter(
     resourcePath: String,
     maxEdge: Int = 560,
+    animate: Boolean = true,
 ): Painter? {
     val reduced = LocalReducedMotion.current
+    val lowEnd = LocalLowEndDevice.current
     val bytes by produceState<ByteArray?>(null, resourcePath) {
-        value = runCatching { Res.readBytes(resourcePath) }.getOrNull()
+        value = withContext(Dispatchers.IO) {
+            runCatching { Res.readBytes(resourcePath) }.getOrNull()
+        }
     }
     return rememberGifBytesPainter(
         key = resourcePath,
         bytes = bytes,
         maxEdge = maxEdge,
-        animate = !reduced,
+        animate = animate && !reduced && !lowEnd,
     )
 }
 

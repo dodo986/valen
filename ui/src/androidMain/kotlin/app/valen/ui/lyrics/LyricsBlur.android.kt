@@ -21,16 +21,24 @@ internal actual object LyricsBlur {
     }
 
     actual fun effect(radiusPx: Float): RenderEffect? {
-        if (!supported) return null
+        if (!supported || !radiusPx.isFinite()) return null
         val rawSigma = (radiusPx / 2f).let { s -> if (Build.VERSION.SDK_INT <= 34) s.coerceAtMost(54f) else s }
         val sigma = (rawSigma * 2f).roundToInt() / 2f
         if (sigma <= 0.5f) return null
-        blurred[sigma]?.let { return it }
-        val made = android.graphics.RenderEffect
-            .createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP)
-            .asComposeRenderEffect()
-        blurred[sigma] = made
-        return made
+        synchronized(blurred) {
+            blurred[sigma]?.let { return it }
+            val made = runCatching {
+                android.graphics.RenderEffect
+                    .createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP)
+                    .asComposeRenderEffect()
+            }.getOrNull() ?: return null
+            blurred[sigma] = made
+            return made
+        }
+    }
+
+    actual fun clear() {
+        synchronized(blurred) { blurred.clear() }
     }
 
     private const val RADII = 64

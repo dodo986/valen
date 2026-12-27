@@ -35,8 +35,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,6 +78,7 @@ import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
+import kotlinx.coroutines.launch
 
 /**
  * The player on wide layouts: a capsule floating over the bottom of the content, warmed by the
@@ -115,6 +118,13 @@ fun PlayerBar(
     soundActive: Boolean = false,
     soundSupported: Boolean = true,
     onSound: (() -> Unit)? = null,
+    miniPlayerOpen: Boolean = false,
+    onMiniPlayer: (() -> Unit)? = null,
+    syncRemotePlaying: Boolean = false,
+    onSyncRemote: (() -> Unit)? = null,
+    autoSkipSlot: (@Composable () -> Unit)? = null,
+    /** Optional subtitle override (e.g. `"Pixel 9  ·  Artist"` when mirroring a synced peer). */
+    detailOverride: String? = null,
 ) {
     val tint by animateColorAsState(tones.chrome, Motion.tint(), label = "dockTint")
     val reduced = LocalReducedMotion.current
@@ -173,6 +183,9 @@ fun PlayerBar(
         val cOnOpen by rememberUpdatedState(onOpen)
         val swipeThresholdPx = with(density) { 72.dp.toPx() }
         val openThresholdPx = with(density) { 44.dp.toPx() }
+        val dragScope = rememberCoroutineScope()
+        val dragX = remember { Animatable(0f) }
+        val dragY = remember { Animatable(0f) }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -184,7 +197,14 @@ fun PlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1.1f)
-                    .pointerInput(track.key) {
+                    .graphicsLayer {
+                        translationX = dragX.value
+                        translationY = dragY.value
+                        val pull = (kotlin.math.abs(dragX.value) / swipeThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        alpha = 1f - 0.28f * pull
+                    }
+                    .pointerInput(track.key, reduced) {
+                        val slop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                             val isTouch = down.type == PointerType.Touch
@@ -193,25 +213,53 @@ fun PlayerBar(
                             var totalX = 0f
                             var totalY = 0f
                             var lastPos = down.position
-                            var triggered = false
+                            var axis = 0
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Main)
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) break
+                                if (!change.pressed) {
+                                    if (axis == 1) {
+                                        val commit = kotlin.math.abs(totalX) >= swipeThresholdPx
+                                        if (commit) {
+                                            if (totalX < 0f && cCanNext) cOnNext()
+                                            else if (totalX > 0f && cCanPrev) cOnPrev()
+                                        }
+                                        dragScope.launch { dragX.animateTo(0f, if (reduced) Motion.fade() else Motion.liquid()) }
+                                    } else if (axis == 2) {
+                                        val open = totalY <= -openThresholdPx
+                                        dragScope.launch { dragY.animateTo(0f, if (reduced) Motion.fade() else Motion.liquid()) }
+                                        if (open) cOnOpen()
+                                    }
+                                    break
+                                }
                                 val dx = change.position.x - lastPos.x
                                 val dy = change.position.y - lastPos.y
                                 lastPos = change.position
                                 totalX += dx
                                 totalY += dy
-                                if (!triggered && kotlin.math.abs(totalX) > swipeThresholdPx && kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.4f) {
+                                if (axis == 0) {
+                                    if (kotlin.math.abs(totalX) > slop && kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.3f) {
+                                        axis = 1
+                                    } else if (totalY < -slop && kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.3f) {
+                                        axis = 2
+                                    }
+                                }
+                                if (axis == 1) {
                                     change.consume()
-                                    triggered = true
-                                    if (totalX < 0f && cCanNext) cOnNext()
-                                    else if (totalX > 0f && cCanPrev) cOnPrev()
-                                } else if (!triggered && totalY < -openThresholdPx && kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.4f) {
+                                    val allowed = (totalX < 0f && cCanNext) || (totalX > 0f && cCanPrev)
+                                    val clamped = if (!allowed) {
+                                        totalX * 0.14f
+                                    } else if (kotlin.math.abs(totalX) <= swipeThresholdPx) {
+                                        totalX * 0.65f
+                                    } else {
+                                        val sign = if (totalX < 0f) -1f else 1f
+                                        sign * (swipeThresholdPx * 0.65f + (kotlin.math.abs(totalX) - swipeThresholdPx) * 0.25f)
+                                    }
+                                    if (!reduced) dragScope.launch { dragX.snapTo(clamped) }
+                                } else if (axis == 2) {
                                     change.consume()
-                                    triggered = true
-                                    cOnOpen()
+                                    val lift = totalY.coerceIn(-openThresholdPx * 1.2f, 0f) * 0.28f
+                                    if (!reduced) dragScope.launch { dragY.snapTo(lift) }
                                 }
                             }
                         }
@@ -236,7 +284,7 @@ fun PlayerBar(
                 }
                 SongLines(
                     track = track,
-                    detail = "${track.artist}  ·  ${track.provider.short}",
+                    detail = detailOverride ?: "${track.artist}  ·  ${track.provider.short}",
                     modifier = Modifier.padding(start = Space.step3),
                 )
             }
@@ -296,6 +344,25 @@ fun PlayerBar(
                             onClick = onSound,
                         )
                     }
+                    if (onMiniPlayer != null) {
+                        DockTool(
+                            icon = Icons.Rounded.PictureInPictureAlt,
+                            label = if (miniPlayerOpen) "Close mini player" else "Mini player",
+                            active = miniPlayerOpen,
+                            tint = if (miniPlayerOpen) ValenColors.Primary else ValenColors.Text2,
+                            onClick = onMiniPlayer,
+                        )
+                    }
+                    if (onSyncRemote != null) {
+                        DockTool(
+                            icon = Icons.Rounded.Devices,
+                            label = "Synced devices",
+                            active = syncRemotePlaying,
+                            tint = if (syncRemotePlaying) ValenColors.Primary else ValenColors.Text2,
+                            onClick = onSyncRemote,
+                        )
+                    }
+                    autoSkipSlot?.invoke()
                 }
                 QueueGlyph(count = queueSize(), song = track.key, onClick = onQueue)
                 MoreButton(track = track, origin = MenuOrigin.Player)

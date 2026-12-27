@@ -43,6 +43,12 @@ class ExoStreamCache(
 ) : StreamCache {
     private val app = context.applicationContext
 
+    @Volatile
+    private var initialized = false
+
+    /** True once [cache] has opened off the main thread so callers never stall on SQLite/disk scan. */
+    val isReady: Boolean get() = initialized
+
     /**
      * One per folder per process, as ExoPlayer requires: the app makes one and shares it.
      * Built lazily (and warmed on [Dispatchers.IO] via [warmUp]) so `Application.onCreate` never
@@ -53,7 +59,7 @@ class ExoStreamCache(
             File(app.cacheDir, "songs"),
             LeastRecentlyUsedCacheEvictor(maxBytes),
             StandaloneDatabaseProvider(app),
-        )
+        ).also { initialized = true }
     }
 
     /** Opens the on-disk cache off the main thread ahead of the first song. */

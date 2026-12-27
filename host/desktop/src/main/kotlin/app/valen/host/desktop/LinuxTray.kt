@@ -24,7 +24,7 @@ private const val ITEM = "/StatusNotifierItem"
 private const val MENU = "/Menu"
 
 enum class TrayCommand(val label: String) {
-    Show("Show Valen"), Previous("Previous"), Toggle("Play / Pause"), Next("Next"), Quit("Quit Valen")
+    Show("Show Valen"), MiniPlayer("Mini player"), Previous("Previous"), Toggle("Play / Pause"), Next("Next"), Quit("Quit Valen")
 }
 
 @DBusInterfaceName(WATCHER)

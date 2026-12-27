@@ -88,6 +88,7 @@ fun AmbientWash(
     lit: Boolean = true,
 ) {
     val reduced = LocalReducedMotion.current
+    val lowEnd = app.valen.ui.theme.LocalLowEndDevice.current
     val pouring = spot != null && !reduced
     // Without a spot to pour from, a new colour eases in as before; when pouring, skip unused animations.
     val spec = if (reduced) Motion.fade<Color>() else Motion.ambient()
@@ -96,8 +97,9 @@ fun AmbientWash(
     val right by animateColorAsState(if (pouring) Color.Transparent else tones.poolRight, spec, label = "washRight")
     val accent by animateColorAsState(if (pouring) Color.Transparent else tones.poolAccent, spec, label = "washAccent")
     val wallVisible = app.valen.ui.LocalWallVisible.current
-    val seconds = rememberDrift(running = drift && !reduced && wallVisible)
-    val light by animateFloatAsState(
+    val seconds = rememberDrift(running = drift && !reduced && !lowEnd && wallVisible)
+    // Kept as a State and read inside onDrawBehind so dimming on pause never recomposes or rebuilds shaders.
+    val lightState = animateFloatAsState(
         targetValue = if (lit || reduced) 1f else Motion.PausedLight,
         animationSpec = if (lit) tween(Motion.LightsUpMs, easing = Motion.Enter) else tween(Motion.LightsDownMs, easing = Motion.Standard),
         label = "washLight",
@@ -137,25 +139,32 @@ fun AmbientWash(
         modifier = modifier
             .then(if (spot != null) Modifier.onGloballyPositioned { origin = it.positionInRoot() } else Modifier)
             .drawWithCache {
-                val reach = maxOf(size.width, size.height)
+                val reach = maxOf(size.width, size.height).coerceAtLeast(1f)
                 val radii = floatArrayOf(reach * 0.74f, reach * 0.62f, reach * 0.66f)
                 val eased = arrayOf(left, right, accent)
                 val pourBack = arrayOf(under.poolLeft, under.poolRight, under.poolAccent)
                 val pourFront = arrayOf(over.poolLeft, over.poolRight, over.poolAccent)
+                val colorsScratch = ArrayList<Color>(PoolAlphas.size)
                 for (i in 0 until 3) {
                     val back = if (pouring) pourBack[i] else eased[i]
+                    colorsScratch.clear()
+                    for (a in PoolAlphas) colorsScratch.add(back.copy(alpha = (a * strength).coerceIn(0f, 1f)))
                     paints[i].shader = RadialGradientShader(
                         center = Offset.Zero,
                         radius = radii[i],
-                        colors = PoolAlphas.map { back.copy(alpha = it * strength) },
+                        colors = colorsScratch,
                         colorStops = PoolStops,
                     )
-                    paints[i + 3].shader = RadialGradientShader(
-                        center = Offset.Zero,
-                        radius = radii[i],
-                        colors = PoolAlphas.map { pourFront[i].copy(alpha = it * strength) },
-                        colorStops = PoolStops,
-                    )
+                    if (pouring) {
+                        colorsScratch.clear()
+                        for (a in PoolAlphas) colorsScratch.add(pourFront[i].copy(alpha = (a * strength).coerceIn(0f, 1f)))
+                        paints[i + 3].shader = RadialGradientShader(
+                            center = Offset.Zero,
+                            radius = radii[i],
+                            colors = colorsScratch,
+                            colorStops = PoolStops,
+                        )
+                    }
                 }
                 val veil = Brush.verticalGradient(
                     0f to Color.Transparent,
@@ -164,6 +173,7 @@ fun AmbientWash(
                     1f to ValenColors.Background.copy(alpha = fade),
                 )
                 val backFloor = if (pouring) under.deep else floor
+                val splashSteps = if (lowEnd) 56 else 72
                 onDrawBehind {
                     // Kept to its own area: the pour's paint is a circle far bigger than a band,
                     // and unclipped it painted the page under Home's band until the pour was done.
@@ -177,13 +187,14 @@ fun AmbientWash(
                         // The paint leads, then the light of the new colour fills in behind it.
                         val lead = (p + Motion.RepaintLead).coerceAtMost(1f)
                         drawPath(
-                            splash(from, lead, pourSeed, density, runs = true, out = leadPath, runAngles = runAngles, runWidths = runWidths, runLengths = runLengths),
-                            over.poolLeft.copy(alpha = 0.92f * strength),
+                            splash(from, lead, pourSeed, density, runs = true, out = leadPath, runAngles = runAngles, runWidths = runWidths, runLengths = runLengths, steps = splashSteps),
+                            over.poolLeft.copy(alpha = (0.92f * strength).coerceIn(0f, 1f)),
                         )
-                        clipPath(splash(from, p, pourSeed, density, runs = false, out = clipPath, runAngles = runAngles, runWidths = runWidths, runLengths = runLengths)) {
+                        clipPath(splash(from, p, pourSeed, density, runs = false, out = clipPath, runAngles = runAngles, runWidths = runWidths, runLengths = runLengths, steps = splashSteps)) {
                             drawPools(over.deep, paints, 3, turn)
                         }
                     }
+                    val light = lightState.value
                     if (light < 1f) drawRect(ValenColors.Background.copy(alpha = (1f - light) * 0.85f))
                     drawRect(veil)
                     }
@@ -221,6 +232,7 @@ private fun DrawScope.splash(
     runAngles: FloatArray = FloatArray(7),
     runWidths: FloatArray = FloatArray(7),
     runLengths: FloatArray = FloatArray(7),
+    steps: Int = 72,
 ): Path {
     val far = maxOf(
         hypot(from.x, from.y),
@@ -237,7 +249,6 @@ private fun DrawScope.splash(
     for (j in 0 until 7) runLengths[j] = (50f + random.nextFloat() * 130f) * density
     val r0 = reach * progress
     val path = out.apply { reset() }
-    val steps = 120
     for (k in 0..steps) {
         val a = k * 6.2832f / steps
         var r = r0 * (1f + 0.055f * sin(5f * a + phase) + 0.03f * sin(13f * a + phase * 2f))

@@ -222,6 +222,14 @@ fun PlaylistsScreen(
     }
 }
 
+private enum class LibraryFilter(val label: String) {
+    ALL("All"),
+    YOURS("Yours"),
+    MIXES("Mixes"),
+    ACCOUNT("Account"),
+    IMPORTED("Imported"),
+}
+
 private data class AccountSection(
     val provider: ProviderId,
     val loading: Boolean,
@@ -248,13 +256,38 @@ private fun PlaylistList(
     // A sleeve being named stays on the shelf across a trip elsewhere, like the scroll.
     var creating by rememberPageValue("playlists.creating", false)
     var query by rememberPageValue("playlists.query", "")
+    var filter by rememberPageValue("playlists.filter", LibraryFilter.ALL)
     val typed = query.trim()
 
     val savedKeys = remember(playlists) { playlists.mapNotNullTo(HashSet()) { it.source?.key } }
-    val filteredLibrary = remember(playlists, typed) {
-        if (typed.isEmpty()) playlists else playlists.filter { it.name.contains(typed, ignoreCase = true) }
+    val availableFilters = remember(playlists, accounts, connected, savedKeys) {
+        buildList {
+            add(LibraryFilter.ALL)
+            if (playlists.any { it.isOwn || it.isLiked }) add(LibraryFilter.YOURS)
+            if (playlists.any { it.smart != null }) add(LibraryFilter.MIXES)
+            val hasAccount = ProviderId.services.any { p -> p in connected && accounts[p]?.playlists?.any { it.sourceKey !in savedKeys } == true }
+            if (hasAccount) add(LibraryFilter.ACCOUNT)
+            if (playlists.any { it.isSourced && it.smart == null }) add(LibraryFilter.IMPORTED)
+        }
     }
-    val accountSections = remember(accounts, connected, savedKeys, typed) {
+    val activeFilter = if (filter in availableFilters) filter else LibraryFilter.ALL
+    LaunchedEffect(availableFilters, filter) {
+        if (filter !in availableFilters) filter = LibraryFilter.ALL
+    }
+
+    val filteredLibrary = remember(playlists, typed, activeFilter) {
+        val byCategory = when (activeFilter) {
+            LibraryFilter.ALL -> playlists
+            LibraryFilter.YOURS -> playlists.filter { it.isOwn || it.isLiked }
+            LibraryFilter.MIXES -> playlists.filter { it.smart != null }
+            LibraryFilter.ACCOUNT -> emptyList()
+            LibraryFilter.IMPORTED -> playlists.filter { it.isSourced && it.smart == null }
+        }
+        if (typed.isEmpty()) byCategory else byCategory.filter { it.name.contains(typed, ignoreCase = true) }
+    }
+    val showAccountSections = activeFilter == LibraryFilter.ALL || activeFilter == LibraryFilter.ACCOUNT
+    val accountSections = remember(accounts, connected, savedKeys, typed, showAccountSections) {
+        if (!showAccountSections) return@remember emptyList()
         ProviderId.services.mapNotNull { provider ->
             if (provider !in connected) return@mapNotNull null
             val acct = accounts[provider] ?: return@mapNotNull null
@@ -325,7 +358,26 @@ private fun PlaylistList(
                             modifier = Modifier.widthIn(max = 520.dp),
                         )
                     }
-                    Spacer(Modifier.height(Space.step8))
+                    if (availableFilters.size > 2) {
+                        Spacer(Modifier.height(Space.step3))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bleed(chrome.gutter)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = chrome.gutter),
+                        ) {
+                            availableFilters.forEach { tab ->
+                                FilterPill(
+                                    label = tab.label,
+                                    selected = activeFilter == tab,
+                                    onClick = { filter = tab },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Space.step6))
                 }
             }
 
@@ -692,6 +744,7 @@ private fun PlaylistDetail(
     var confirming by remember(playlist.id) { mutableStateOf(false) }
     var renaming by remember(playlist.id) { mutableStateOf(false) }
     var newName by remember(playlist.id) { mutableStateOf(playlist.name) }
+    var topFinderOpen by remember(playlist.id) { mutableStateOf(false) }
     // A new list arrives empty, ready for its first songs.
     val adding = remember(playlist.id) { SongFinder() }
 
@@ -1076,6 +1129,16 @@ private fun PlaylistDetail(
                                 )
                                 QuietButton(label = "Keep", small = true, onClick = { unkeeping = false })
                             }
+                            if (playlist.takesSongs && playlist.tracks.isNotEmpty()) {
+                                QuietButton(
+                                    label = if (topFinderOpen) "Done adding" else "Add songs",
+                                    icon = if (topFinderOpen) Icons.Rounded.Close else Icons.Rounded.Add,
+                                    onClick = {
+                                        topFinderOpen = !topFinderOpen
+                                        if (!topFinderOpen) adding.query = ""
+                                    },
+                                )
+                            }
                             if (playlist.tracks.isNotEmpty()) {
                                 app.valen.ui.menu.PlayThroughDropdown(
                                     key = "playlist:${playlist.id}",
@@ -1135,6 +1198,52 @@ private fun PlaylistDetail(
                         EmptyState(
                             title = "This playlist has no songs Valen can play",
                             body = "Sign in to the service that has them, then refresh the list.",
+                        )
+                    }
+                }
+            }
+
+            if (playlist.takesSongs && topFinderOpen && playlist.tracks.isNotEmpty()) {
+                item(key = "top-add-field") {
+                    PageRow {
+                        Column(modifier = Modifier.padding(bottom = Space.step3)) {
+                            SearchField(
+                                value = adding.query,
+                                onValueChange = { adding.query = it },
+                                placeholder = "Search for songs to add",
+                                onClear = { adding.query = "" },
+                                modifier = Modifier.widthIn(max = 520.dp),
+                            )
+                        }
+                    }
+                }
+                if (adding.searching && adding.results.isEmpty()) {
+                    item(key = "top-add-wait") { PageRow { SkeletonRows(3) } }
+                }
+                adding.failure?.let { reason ->
+                    item(key = "top-add-failure") { PageRow { InlineError(reason) } }
+                }
+                itemsIndexed(adding.results, key = { i, found -> "top-add:${found.key}#$i" }, contentType = { _, _ -> "add-song" }) { _, found ->
+                    val inside = manager.trackIn(playlist, found) != null
+                    PageRow(Modifier.animateItem()) {
+                        AddSongRow(
+                            track = found,
+                            inside = inside,
+                            listName = playlist.name,
+                            busy = found.key in adding.pending,
+                            onPlay = { scope.launch { coordinator.play(found) } },
+                            onAdd = {
+                                if (found.key !in adding.pending) {
+                                    adding.pending = adding.pending + found.key
+                                    scope.launch {
+                                        try {
+                                            val result = manager.addTrack(playlist, found)
+                                            if (result is app.valen.core.PlaylistAddResult.Added) onEnsureSaved?.invoke()
+                                            coordinator.reportPlaylistAddition(result)
+                                        } finally { adding.pending = adding.pending - found.key }
+                                    }
+                                }
+                            },
                         )
                     }
                 }
@@ -1282,7 +1391,7 @@ private fun PlaylistDetail(
                 adding.failure?.let { reason ->
                     item(key = "add-failure") { PageRow { InlineError(reason) } }
                 }
-                items(adding.results, key = { "add:${it.key}" }, contentType = { "add-song" }) { found ->
+                itemsIndexed(adding.results, key = { i, found -> "add:${found.key}#$i" }, contentType = { _, _ -> "add-song" }) { _, found ->
                     val inside = manager.trackIn(playlist, found) != null
                     PageRow(Modifier.animateItem()) {
                         AddSongRow(
@@ -1327,7 +1436,7 @@ private fun PlaylistDetail(
                         )
                     }
                 }
-                items(playlist.unmatched, key = { it.title + "|" + it.artist }, contentType = { "unmatched" }) { entry ->
+                itemsIndexed(playlist.unmatched, key = { i, entry -> "${entry.title}|${entry.artist}#$i" }, contentType = { _, _ -> "unmatched" }) { _, entry ->
                     PageRow {
                         Column(
                             modifier = Modifier
@@ -1474,7 +1583,7 @@ private fun UnavailableRow(track: Track, onSignIn: () -> Unit) {
 
 /** One row of a full-width list, clear of the side panel and inside the gutters. */
 /** A list this long gets the field to find a song in it, and the sorts. */
-private const val ToolsFrom = 10
+private const val ToolsFrom = 2
 
 @Composable
 private fun PageRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {

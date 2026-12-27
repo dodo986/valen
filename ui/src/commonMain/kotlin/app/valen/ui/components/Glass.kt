@@ -109,19 +109,32 @@ val LocalBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 /** Records what this draws into [backdrop], and draws it as usual. */
 @Composable
 fun Modifier.backdropSource(backdrop: Backdrop): Modifier {
-    val layer = rememberGraphicsLayer()
-    backdrop.layer = layer
+    val surfaceEpoch = app.valen.ui.rememberSurfaceEpoch()
+    val layer = androidx.compose.runtime.key(surfaceEpoch) { rememberGraphicsLayer() }
+    DisposableEffect(backdrop, layer) {
+        backdrop.layer = layer
+        Snapshot.withoutReadObservation { backdrop.frame++ }
+        onDispose {
+            if (backdrop.layer === layer) backdrop.layer = null
+        }
+    }
     return this
         .onGloballyPositioned { backdrop.origin = it.positionInRoot() }
         .drawWithContent {
-            if (backdrop.readers <= 0) {
+            if (backdrop.readers <= 0 || layer.isReleased || size.width <= 0f || size.height <= 0f) {
                 drawContent()
                 return@drawWithContent
             }
-            layer.record { this@drawWithContent.drawContent() }
-            drawLayer(layer)
-            // Written without being read here, or the source would invalidate itself forever.
-            Snapshot.withoutReadObservation { backdrop.frame++ }
+            try {
+                if (backdrop.layer !== layer) backdrop.layer = layer
+                layer.record { this@drawWithContent.drawContent() }
+                drawLayer(layer)
+                // Written without being read here, or the source would invalidate itself forever.
+                Snapshot.withoutReadObservation { backdrop.frame++ }
+            } catch (_: Throwable) {
+                // Never leave the screen black if Android HWUI discarded the layer mid-transition.
+                drawContent()
+            }
         }
 }
 
@@ -149,6 +162,7 @@ fun GlassSurface(
     val backdrop = LocalBackdrop.current
     val reduced = LocalReducedMotion.current
     val compact = LocalChrome.current.compact
+    val mobile = compact || app.valen.ui.isAndroid
     val elementBlur = LocalElementBlur.current
     // Under Battery Saver, animations off, or Element Blur disabled, glass uses its solid fill:
     // a live blur is the dearest thing a mid-range phone draws here.
@@ -156,7 +170,7 @@ fun GlassSurface(
     var position by remember { mutableStateOf(Offset.Zero) }
     var hovered by remember { mutableStateOf(false) }
     val lastPointer = remember { arrayOf(Offset.Zero) }
-    val glintState = if (compact || reduced) {
+    val glintState = if (mobile || reduced) {
         null
     } else {
         animateFloatAsState(
@@ -200,10 +214,10 @@ fun GlassSurface(
     LaunchedEffect(orbit && !reduced && wallVisible, sweepKey) {
         circling = orbit && !reduced && wallVisible
         if (!circling) return@LaunchedEffect
-        val laps = if (compact) 1 else OrbitLaps
-        if (compact) {
-            // On mobile, step the soft rim light at ~30 Hz for one lap instead of hammering
-            // 120 Hz frames for 13 seconds on every song start.
+        val laps = if (mobile) 1 else OrbitLaps
+        if (mobile) {
+            // On Android (phones & tablets), step the soft rim light at ~30 Hz for one lap instead
+            // of hammering 90-144 Hz frames for 13 seconds on every song start.
             val totalMs = laps * Motion.OrbitMs.toLong()
             var elapsed = 0L
             while (elapsed < totalMs) {
@@ -250,7 +264,7 @@ fun GlassSurface(
             }
             .onGloballyPositioned { position = it.positionInRoot() }
             .then(
-                if (compact || reduced) {
+                if (mobile || reduced) {
                     Modifier
                 } else {
                     Modifier.pointerInput(Unit) {
@@ -291,8 +305,10 @@ fun GlassSurface(
                 .graphicsLayer()
                 .drawWithCache {
                     val outline = shape.createOutline(size, layoutDirection, this)
-                    val measure = PathMeasure().apply { setPath(Path().apply { addOutline(outline) }, true) }
-                    val h = size.height
+                    val measure = if (orbit) {
+                        PathMeasure().apply { setPath(Path().apply { addOutline(outline) }, true) }
+                    } else null
+                    val h = size.height.coerceAtLeast(1f)
                     val reach = (64.dp.toPx() / h).coerceIn(0.08f, 0.5f)
                     val rim = Brush.verticalGradient(
                         0f to ValenColors.GlassSpecular,
@@ -300,7 +316,7 @@ fun GlassSurface(
                         1f - reach to Color.Transparent,
                         1f to ValenColors.GlassSpecular.copy(alpha = 0.32f),
                     )
-                    val sheenDepth = minOf(h * 0.55f, 120.dp.toPx())
+                    val sheenDepth = minOf(h * 0.55f, 120.dp.toPx()).coerceAtLeast(1f)
                     val sheen = Brush.verticalGradient(
                         0f to ValenColors.GlassSheen,
                         1f to Color.Transparent,
@@ -318,7 +334,7 @@ fun GlassSurface(
                             cachedRim = rim,
                             cachedSheen = sheen,
                         )
-                        if (o > 0f) drawOrbit(outline, measure, turn.floatValue, o)
+                        if (o > 0f && measure != null) drawOrbit(outline, measure, turn.floatValue, o)
                     }
                 },
         )
@@ -351,8 +367,12 @@ fun GlassBackdropCard(
 ) {
     val reduced = LocalReducedMotion.current
     val compact = LocalChrome.current.compact
+    val mobile = compact || app.valen.ui.isAndroid
     val elementBlur = LocalElementBlur.current
-    val clear = GlassBlur.supported && !reduced && elementBlur
+    // On Android, GlassBackdropCard lives inside Wall's backdropSource; running a nested
+    // RenderEffect blur inside a full-screen GraphicsLayer doubles Mali GPU fillrate and stalls
+    // scrolling. Use the smooth tonal fallback behind the frosted veil + specular rim instead.
+    val clear = GlassBlur.supported && !reduced && elementBlur && !app.valen.ui.isAndroid
     val density = LocalDensity.current
 
     var hovered by remember { mutableStateOf(false) }
@@ -366,7 +386,7 @@ fun GlassBackdropCard(
             }
         }
     }
-    val glintState = if (compact || reduced) {
+    val glintState = if (mobile || reduced) {
         null
     } else {
         animateFloatAsState(
@@ -392,12 +412,15 @@ fun GlassBackdropCard(
     val cornerPx = with(density) { corner.toPx() }
     val bleed = (blurPx * 1.25f + bendPx).roundToInt()
     val downscale = GlassBlur.downscale.coerceAtLeast(1f)
-    val cache = remember { EffectCache() }
+    val surfaceEpoch = app.valen.ui.rememberSurfaceEpoch()
+    val cache = remember(surfaceEpoch) { EffectCache() }
 
     Box(
         modifier = modifier
             .then(
-                if (compact && onHoverChanged == null) {
+                if (mobile && onHoverChanged == null) {
+                    Modifier
+                } else if (app.valen.ui.isAndroid) {
                     Modifier
                 } else {
                     Modifier.pointerInput(Unit) {
@@ -494,7 +517,7 @@ fun GlassBackdropCard(
                 .graphicsLayer()
                 .drawWithCache {
                     val outline = shape.createOutline(size, layoutDirection, this)
-                    val h = size.height
+                    val h = size.height.coerceAtLeast(1f)
                     val reach = (64.dp.toPx() / h).coerceIn(0.08f, 0.5f)
                     val rim = Brush.verticalGradient(
                         0f to ValenColors.GlassSpecular,
@@ -502,7 +525,7 @@ fun GlassBackdropCard(
                         1f - reach to Color.Transparent,
                         1f to ValenColors.GlassSpecular.copy(alpha = 0.32f),
                     )
-                    val sheenDepth = minOf(h * 0.55f, 120.dp.toPx())
+                    val sheenDepth = minOf(h * 0.55f, 120.dp.toPx()).coerceAtLeast(1f)
                     val sheen = Brush.verticalGradient(
                         0f to ValenColors.GlassSheen,
                         1f to Color.Transparent,
@@ -544,9 +567,11 @@ internal fun BoxScope.GlassBackdrop(
     val cornerPx = corner?.let { with(density) { it.toPx() } }
     // The blur sigma is blur / 2f; 2.5σ (~1.25 * blur) plus bend covers the blur tail and rim refraction.
     val bleed = (blur * 1.25f + bend).roundToInt()
-    val cache = remember { EffectCache() }
-    DisposableEffect(backdrop) {
+    val surfaceEpoch = app.valen.ui.rememberSurfaceEpoch()
+    val cache = remember(surfaceEpoch) { EffectCache() }
+    DisposableEffect(backdrop, surfaceEpoch) {
         backdrop.readers++
+        Snapshot.withoutReadObservation { backdrop.frame++ }
         onDispose { backdrop.readers = (backdrop.readers - 1).coerceAtLeast(0) }
     }
     // The page is sampled at most every [Glass.backdropStep] while it moves: a pour or a scroll
@@ -594,12 +619,15 @@ internal fun BoxScope.GlassBackdrop(
             }
             .drawBehind {
                 val layer = backdrop.layer ?: return@drawBehind
+                if (layer.isReleased || size.width <= 0f || size.height <= 0f) return@drawBehind
                 @Suppress("UNUSED_VARIABLE")
                 val frame = seen
                 val shift = backdrop.origin - (position() - Offset(bleed.toFloat(), bleed.toFloat()))
-                clipRect(0f, 0f, size.width, size.height) {
-                    scale(1f / downscale, 1f / downscale, Offset.Zero) {
-                        translate(shift.x, shift.y) { drawLayer(layer) }
+                runCatching {
+                    clipRect(0f, 0f, size.width, size.height) {
+                        scale(1f / downscale, 1f / downscale, Offset.Zero) {
+                            translate(shift.x, shift.y) { drawLayer(layer) }
+                        }
                     }
                 }
             },
@@ -668,7 +696,7 @@ internal fun DrawScope.drawGlassLight(
     val hair = 1.dp.toPx()
     drawOutline(outline, ValenColors.GlassEdge, style = Stroke(hair * 2f))
 
-    val h = size.height
+    val h = size.height.coerceAtLeast(1f)
     val rim = cachedRim ?: run {
         val reach = (64.dp.toPx() / h).coerceIn(0.08f, 0.5f)
         Brush.verticalGradient(
@@ -681,7 +709,7 @@ internal fun DrawScope.drawGlassLight(
     drawOutline(outline, rim, style = Stroke(hair * 2.4f))
 
     val sheen = cachedSheen ?: run {
-        val sheenDepth = minOf(h * 0.55f, 120.dp.toPx())
+        val sheenDepth = minOf(h * 0.55f, 120.dp.toPx()).coerceAtLeast(1f)
         Brush.verticalGradient(
             0f to ValenColors.GlassSheen,
             1f to Color.Transparent,
@@ -740,7 +768,7 @@ internal fun DrawScope.drawGlassLight(
 private fun DrawScope.drawOrbit(outline: Outline, measure: PathMeasure, phase: Float, strength: Float) {
     val length = measure.length
     if (length <= 0f) return
-    val reach = minOf(size.height * 1.6f, 140.dp.toPx())
+    val reach = minOf(size.height * 1.6f, 140.dp.toPx()).coerceAtLeast(1f)
     val strokeWidth = 1.dp.toPx() * 3f
     drawOrbitPoint(outline, measure, length, reach, strokeWidth, phase, strength, 0f, 1f)
     drawOrbitPoint(outline, measure, length, reach, strokeWidth, phase, strength, 0.5f, 0.45f)
