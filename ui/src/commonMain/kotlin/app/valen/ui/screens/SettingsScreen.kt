@@ -274,7 +274,7 @@ private val SettingsSearchIndex = listOf(
     SettingsSearchEntry("Audio quality", SettingsPart.Playback, "auto standard high bitrate stream", section = "Audio quality"),
     SettingsSearchEntry("Normalize volume & Skip silence", SettingsPart.Playback, "normalize loudness skip silence mono crossfeed", section = "Audio defaults"),
     SettingsSearchEntry("Mono audio & Headphone crossfeed", SettingsPart.Playback, "mono crossfeed stereo headphones", section = "Audio defaults"),
-    SettingsSearchEntry("Keep playing (Auto-radio)", SettingsPart.Playback, "queue radio keep playing", section = "Queue & Radio"),
+    SettingsSearchEntry("Keep playing (Auto radio)", SettingsPart.Playback, "queue radio keep playing", section = "Queue & Radio"),
     SettingsSearchEntry("Filter AI slop music", SettingsPart.Playback, "ai slop suno udio generated filter recommendations mixes radio", section = "Queue & Radio"),
     SettingsSearchEntry("Private mode", SettingsPart.Playback, "private incognito history stats recap", section = "Listening"),
     SettingsSearchEntry("Lyrics & Pen marks", SettingsPart.Playback, "lyrics stage pen marks moving words sparse standard frequent", section = "Lyrics"),
@@ -741,7 +741,7 @@ private fun ServicesPart(coordinator: PlaybackCoordinator) {
     val killedProviders by coordinator.killedProviders.collectAsState()
     val busyProviders by coordinator.busyProviders.collectAsState()
     val killSheet = LocalSpotifyKillSheet.current
-    Note("Sign-in opens the service's own page. Valen never sees your password and never asks for it.", Modifier.arrive(1))
+    Note("Signing in opens the service's own page. Valen never sees your password and never asks for it.", Modifier.arrive(1))
     Group(
         coordinator.services.map { provider ->
             {
@@ -912,7 +912,7 @@ private fun ScrobbleSection(scrobbler: app.valen.core.ScrobbleController) {
                         scope.launch {
                             scrobbler.signInWithPassword(activeSvc, username, password, apiKey, apiSecret)
                                 .onSuccess { editingService = null; password = "" }
-                                .onFailure { errorMsg = it.message ?: "Sign-in failed" }
+                                .onFailure { errorMsg = it.message ?: "Sign in failed" }
                             busy = false
                         }
                     },
@@ -939,7 +939,7 @@ private fun ScrobbleSection(scrobbler: app.valen.core.ScrobbleController) {
                     )
                     if (pendingToken != null) {
                         PrimaryButton(
-                            label = if (busy) "Finishing…" else "Complete sign-in",
+                            label = if (busy) "Finishing…" else "Complete sign in",
                             small = true,
                             onClick = {
                                 val tok = pendingToken ?: return@PrimaryButton
@@ -1014,7 +1014,7 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
             {
                 SwitchRow(
                     title = "Filter AI slop music",
-                    body = "Keeps AI-generated tracks, Suno/Udio content farms, and release-flood slop out of your mixes, radio, and Home recommendations.",
+                    body = "Keeps AI generated tracks, Suno/Udio content farms, and spam release slop out of your mixes, radio, and Home recommendations.",
                     checked = settings.filterAiSlop,
                     onChange = coordinator::setFilterAiSlop,
                 )
@@ -1047,7 +1047,7 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
             {
                 SwitchRow(
                     title = "Mono audio",
-                    body = "Combines left and right channels for single-ear listening.",
+                    body = "Combines left and right channels for one ear listening.",
                     checked = sound.mono,
                     onChange = { on -> scope.launch { coordinator.setEffects(sound.copy(on = true, mono = on)) } },
                 )
@@ -1061,7 +1061,7 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
                             Text("Headphone crossfeed", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
-                            Text("Blends stereo slightly for a speaker-like stage.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+                            Text("Blends stereo slightly for a more open speaker stage.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
                         }
                         Text(
                             "${(sound.crossfeed * 100f).roundToInt()}%",
@@ -1235,7 +1235,7 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
         )
         val crossfadeSummary = when (settings.effectiveCrossfadeMode()) {
             CrossfadeMode.OFF -> "Off · plays songs back to back"
-            CrossfadeMode.AUTO -> "Auto · smooth 5 s equal-power blend"
+            CrossfadeMode.AUTO -> "Auto · smooth 5 s equal power blend"
             CrossfadeMode.MANUAL -> "Manual · ${settings.effectiveCrossfadeMs() / 1000} s overlap"
             CrossfadeMode.CROSSMIX -> "Crossmix · adaptive ${settings.effectiveCrossfadeMs() / 1000} s mix"
         }
@@ -1499,7 +1499,7 @@ private fun ColorSubcategory(coordinator: PlaybackCoordinator) {
         listOf {
             SwitchRow(
                 title = "Element blur",
-                body = "Soft depth-of-field blur on inactive lyric lines and glass overlays.",
+                body = "Soft depth blur on inactive lyric lines and glass overlays.",
                 checked = settings.elementBlur,
                 onChange = coordinator::setElementBlur,
             )
@@ -1536,7 +1536,7 @@ private fun NowPlayingSubcategory(coordinator: PlaybackCoordinator) {
             {
                 SwitchRow(
                     title = "Graffiti visualizer in background",
-                    body = "Sprays a beat-reactive graffiti piece with wet drips and splatters across Now Playing backgrounds.",
+                    body = "Sprays a graffiti piece that moves to the beat with wet drips and splatters across Now Playing backgrounds.",
                     checked = settings.nowPlayingVisualizer,
                     onChange = coordinator::setNowPlayingVisualizer,
                 )
@@ -1552,7 +1552,7 @@ private fun NowPlayingSubcategory(coordinator: PlaybackCoordinator) {
             {
                 SwitchRow(
                     title = "Element blur",
-                    body = "Soft depth-of-field blur on inactive lyric lines.",
+                    body = "Soft depth blur on inactive lyric lines.",
                     checked = settings.elementBlur,
                     onChange = coordinator::setElementBlur,
                 )
@@ -1657,7 +1657,7 @@ private fun DownloadsPart(coordinator: PlaybackCoordinator) {
     val shelf = coordinator.offline ?: return
     val settings by coordinator.settings.collectAsState()
     Note(
-        "A downloaded playlist plays with no network and no sign-in. Each song is the best stream its service offers, " +
+        "A downloaded playlist plays with no network and no account needed. Each song is the best stream its service offers, " +
             "kept as it came (only tagged, never encoded again). Spotify songs are kept as the same recording from " +
             "YouTube Music or SoundCloud, so Spotify is never asked for anything.",
         Modifier.arrive(1),
@@ -1714,7 +1714,7 @@ private fun DownloadsPart(coordinator: PlaybackCoordinator) {
         Spacer(Modifier.height(Space.step8))
         SectionHeader(title = "Backup & restore", modifier = Modifier.arrive(3, ItemArrival.Swing))
         Note(
-            "Exports playlists, stats, and preferences to a token-free .zip archive. Sign-ins and secrets are never included.",
+            "Exports playlists, stats, and preferences to a clean .zip archive. Accounts and secrets are never included.",
             Modifier.arrive(4),
         )
         Group(
@@ -2137,7 +2137,7 @@ private fun ClearData(onClear: () -> Unit) {
                 Text("Start over?", style = MaterialTheme.typography.headlineMedium, color = ValenColors.Text)
                 Spacer(Modifier.height(Space.step2))
                 Text(
-                    "This removes your playlists, listening, pictures and settings, then opens the welcome again. Your service sign-ins stay.",
+                    "This removes your playlists, listening, pictures and settings, then opens the welcome again. Your connected accounts stay.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ValenColors.Text2,
                 )

@@ -82,7 +82,7 @@ internal fun SyncSettingsPart(coordinator: PlaybackCoordinator) {
     var deviceNameDraft by remember(prefs.deviceName) { mutableStateOf(prefs.deviceName) }
 
     Note(
-        "Sync your profile, playlists, taste, and live playback between desktop and Android directly over your local Wi-Fi — encrypted end to end, with no cloud account.",
+        "Sync your profile, playlists, taste, and live playback between desktop and Android directly over your local Wi-Fi. Encrypted end to end, with no cloud account.",
         Modifier.arrive(1),
     )
 
@@ -100,7 +100,7 @@ internal fun SyncSettingsPart(coordinator: PlaybackCoordinator) {
                         peer = peer,
                         nowPlayingTitle = remoteMap[peer.deviceId]?.track?.let { t ->
                             val prefix = if (remoteMap[peer.deviceId]?.isPlaying == true) "Playing" else "Paused"
-                            "$prefix · ${t.title} — ${t.artist}"
+                            "$prefix · ${t.title} · ${t.artist}"
                         },
                         confirmingUnpair = confirmingUnpairId == peer.deviceId,
                         onControl = { remoteSheet.show(peer.deviceId) },

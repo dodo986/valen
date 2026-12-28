@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -53,6 +54,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -119,22 +121,84 @@ internal data class WideNavModel(
     val onOpenSearchWithQuery: (String) -> Unit,
 )
 
+/** Slot ID prefix for scrollable playlist chips registered into [HorizontalBarGeometry]. */
+internal const val PlaylistSlotPrefix = "pl:"
+
+internal fun playlistSlotId(key: String): String = "$PlaylistSlotPrefix$key"
+
 /**
  * Coordinate registry for a horizontal navigation bar, modeled directly on `SidebarGeometry` so
- * one liquid active droplet and one gliding hover lens travel seamlessly across every control.
+ * one liquid active droplet and one gliding hover lens travel seamlessly across every control —
+ * including scrollable playlist chips in the top bar.
  */
 @Stable
 internal class HorizontalBarGeometry {
     var hostOrigin by mutableStateOf(Offset.Zero)
+    var hoveredId by mutableStateOf<String?>(null)
     private val slotRoots = mutableStateMapOf<String, Rect>()
 
+    var playlistViewportRoot by mutableStateOf<Rect?>(null)
+    var playlistListState by mutableStateOf<LazyListState?>(null)
+    var playlistItemHeightPx by mutableFloatStateOf(0f)
+    var playlistLeftFade: (() -> Float)? = null
+    var playlistRightFade: (() -> Float)? = null
+
     fun register(id: String, boundsInRoot: Rect) {
-        slotRoots[id] = boundsInRoot
+        if (slotRoots[id] != boundsInRoot) slotRoots[id] = boundsInRoot
     }
 
-    fun rectOf(id: String): Rect? = slotRoots[id]?.translate(-hostOrigin)
+    fun updatePlaylistViewport(rect: Rect) {
+        if (playlistViewportRoot != rect) playlistViewportRoot = rect
+    }
+
+    fun playlistViewportLocal(): Rect? = playlistViewportRoot?.translate(-hostOrigin)
+
+    fun rectOf(id: String): Rect? {
+        if (id.startsWith(PlaylistSlotPrefix)) {
+            val vp = playlistViewportLocal() ?: return null
+            val listState = playlistListState ?: return null
+            val key = id.removePrefix(PlaylistSlotPrefix)
+            val layout = listState.layoutInfo
+            val info = layout.visibleItemsInfo.firstOrNull { it.key == key } ?: return null
+            val pad = layout.beforeContentPadding
+            val left = vp.left + (info.offset + pad).toFloat()
+            val right = left + info.size.toFloat()
+            val h = playlistItemHeightPx.takeIf { it > 0f } ?: vp.height
+            val top = vp.top + (vp.height - h) * 0.5f
+            return Rect(left, top, right, top + h)
+        }
+        return slotRoots[id]?.translate(-hostOrigin)
+    }
+
+    fun playlistEdgeAlphaOf(rect: Rect, id: String?, leftFeatherPx: Float, rightFadePx: Float): Float {
+        if (id == null || !id.startsWith(PlaylistSlotPrefix)) return 1f
+        val vp = playlistViewportLocal() ?: return 1f
+        val leftFade = playlistLeftFade?.invoke() ?: 0f
+        val rightFade = playlistRightFade?.invoke() ?: 0f
+        val leftAlpha = if (leftFade > 0.005f && leftFeatherPx > 1f) {
+            val t = ((rect.right - vp.left) / leftFeatherPx).coerceIn(0f, 1f)
+            1f - leftFade * (1f - t)
+        } else 1f
+        val rightAlpha = if (rightFade > 0.005f && rightFadePx > 1f) {
+            val t = ((vp.right - rect.left) / rightFadePx).coerceIn(0f, 1f)
+            1f - rightFade * (1f - t)
+        } else 1f
+        return minOf(leftAlpha, rightAlpha).coerceIn(0f, 1f)
+    }
 
     fun hitTest(localPos: Offset, padX: Float): String? {
+        val vp = playlistViewportLocal()
+        if (vp != null && localPos.x in vp.left..vp.right && localPos.y in vp.top..vp.bottom) {
+            val layout = playlistListState?.layoutInfo ?: return null
+            val pad = layout.beforeContentPadding
+            val localX = localPos.x - vp.left
+            val hit = layout.visibleItemsInfo.firstOrNull {
+                val left = it.offset + pad - padX
+                val right = it.offset + pad + it.size + padX
+                localX >= left && localX <= right
+            }
+            return (hit?.key as? String)?.let(::playlistSlotId)
+        }
         for ((id, raw) in slotRoots) {
             val r = raw.translate(-hostOrigin)
             if (localPos.x in (r.left - padX)..(r.right + padX) && localPos.y in r.top..r.bottom) {
@@ -145,8 +209,9 @@ internal class HorizontalBarGeometry {
     }
 
     fun isInBarBand(localPos: Offset): Boolean {
+        val vp = playlistViewportLocal()
         val rects = slotRoots.values
-        if (rects.isEmpty()) return false
+        if (rects.isEmpty() && vp == null) return false
         var minY = Float.POSITIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
         var minX = Float.POSITIVE_INFINITY
@@ -157,6 +222,12 @@ internal class HorizontalBarGeometry {
             if (r.bottom > maxY) maxY = r.bottom
             if (r.left < minX) minX = r.left
             if (r.right > maxX) maxX = r.right
+        }
+        if (vp != null) {
+            if (vp.top < minY) minY = vp.top
+            if (vp.bottom > maxY) maxY = vp.bottom
+            if (vp.left < minX) minX = vp.left
+            if (vp.right > maxX) maxX = vp.right
         }
         return localPos.y in minY..maxY && localPos.x in minX..maxX
     }
@@ -186,12 +257,32 @@ internal fun HorizontalBarTrack(
     val density = LocalDensity.current
     val geometry = remember { HorizontalBarGeometry() }
     val gapPadPx = with(density) { 4.dp.toPx() }
+    val leftFeatherPx = with(density) { 28.dp.toPx() }
+    val rightFadePx = with(density) { 52.dp.toPx() }
 
     var hoveredId by remember { mutableStateOf<String?>(null) }
     var inGap by remember { mutableStateOf(false) }
     val pointerRef = remember { arrayOf<Offset?>(null) }
 
-    // Hold the lens briefly when crossing between two controls so the spring glides smoothly.
+    LaunchedEffect(hoveredId) {
+        geometry.hoveredId = hoveredId
+    }
+
+    // re-hit-test if the strip scrolls under a parked cursor  m4kp2
+    LaunchedEffect(geometry) {
+        snapshotFlow {
+            val vp = geometry.playlistViewportLocal()
+            val layout = geometry.playlistListState?.layoutInfo
+            Triple(vp, layout?.visibleItemsInfo?.firstOrNull()?.let { it.index to it.offset }, layout?.beforeContentPadding)
+        }.collect { (vp, _, _) ->
+            val pos = pointerRef[0] ?: return@collect
+            if (vp != null && pos.x in vp.left..vp.right && pos.y in vp.top..vp.bottom) {
+                hoveredId = geometry.hitTest(pos, gapPadPx)
+            }
+        }
+    }
+
+    // tiny grace window so dragging the mouse across a gap doesn't kill the lens
     LaunchedEffect(inGap) {
         if (!inGap) return@LaunchedEffect
         delay(180L)
@@ -199,7 +290,6 @@ internal fun HorizontalBarTrack(
         inGap = false
     }
 
-    // Active droplet edges & settle bulge.
     val activeLeft = remember { Animatable(0f) }
     val activeTop = remember { Animatable(0f) }
     val activeRight = remember { Animatable(0f) }
@@ -208,6 +298,7 @@ internal fun HorizontalBarTrack(
     var activeDir by remember { mutableFloatStateOf(1f) }
     var activeRestWidth by remember { mutableFloatStateOf(with(density) { 72.dp.toPx() }) }
     var activeVisible by remember { mutableStateOf(false) }
+    var activeCrossing by remember { mutableStateOf(false) }
     var settledActive by remember { mutableStateOf<String?>(null) }
     val activeAlpha by animateFloatAsState(
         targetValue = if (activeVisible) 1f else 0f,
@@ -219,6 +310,7 @@ internal fun HorizontalBarTrack(
         if (activeId == null) {
             activeVisible = false
             settledActive = null
+            activeCrossing = false
             return@LaunchedEffect
         }
         snapshotFlow { geometry.rectOf(activeId) }.collectLatest { rect ->
@@ -226,21 +318,26 @@ internal fun HorizontalBarTrack(
                 activeVisible = false
                 return@collectLatest
             }
-            val switching = settledActive != null &&
-                settledActive != activeId &&
+            val prev = settledActive
+            val switching = prev != null &&
+                prev != activeId &&
                 activeVisible &&
                 !reduced &&
                 activeRight.value > activeLeft.value
+            val crossingBoundary = switching &&
+                (prev.startsWith(PlaylistSlotPrefix) != activeId.startsWith(PlaylistSlotPrefix))
             settledActive = activeId
             activeVisible = true
             activeRestWidth = rect.width.coerceAtLeast(1f)
             if (!switching) {
+                activeCrossing = false
                 activeLeft.snapTo(rect.left)
                 activeTop.snapTo(rect.top)
                 activeRight.snapTo(rect.right)
                 activeBottom.snapTo(rect.bottom)
                 return@collectLatest
             }
+            activeCrossing = crossingBoundary
             val movingRight = rect.center.x > (activeLeft.value + activeRight.value) * 0.5f
             activeDir = if (movingRight) 1f else -1f
             activeBulge.snapTo(0f)
@@ -250,18 +347,19 @@ internal fun HorizontalBarTrack(
                 launch { activeLeft.animateTo(rect.left, if (movingRight) Motion.liquidTrail() else Motion.liquidLead()) }
                 launch { activeRight.animateTo(rect.right, if (movingRight) Motion.liquidLead() else Motion.liquidTrail()) }
             }
+            activeCrossing = false
             activeBulge.snapTo(1f)
             activeBulge.animateTo(0f, Motion.jelly())
         }
     }
 
-    // Hover lens edges & liquid morph across every slot in the bar.
     val lensLeft = remember { Animatable(0f) }
     val lensTop = remember { Animatable(0f) }
     val lensRight = remember { Animatable(0f) }
     val lensBottom = remember { Animatable(0f) }
     var lensDir by remember { mutableFloatStateOf(1f) }
     var lensRestWidth by remember { mutableFloatStateOf(with(density) { 44.dp.toPx() }) }
+    var lensCrossing by remember { mutableStateOf(false) }
     var lastLens by remember { mutableStateOf<String?>(null) }
     val lensAlpha by animateFloatAsState(
         targetValue = if (hoveredId != null && hoveredId != activeId && !reduced) 1f else 0f,
@@ -276,6 +374,7 @@ internal fun HorizontalBarTrack(
                 snapshotFlow { lensAlpha <= 0.01f }.first { it }
             }
             lastLens = null
+            lensCrossing = false
             return@LaunchedEffect
         }
         snapshotFlow { geometry.rectOf(target) }.collectLatest { rect ->
@@ -283,15 +382,19 @@ internal fun HorizontalBarTrack(
             val prev = lastLens
             val switched = prev != null && prev != target
             val shouldAnimate = switched && (lensAlpha > 0.01f || prev == activeId)
+            val crossingBoundary = shouldAnimate &&
+                (prev.startsWith(PlaylistSlotPrefix) != target.startsWith(PlaylistSlotPrefix))
             lastLens = target
             lensRestWidth = rect.width.coerceAtLeast(1f)
             if (!shouldAnimate) {
+                lensCrossing = false
                 lensLeft.snapTo(rect.left)
                 lensTop.snapTo(rect.top)
                 lensRight.snapTo(rect.right)
                 lensBottom.snapTo(rect.bottom)
                 return@collectLatest
             }
+            lensCrossing = crossingBoundary
             val movingRight = rect.center.x > (lensLeft.value + lensRight.value) * 0.5f
             lensDir = if (movingRight) 1f else -1f
             coroutineScope {
@@ -300,6 +403,7 @@ internal fun HorizontalBarTrack(
                 launch { lensLeft.animateTo(rect.left, if (movingRight) Motion.liquidTrail() else Motion.liquidLead()) }
                 launch { lensRight.animateTo(rect.right, if (movingRight) Motion.liquidLead() else Motion.liquidTrail()) }
             }
+            lensCrossing = false
         }
     }
 
@@ -339,28 +443,70 @@ internal fun HorizontalBarTrack(
                 if (lensAlpha > 0.005f && lensRight.value > lensLeft.value) {
                     val rect = Rect(lensLeft.value, lensTop.value, lensRight.value, lensBottom.value)
                     val elongation = ((rect.width - lensRestWidth) / lensRestWidth.coerceAtLeast(1f)).coerceAtLeast(0f)
-                    drawDroplet(
-                        rect = rect,
-                        vertical = false,
-                        alpha = lensAlpha * 0.42f,
-                        pinch = (elongation * 0.14f).coerceIn(0f, Motion.DropletPinchMax),
-                        bulge = 0f,
-                        leadBias = lensDir * (elongation * 1.1f).coerceIn(0f, 1f),
-                        glint = null,
-                    )
+                    val edgeAlpha = if (lensCrossing) 1f else geometry.playlistEdgeAlphaOf(rect, lastLens, leftFeatherPx, rightFadePx)
+                    val clipVp = if (!lensCrossing && lastLens?.startsWith(PlaylistSlotPrefix) == true) {
+                        geometry.playlistViewportLocal()
+                    } else null
+                    val a = lensAlpha * edgeAlpha * 0.42f
+                    if (a > 0.005f) {
+                        if (clipVp != null) {
+                            clipRect(clipVp.left, clipVp.top, clipVp.right, clipVp.bottom) {
+                                drawDroplet(
+                                    rect = rect,
+                                    vertical = false,
+                                    alpha = a,
+                                    pinch = (elongation * 0.14f).coerceIn(0f, Motion.DropletPinchMax),
+                                    bulge = 0f,
+                                    leadBias = lensDir * (elongation * 1.1f).coerceIn(0f, 1f),
+                                    glint = null,
+                                )
+                            }
+                        } else {
+                            drawDroplet(
+                                rect = rect,
+                                vertical = false,
+                                alpha = a,
+                                pinch = (elongation * 0.14f).coerceIn(0f, Motion.DropletPinchMax),
+                                bulge = 0f,
+                                leadBias = lensDir * (elongation * 1.1f).coerceIn(0f, 1f),
+                                glint = null,
+                            )
+                        }
+                    }
                 }
                 if (activeAlpha > 0.005f && activeRight.value > activeLeft.value) {
                     val rect = Rect(activeLeft.value, activeTop.value, activeRight.value, activeBottom.value)
                     val elongation = ((rect.width - activeRestWidth) / activeRestWidth.coerceAtLeast(1f)).coerceAtLeast(0f)
-                    drawDroplet(
-                        rect = rect,
-                        vertical = false,
-                        alpha = activeAlpha,
-                        pinch = (elongation * 0.16f).coerceIn(0f, Motion.DropletPinchMax),
-                        bulge = activeBulge.value,
-                        leadBias = activeDir * (elongation * 1.2f).coerceIn(0f, 1f),
-                        glint = pointerRef[0],
-                    )
+                    val edgeAlpha = if (activeCrossing) 1f else geometry.playlistEdgeAlphaOf(rect, settledActive, leftFeatherPx, rightFadePx)
+                    val clipVp = if (!activeCrossing && settledActive?.startsWith(PlaylistSlotPrefix) == true) {
+                        geometry.playlistViewportLocal()
+                    } else null
+                    val a = activeAlpha * edgeAlpha
+                    if (a > 0.005f) {
+                        if (clipVp != null) {
+                            clipRect(clipVp.left, clipVp.top, clipVp.right, clipVp.bottom) {
+                                drawDroplet(
+                                    rect = rect,
+                                    vertical = false,
+                                    alpha = a,
+                                    pinch = (elongation * 0.16f).coerceIn(0f, Motion.DropletPinchMax),
+                                    bulge = activeBulge.value,
+                                    leadBias = activeDir * (elongation * 1.2f).coerceIn(0f, 1f),
+                                    glint = pointerRef[0],
+                                )
+                            }
+                        } else {
+                            drawDroplet(
+                                rect = rect,
+                                vertical = false,
+                                alpha = a,
+                                pinch = (elongation * 0.16f).coerceIn(0f, Motion.DropletPinchMax),
+                                bulge = activeBulge.value,
+                                leadBias = activeDir * (elongation * 1.2f).coerceIn(0f, 1f),
+                                glint = pointerRef[0],
+                            )
+                        }
+                    }
                 }
             },
     ) {

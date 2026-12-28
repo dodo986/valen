@@ -165,32 +165,33 @@ object Motion {
     const val StruckHoldMs = 1400L
 
     /**
-     * Lyrics. The lines follow the song on a soft spring, and while they travel each line below
-     * the sung one lags a little more of the scroll's speed ([LyricsCascade] a line, up to
-     * [LyricsCascadeLines]), so they spread like poured paint and gather where they stop. After a
-     * scroll by hand they wait [LyricsResumeMs] before following again.
+     * Lyrics. The lines glide on a velvet, zero-bounce liquid spring while trailing rows follow
+     * in a silky viscous wave — inertia and surface tension without rubbery overshoot. After a
+     * scroll by hand they wait [LyricsResumeMs] before drifting back to the song.
      */
-    fun <T> lyricsFollow(): SpringSpec<T> = SpringSpec(stiffness = 115f, dampingRatio = 0.80f)
-    fun <T> lyricFocus(): SpringSpec<T> = SpringSpec(stiffness = 155f, dampingRatio = 0.66f)
-    fun <T> lyricDepth(): SpringSpec<T> = SpringSpec(stiffness = 110f, dampingRatio = 0.80f)
-    /** Smooth ease-in-out recenter curve for timed lyrics: never kicks at frame 1, zero overshoot. */
+    fun <T> lyricsFollow(): SpringSpec<T> = SpringSpec(stiffness = 80f, dampingRatio = 0.94f)
+    fun <T> lyricFocus(): SpringSpec<T> = SpringSpec(stiffness = 110f, dampingRatio = 0.92f)
+    fun <T> lyricDepth(): SpringSpec<T> = SpringSpec(stiffness = 90f, dampingRatio = 0.95f)
+    /** Momentum-preserving velvet liquid recenter spring: zero bounce, zero frame-1 kick. */
     const val LyricsRecenterMs = 780
     val LyricsSmoothRecenter: Easing = CubicBezierEasing(0.35f, 0f, 0.15f, 1f)
-    fun <T> lyricsRecenter(): FiniteAnimationSpec<T> = tween(LyricsRecenterMs, easing = LyricsSmoothRecenter)
-    /** Critically-damped per-row follow-through stagger (ms of lag per row away from the active line). */
-    const val LyricsStaggerLagPerRowMs = 46f
-    const val LyricsStaggerMaxRows = 9
+    fun <T> lyricsRecenter(): FiniteAnimationSpec<T> = SpringSpec(stiffness = 74f, dampingRatio = 0.94f)
+    /** Silky per-row viscous follow-through stagger (ms of lag per row away from active). */
+    const val LyricsStaggerLagPerRowMs = 42f
+    const val LyricsStaggerMaxRows = 8
+    const val LyricsStaggerDamping = 0.96f
+    val LyricsOverscrollMax = 32.dp
     const val LyricsCascade = 0.095f
     const val LyricsCascadeLines = 8
     const val LyricsLagSeconds = 0.095f
     const val LyricsResumeMs = 2600L
 
-    /** A line coming forward as it is sung, and sitting back once it is over. */
-    const val LyricLineMs = 420
-    const val LyricRestScale = 0.945f
+    /** A line coming softly into optical focus as it is sung, and receding once it is over. */
+    const val LyricLineMs = 480
+    const val LyricRestScale = 0.96f
 
-    /** A word rising a little as its singing begins; it stays up until its line is over. */
-    const val WordLiftMs = 360
+    /** A word floating gently upward as light pours through it. */
+    const val WordLiftMs = 480
 
     /**
      * The pen on sung words. A mark starts [ScribbleAfterMs] after its word ends and takes
@@ -225,7 +226,7 @@ object Motion {
     const val LyricDepthAlphaNear = 0.62f
     const val LyricDepthAlphaNoBlur = 0.54f
     const val LyricDepthTint = 0.2f
-    val LyricSettleRise = 5.dp
+    val LyricSettleRise = 3.dp
 
     /**
      * The light field behind the line being sung: a feathered pool of the one colour — the cover's,

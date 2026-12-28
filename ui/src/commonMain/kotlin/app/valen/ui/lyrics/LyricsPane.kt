@@ -10,9 +10,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,6 +95,7 @@ import app.valen.core.PlaybackCoordinator
 import app.valen.core.Track
 import app.valen.ui.components.EmptyState
 import app.valen.ui.components.bleed
+import app.valen.ui.components.rememberInteraction
 import app.valen.ui.components.tap
 import app.valen.ui.screens.openLink
 import app.valen.ui.theme.Layout
@@ -269,19 +272,20 @@ private fun TimedLyrics(
         label = "lyricsUnlit",
     )
     val voices = lyrics.voices
-    val gap = if (compact) Space.step4 else Space.step5
+    val gap = if (compact) Space.step5 else Space.step6
     val density = LocalDensity.current
     val gapPx = with(density) { gap.roundToPx() }
     val anchorShare = if (compact) 0.24f else 0.3f
     val maxLagPx = with(density) { 180.dp.toPx() }
+    val maxOverscrollPx = with(density) { Motion.LyricsOverscrollMax.toPx() }
 
-    // The row standing at the anchor, as a fractional row index, gliding smoothly to the active row
-    // while rows below trail on independent critically-damped springs ([LyricsStagger]).
     val pos = remember { Animatable(max(active, 0).toFloat()) }
     val stagger = remember(rows) { LyricsStagger(rows.size + 1) }
     LaunchedEffect(stagger) { stagger.run() }
     var following by remember { mutableStateOf(true) }
     var manual by remember { mutableFloatStateOf(0f) }
+    val overscroll = remember { Animatable(0f) }
+    var scrollSpeedPx by remember { mutableFloatStateOf(0f) }
     var touches by remember { mutableIntStateOf(0) }
     val tops = remember(rows) { IntArray(rows.size + 1) }
     val scope = rememberCoroutineScope()
@@ -305,6 +309,7 @@ private fun TimedLyrics(
             pos.snapTo(indexAt(yAt(pos.value) + manual))
             manual = 0f
         }
+        if (overscroll.value != 0f) overscroll.snapTo(0f)
     }
 
     val lowEndStagger = app.valen.ui.theme.LocalLowEndDevice.current
@@ -317,23 +322,35 @@ private fun TimedLyrics(
         if (!staggerEnabled || jump > 6f) stagger.clear()
         stagger.anchorRow = targetRow
         var prevY = yAt(pos.value)
-        pos.animateTo(target, if (soft) Motion.soft() else Motion.lyricsRecenter()) {
-            val nowY = yAt(value)
-            val deltaY = nowY - prevY
-            prevY = nowY
-            if (staggerEnabled && jump <= 6f && deltaY != 0f) {
-                if (deltaY > 0f) {
-                    val last = (targetRow + Motion.LyricsStaggerMaxRows + 2).coerceAtMost(rows.lastIndex)
-                    stagger.holdBackRange(targetRow + 1, last, deltaY, maxLagPx)
-                } else {
-                    val first = (targetRow - Motion.LyricsStaggerMaxRows - 2).coerceAtLeast(0)
-                    stagger.holdBackRange(first, targetRow - 1, deltaY, maxLagPx)
+        try {
+            pos.animateTo(target, if (soft) Motion.soft() else Motion.lyricsRecenter()) {
+                val nowY = yAt(value)
+                val deltaY = nowY - prevY
+                prevY = nowY
+                scrollSpeedPx = if (staggerEnabled) (abs(velocity) * LyricsFollow.rowHeight(tops, value)).coerceIn(0f, 1600f) else 0f
+                if (staggerEnabled && jump <= 6f && deltaY != 0f) {
+                    if (deltaY > 0f) {
+                        val last = (targetRow + Motion.LyricsStaggerMaxRows + 2).coerceAtMost(rows.lastIndex)
+                        stagger.holdBackRange(targetRow + 1, last, deltaY, maxLagPx)
+                    } else {
+                        val first = (targetRow - Motion.LyricsStaggerMaxRows - 2).coerceAtLeast(0)
+                        stagger.holdBackRange(first, targetRow - 1, deltaY, maxLagPx)
+                    }
                 }
             }
+        } finally {
+            scrollSpeedPx = 0f
         }
     }
-    LaunchedEffect(touches) {
+    LaunchedEffect(touches, soft) {
         if (touches == 0) return@LaunchedEffect
+        delay(Motion.GooeySettleMs)
+        scrollSpeedPx = 0f
+        if (!soft && overscroll.value != 0f) {
+            overscroll.animateTo(0f, Motion.lyricsFollow())
+        } else if (overscroll.value != 0f) {
+            overscroll.snapTo(0f)
+        }
         delay(Motion.LyricsResumeMs)
         fold()
         following = true
@@ -345,8 +362,21 @@ private fun TimedLyrics(
         }
         val here = yAt(pos.value)
         val lastTop = tops[(rows.size - 1).coerceAtLeast(0)].toFloat()
+        val minManual = tops[0] - here
+        val maxManual = lastTop - here
         val before = manual
-        manual = (manual - delta).coerceIn(tops[0] - here, lastTop - here)
+        val wanted = before - delta
+        val clamped = wanted.coerceIn(minManual, maxManual)
+        manual = clamped
+        val leftover = wanted - clamped
+        if (!soft && abs(leftover) > 0.1f) {
+            val resistance = 1f - (abs(overscroll.value) / maxOverscrollPx).coerceIn(0f, 0.85f)
+            val nextOver = (overscroll.value + leftover * 0.32f * resistance).coerceIn(-maxOverscrollPx, maxOverscrollPx)
+            scope.launch { overscroll.snapTo(nextOver) }
+        } else if (overscroll.value != 0f) {
+            scope.launch { overscroll.snapTo(0f) }
+        }
+        scrollSpeedPx = if (soft) 0f else (abs(delta) * 26f).coerceIn(0f, 1600f)
         touches++
         before - manual
     }
@@ -396,8 +426,25 @@ private fun TimedLyrics(
                     // The credit is not a lyric: it keeps its tone and stays readable wherever the
                     // song has got to.
                     val distance = if (row is Row.Credit) 0 else i - lead
-                    val rowBlur = blurOn && distance != 0 && abs(distance) <= blurReach
-                    Arrive(index = i, from = lead, focus = LyricsDepth.focus(distance), blur = rowBlur, soft = soft) { level ->
+                    val rowBlur = blurOn && abs(distance) <= blurReach
+                    val rowSource = rememberInteraction()
+                    val rowHovered by rowSource.collectIsHoveredAsState()
+                    val targetFocus = if (rowHovered && row is Row.Line) {
+                        max(LyricsDepth.focus(distance), 0.86f)
+                    } else {
+                        LyricsDepth.focus(distance)
+                    }
+                    Arrive(
+                        index = i,
+                        from = lead,
+                        distance = distance,
+                        focus = targetFocus,
+                        blur = rowBlur,
+                        soft = soft,
+                        velocityPx = {
+                            if (soft || !blurOn) 0f else max(abs(stagger.velocityOf(i)), scrollSpeedPx * 0.72f)
+                        },
+                    ) { level ->
                         when (row) {
                             is Row.Line -> {
                                 val end = voices.size >= 2 && row.line.voice == voices[1]
@@ -415,6 +462,7 @@ private fun TimedLyrics(
                                     depth = level,
                                     blur = blurOn,
                                     unlit = unlit,
+                                    interactionSource = rowSource,
                                     onTap = onLineTap,
                                 )
                             }
@@ -442,7 +490,7 @@ private fun TimedLyrics(
         layout(width, height) {
             val anchor = height * anchorShare
             val p = pos.value
-            val base = yAt(p) + manual
+            val base = yAt(p) + manual + overscroll.value
             val applyLag = following && !soft
             placeables.forEachIndexed { i, placeable ->
                 val lag = if (applyLag) stagger.lagOf(i) else 0f
@@ -475,10 +523,9 @@ private fun LineRow(
     blur: Boolean,
     /** How far the stage's lights are down while paused; read in the draw. */
     unlit: State<Float>,
+    interactionSource: androidx.compose.foundation.interaction.MutableInteractionSource,
     onTap: (Long) -> Unit,
 ) {
-    // A line comes forward as it is sung and sits back once it is over; softened settings take the
-    // same settle on the shorter tween rather than holding every line at one size.
     val isSung = phase == LinePhase.Sung
     val focus = remember { Animatable(if (isSung) 1f else 0f) }
     LaunchedEffect(isSung, soft) {
@@ -490,35 +537,32 @@ private fun LineRow(
     val align = if (alignEnd) TextAlign.End else TextAlign.Start
     val tapThisLine = remember(onTap, line.startMs) { { onTap(line.startMs) } }
     Box(
-        // One button to a screen reader, named by its words: "play from here".
+        // hover sharpens the line instead of painting a gray box behind it
         Modifier
             .fillMaxWidth()
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = tapThisLine,
+            )
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 onClick(label = "Play from here") { tapThisLine(); true }
             },
     ) {
-        // The press lies under the words, so marks drawn past them are never clipped by it.
-        Box(
-            Modifier
-                .matchParentSize()
-                .bleed(Space.step2)
-                .tap(onClick = tapThisLine, shape = Radii.rowShape)
-                .clearAndSetSemantics {},
-        )
         Column(
             horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = Space.step1)
                 .graphicsLayer {
-                    val s = Motion.LyricRestScale + (1f - Motion.LyricRestScale) * focus.value
+                    val f = focus.value
+                    val s = Motion.LyricRestScale + (1f - Motion.LyricRestScale) * f
                     scaleX = s
                     scaleY = s
                     transformOrigin = TransformOrigin(if (alignEnd) 1f else 0f, 0.5f)
-                    // A new active line rises into its place as it settles; the words beneath hold
-                    // still, so it is the line that moves, not the pane.
-                    translationY = -focus.value * rise
+                    translationY = -f * rise
                 },
         ) {
             if (line.text.isNotBlank()) {
@@ -1079,10 +1123,13 @@ private const val BREATH_OUT_MS = 520L
 private fun Arrive(
     index: Int,
     from: Int,
+    distance: Int,
     focus: Float,
     blur: Boolean,
     /** Moving words off / reduced motion: the row still arrives, on the shorter tween. */
     soft: Boolean,
+    /** Instantaneous vertical row velocity (px/s) for lightweight directional motion blur. */
+    velocityPx: () -> Float = { 0f },
     content: @Composable (State<Float>) -> Unit,
 ) {
     val near = abs(index - from) <= 14
@@ -1103,15 +1150,38 @@ private fun Arrive(
         if (soft) level.animateTo(focus, Motion.soft()) else level.animateTo(focus, Motion.lyricDepth())
     }
     val shown = remember(level) { level.asState() }
-    val distance = with(LocalDensity.current) { Motion.RiseDistance.toPx() }
+    val distancePx = with(LocalDensity.current) { Motion.RiseDistance.toPx() }
     Box(
         Modifier.graphicsLayer {
             val r = rise?.value ?: 1f
+            val f = level.value.coerceIn(0f, 1f)
+            val recede = 1f - f
             alpha = r
-            translationY = (1f - r) * distance
-            // Never the active line: at its own plane the level is 1 and there is no blur to make.
-            val radius = if (blur && near) LyricsDepth.blurPx(level.value, this) else 0f
-            renderEffect = if (radius > 0.5f) LyricsBlur.effect(radius) else null
+            translationY = (1f - r) * distancePx
+            // tilt back above, stand up at active, rise from below
+            if (!soft) {
+                val sign = when {
+                    distance < 0 -> 1f
+                    distance > 0 -> -1f
+                    else -> 0f
+                }
+                rotationX = sign * recede * 7.5f
+                cameraDistance = 18f * density
+                val depthScale = 1f - recede * 0.045f
+                scaleX = depthScale
+                scaleY = depthScale
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            }
+            // one pass for depth + scroll smear; null when settled so idle lines stay cheap  q7v9x
+            val depthRadius = if (blur && near && distance != 0) LyricsDepth.blurPx(f, this) else 0f
+            val motionY = if (blur && near && !soft) {
+                ((velocityPx() / 340f) * 3.8f).coerceIn(0f, 4.2f)
+            } else {
+                0f
+            }
+            val rx = depthRadius
+            val ry = depthRadius + motionY
+            renderEffect = if (rx > 0.5f || ry > 0.5f) LyricsBlur.effect(rx, ry) else null
         },
     ) { content(shown) }
 }

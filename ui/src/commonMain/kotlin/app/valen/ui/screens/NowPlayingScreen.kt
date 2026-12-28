@@ -15,7 +15,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
@@ -24,6 +26,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material.icons.rounded.Lyrics
 import app.valen.ui.lyrics.LyricsPane
+import app.valen.ui.lyrics.WhisperSungText
+import app.valen.ui.lyrics.rememberLyricsClock
+import app.valen.ui.lyrics.withAnimationTiming
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -40,18 +45,25 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import app.valen.ui.lyrics.LyricsBlur
 import app.valen.ui.theme.LocalElementBlur
 import androidx.compose.foundation.layout.Arrangement
@@ -162,6 +174,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import app.valen.ui.components.VolumeSlider
+import app.valen.ui.components.bleed
+import app.valen.ui.components.pressScale
 import app.valen.ui.components.tap
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
@@ -170,6 +184,7 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.TrackType
 import app.valen.ui.theme.ValenColors
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -985,7 +1000,7 @@ private fun TallStage(
                     StageWhisperLine(
                         coordinator = coordinator,
                         track = track,
-                        position = position,
+                        playing = snapshot?.isPlaying == true,
                         onOpenLyrics = { coordinator.setLyricsShown(true) },
                         modifier = Modifier.padding(top = Space.step3),
                     )
@@ -1225,13 +1240,67 @@ private fun StageWords(
 }
 
 /**
- * The way to the queue. When a song is waiting it is named, with its cover; when none is, the
- * button just says where it leads.
+ * The way to the queue. Shares the same full-width frosted strip language whether a next song is
+ * lined up or the queue is on its last track, so the stage never drops to an orphan pill button.
  */
 @Composable
 internal fun UpNext(next: Track?, onOpenQueue: () -> Unit) {
     if (next == null) {
-        QuietButton(label = "Queue", icon = Icons.AutoMirrored.Rounded.QueueMusic, onClick = onOpenQueue)
+        val source = rememberInteraction()
+        val hovered by source.collectIsHoveredAsState()
+        val iconTint by animateColorAsState(
+            targetValue = if (hovered) ValenColors.Primary else ValenColors.Text2,
+            animationSpec = Motion.press(),
+            label = "upNextEmptyIcon",
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .pressScale(source)
+                .tap(onClick = onOpenQueue, shape = Radii.rowShape, rest = ValenColors.Fill, source = source)
+                .padding(start = Space.step2, end = Space.step3),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(Radii.coverShape)
+                    .background(Color.White.copy(alpha = 0.06f)),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = Space.step3),
+            ) {
+                Text(
+                    text = "Queue",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ValenColors.Text,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "End of queue",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ValenColors.Text2,
+                    maxLines = 1,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = ValenColors.Text2,
+                modifier = Modifier.size(22.dp),
+            )
+        }
         return
     }
     Row(
@@ -1483,27 +1552,92 @@ internal fun StageMediaSwitch(
     preferCover: Boolean,
     onSelectCover: (Boolean) -> Unit,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    val reduced = LocalReducedMotion.current
+    var coverBounds by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var videoBounds by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    val pillLeft = remember { Animatable(0f) }
+    val pillRight = remember { Animatable(0f) }
+    var initialized by remember { mutableStateOf(false) }
+
+    val targetBounds = if (preferCover) coverBounds else videoBounds
+    LaunchedEffect(preferCover, targetBounds, reduced) {
+        val (l, r) = targetBounds ?: return@LaunchedEffect
+        if (!initialized || reduced) {
+            initialized = true
+            pillLeft.snapTo(l)
+            pillRight.snapTo(r)
+            return@LaunchedEffect
+        }
+        val movingRight = l >= pillLeft.value
+        coroutineScope {
+            launch { pillLeft.animateTo(l, if (movingRight) Motion.liquidTrail() else Motion.liquidLead()) }
+            launch { pillRight.animateTo(r, if (movingRight) Motion.liquidLead() else Motion.liquidTrail()) }
+        }
+    }
+
+    val sheen = Color.White.copy(alpha = 0.10f)
+    val pillFill = Color.White.copy(alpha = 0.14f)
+
+    Box(
         modifier = Modifier
+            .height(30.dp)
             .clip(Radii.pillShape)
             .background(ValenColors.Fill)
-            .border(1.dp, Color.White.copy(alpha = 0.14f), Radii.pillShape)
             .padding(2.dp),
     ) {
-        MediaSwitchSegment(
-            label = "Cover",
-            icon = Icons.Rounded.Album,
-            selected = preferCover,
-            onClick = { onSelectCover(true) },
-        )
-        MediaSwitchSegment(
-            label = "Video",
-            icon = Icons.Rounded.Movie,
-            selected = !preferCover,
-            onClick = { onSelectCover(false) },
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxHeight()
+                .drawBehind {
+                    val l = pillLeft.value
+                    val r = pillRight.value
+                    val w = r - l
+                    if (w > 1f) {
+                        val cr = CornerRadius(size.height / 2f, size.height / 2f)
+                        drawRoundRect(
+                            color = pillFill,
+                            topLeft = Offset(l, 0f),
+                            size = Size(w, size.height),
+                            cornerRadius = cr,
+                        )
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                0f to sheen,
+                                0.55f to Color.Transparent,
+                                startY = 0f,
+                                endY = size.height,
+                            ),
+                            topLeft = Offset(l, 0f),
+                            size = Size(w, size.height),
+                            cornerRadius = cr,
+                        )
+                    }
+                },
+        ) {
+            MediaSwitchSegment(
+                label = "Cover",
+                icon = Icons.Rounded.Album,
+                selected = preferCover,
+                onClick = { onSelectCover(true) },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    val x = coords.positionInParent().x
+                    val next = x to (x + coords.size.width.toFloat())
+                    if (coverBounds != next) coverBounds = next
+                },
+            )
+            MediaSwitchSegment(
+                label = "Video",
+                icon = Icons.Rounded.Movie,
+                selected = !preferCover,
+                onClick = { onSelectCover(false) },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    val x = coords.positionInParent().x
+                    val next = x to (x + coords.size.width.toFloat())
+                    if (videoBounds != next) videoBounds = next
+                },
+            )
+        }
     }
 }
 
@@ -1513,47 +1647,52 @@ private fun MediaSwitchSegment(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val bg by animateColorAsState(
-        targetValue = if (selected) ValenColors.Primary.copy(alpha = 0.22f) else Color.Transparent,
-        animationSpec = Motion.fade(),
-        label = "mediaSwitchBg",
-    )
-    val border by animateColorAsState(
-        targetValue = if (selected) ValenColors.Primary.copy(alpha = 0.48f) else Color.Transparent,
-        animationSpec = Motion.fade(),
-        label = "mediaSwitchBorder",
-    )
+    val source = rememberInteraction()
+    val hovered by source.collectIsHoveredAsState()
     val contentColor by animateColorAsState(
-        targetValue = if (selected) ValenColors.Text else ValenColors.Text3,
-        animationSpec = Motion.fade(),
+        targetValue = when {
+            selected -> ValenColors.Text
+            hovered -> ValenColors.Text.copy(alpha = 0.84f)
+            else -> ValenColors.Text2
+        },
+        animationSpec = Motion.press(),
         label = "mediaSwitchContent",
     )
     val iconColor by animateColorAsState(
-        targetValue = if (selected) ValenColors.Primary else ValenColors.Text3,
-        animationSpec = Motion.fade(),
+        targetValue = when {
+            selected -> ValenColors.Primary
+            hovered -> ValenColors.Text
+            else -> ValenColors.Text2
+        },
+        animationSpec = Motion.press(),
         label = "mediaSwitchIcon",
     )
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .fillMaxHeight()
             .clip(Radii.pillShape)
-            .background(bg)
-            .border(1.dp, border, Radii.pillShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .pressScale(source)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = iconColor,
-            modifier = Modifier.size(13.dp),
+            modifier = Modifier.size(14.dp),
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+            style = MaterialTheme.typography.labelMedium,
             color = contentColor,
             maxLines = 1,
         )
@@ -1810,7 +1949,7 @@ private fun ImmersiveSideStage(
                         StageWhisperLine(
                             coordinator = coordinator,
                             track = track,
-                            position = position,
+                            playing = snapshot?.isPlaying == true,
                             onOpenLyrics = { coordinator.setLyricsShown(true) },
                             modifier = Modifier.padding(top = Space.step3),
                         )
@@ -1942,7 +2081,7 @@ private fun ImmersiveTallStage(
                     StageWhisperLine(
                         coordinator = coordinator,
                         track = track,
-                        position = position,
+                        playing = snapshot?.isPlaying == true,
                         onOpenLyrics = { coordinator.setLyricsShown(true) },
                         modifier = Modifier.padding(top = Space.step3),
                     )
@@ -2177,21 +2316,19 @@ private fun StageUtilityBar(
     }
 }
 
-/**
- * Valen's quiet live-lyric whisper line on the Stage when full Lyrics are closed: one bare line of
- * Inter SemiBold with a primary ink dot, driven solely by the coordinator's tick (zero 60fps loop).
- * Tapping it opens the full Lyrics stage.
- */
+/** Stage lyric preview driven by the 60–144 Hz [rememberLyricsClock] instead of coordinator ticks. */
 @Composable
 private fun StageWhisperLine(
     coordinator: PlaybackCoordinator,
     track: Track,
-    position: State<Long>,
+    playing: Boolean,
     onOpenLyrics: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val reduced = LocalReducedMotion.current
     val haptics = app.valen.ui.util.LocalHaptics.current
+    val source = rememberInteraction()
+    val hovered by source.collectIsHoveredAsState()
     val lyricsState by produceState(
         initialValue = coordinator.lyrics.known(track),
         key1 = track.key,
@@ -2200,13 +2337,33 @@ private fun StageWhisperLine(
             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             .getOrNull()
     }
-    val lyrics = (lyricsState as? app.valen.core.LyricsState.Found)?.lyrics
+    val rawLyrics = (lyricsState as? app.valen.core.LyricsState.Found)?.lyrics
         ?.takeIf { !it.instrumental && it.timing != app.valen.core.LyricsTiming.None && it.lines.isNotEmpty() }
         ?: return
+    val lyrics = remember(rawLyrics) { rawLyrics.withAnimationTiming() }
 
-    val activeLine by remember(lyrics) {
+    val recKey = remember(track.title, track.artist) { app.valen.core.recordingKey(track.title, track.artist) }
+    val offsetMs by remember(coordinator, recKey) {
+        coordinator.settings.map { it.lyricsOffsetsMs[recKey] ?: 0L }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.lyricsOffsetsMs[recKey] ?: 0L)
+    val rawClock = rememberLyricsClock(
+        coordinator = coordinator,
+        playing = playing,
+        smooth = true,
+    )
+    val clock = remember(rawClock) {
+        object : androidx.compose.runtime.LongState {
+            override val longValue: Long get() = (rawClock.longValue + offsetMs).coerceAtLeast(0L)
+        }
+    }
+
+    if (!app.valen.ui.isAndroid) {
+        app.valen.ui.theme.HighRefreshWhile { playing }
+    }
+
+    val activeIndex by remember(lyrics) {
         androidx.compose.runtime.derivedStateOf {
-            val pos = position.value
+            val pos = clock.longValue
             val lines = lyrics.lines
             var lo = 0
             var hi = lines.lastIndex
@@ -2220,61 +2377,111 @@ private fun StageWhisperLine(
                     hi = mid - 1
                 }
             }
-            if (candidate < 0) return@derivedStateOf null
+            if (candidate < 0) return@derivedStateOf -1
             val l = lines[candidate]
-            if (pos <= l.endMs + 400L || candidate == lines.lastIndex || pos < lines[candidate + 1].startMs) {
-                l.text.trim().takeIf { it.isNotEmpty() }
+            if ((pos <= l.endMs + 450L || candidate == lines.lastIndex || pos < lines[candidate + 1].startMs) && l.text.isNotBlank()) {
+                candidate
             } else {
-                null
+                -1
             }
         }
     }
-    val shown = activeLine ?: return
+    if (activeIndex < 0) return
+
+    val cueAlpha by animateFloatAsState(
+        targetValue = if (hovered) 0.9f else 0f,
+        animationSpec = Motion.press(),
+        label = "whisperCueAlpha",
+    )
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+        horizontalArrangement = Arrangement.spacedBy(Space.step3),
         modifier = modifier
             .fillMaxWidth()
+            .bleed(Space.step2)
             .clearAndSetSemantics {
                 contentDescription = "Open lyrics"
             }
+            .pressScale(source)
             .tap(
                 onClick = {
                     haptics.play(app.valen.ui.util.HapticCue.GlassTap)
                     onOpenLyrics()
                 },
                 shape = Radii.rowShape,
+                source = source,
             )
-            .padding(vertical = Space.step1, horizontal = Space.step1),
+            .padding(vertical = Space.step2, horizontal = Space.step2),
     ) {
-        Box(
-            modifier = Modifier
-                .size(5.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(ValenColors.Primary),
-        )
         AnimatedContent(
-            targetState = shown,
+            targetState = activeIndex,
             transitionSpec = {
                 if (reduced) {
                     fadeIn(Motion.fade()) togetherWith fadeOut(Motion.fade())
                 } else {
-                    (fadeIn(Motion.enter()) + slideInVertically(Motion.enter()) { it / 3 }) togetherWith
-                        (fadeOut(Motion.exit()) + slideOutVertically(Motion.exit()) { -it / 3 })
+                    val arriveFade = tween<Float>(180, easing = Motion.Enter)
+                    val arriveSlide = tween<androidx.compose.ui.unit.IntOffset>(360, easing = Motion.Enter)
+                    val leaveFade = tween<Float>(150, easing = Motion.Exit)
+                    val leaveSlide = tween<androidx.compose.ui.unit.IntOffset>(200, easing = Motion.Exit)
+                    (fadeIn(arriveFade) + slideInVertically(arriveSlide) { (it * 0.42f).toInt() }) togetherWith
+                        (fadeOut(leaveFade) + slideOutVertically(leaveSlide) { -(it * 0.40f).toInt() })
                 }
             },
             label = "stageWhisperLine",
-            modifier = Modifier.weight(1f),
-        ) { line ->
-            Text(
-                text = line,
-                style = MaterialTheme.typography.titleSmall,
-                color = ValenColors.Text.copy(alpha = 0.82f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            modifier = Modifier
+                .weight(1f)
+                .clipToBounds(),
+        ) { idx ->
+            val current = lyrics.lines.getOrNull(idx)
+            if (current != null) {
+                val upcoming = remember(lyrics, idx) {
+                    ((idx + 1)..lyrics.lines.lastIndex)
+                        .asSequence()
+                        .map { lyrics.lines[it].text.trim() }
+                        .firstOrNull { it.isNotEmpty() }
+                }
+                val legibilityShadow = remember {
+                    androidx.compose.ui.graphics.Shadow(
+                        color = Color.Black.copy(alpha = 0.34f),
+                        offset = Offset(0f, 1.5f),
+                        blurRadius = 6f,
+                    )
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    WhisperSungText(
+                        text = current.text.trim(),
+                        words = current.words,
+                        startMs = current.startMs,
+                        endMs = current.endMs,
+                        clock = clock,
+                        playing = playing,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                    )
+                    if (upcoming != null) {
+                        Text(
+                            text = upcoming,
+                            style = MaterialTheme.typography.bodySmall.copy(shadow = legibilityShadow),
+                            color = ValenColors.Text.copy(alpha = 0.56f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
+        Icon(
+            imageVector = Icons.Rounded.Lyrics,
+            contentDescription = null,
+            tint = ValenColors.Primary,
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer { alpha = cueAlpha },
+        )
     }
 }
 

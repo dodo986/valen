@@ -2,6 +2,7 @@
 package app.valen.ui.nav
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
@@ -11,6 +12,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,7 +36,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,7 +62,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,7 +110,12 @@ internal fun TopBarChrome(
     var replay by remember { mutableIntStateOf(0) }
     val tagSource = rememberInteraction()
     val playlistOpen = model.current == Route.Playlists && model.activePlaylistKey != null
-    val activeId = barActiveIdOf(model.current, playlistOpen)
+    val showPlaylistStrip = !model.compactWidth && model.playlists.isNotEmpty()
+    val activeId = if (playlistOpen && showPlaylistStrip && model.activePlaylistKey != null) {
+        playlistSlotId(model.activePlaylistKey)
+    } else {
+        barActiveIdOf(model.current, playlistOpen)
+    }
 
     val reduced = LocalReducedMotion.current
     val spread = remember { Animatable(if (expanded) 1f else 0f) }
@@ -202,7 +214,6 @@ internal fun TopBarChrome(
                     .height(Layout.topBarHeight)
                     .padding(horizontal = innerPadH),
             ) { bar ->
-                // Integrated stage close button inside the expanded top bar.
                 AnimatedVisibility(
                     visible = expanded && onCloseStage != null,
                     enter = fadeIn(Motion.fade()) + expandHorizontally(Motion.liquid(), expandFrom = Alignment.Start),
@@ -235,7 +246,6 @@ internal fun TopBarChrome(
                     }
                 }
 
-                // Small V monogram.
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -283,7 +293,7 @@ internal fun TopBarChrome(
                     playlistsAccented = playlistOpen,
                 )
 
-                if (!model.compactWidth && model.playlists.isNotEmpty()) {
+                if (showPlaylistStrip) {
                     Spacer(Modifier.width(Space.step3))
                     Box(
                         modifier = Modifier
@@ -296,6 +306,7 @@ internal fun TopBarChrome(
                     TopBarPlaylistStrip(
                         playlists = model.playlists,
                         activePlaylistKey = if (model.current == Route.Playlists) model.activePlaylistKey else null,
+                        geometry = bar,
                         onOpen = model.onOpenPlaylist,
                         modifier = Modifier.weight(1f),
                     )
@@ -304,7 +315,6 @@ internal fun TopBarChrome(
                     Spacer(Modifier.weight(1f))
                 }
 
-                // Right: private eye, settings, and compact profile pill.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -338,6 +348,7 @@ internal fun TopBarChrome(
 private fun TopBarPlaylistStrip(
     playlists: List<SidebarPlaylist>,
     activePlaylistKey: String?,
+    geometry: HorizontalBarGeometry,
     onOpen: (SidebarPlaylist) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -366,25 +377,48 @@ private fun TopBarPlaylistStrip(
     }
 
     val stripAlpha by animateFloatAsState(
-        targetValue = if (stripHovered || activePlaylistKey != null) 1f else 0.72f,
+        targetValue = if (stripHovered || activePlaylistKey != null) 1f else 0.82f,
         animationSpec = Motion.standard(),
         label = "tbPlStripAlpha",
     )
-    val leftFade by animateFloatAsState(
+    val leftFadeState = animateFloatAsState(
         targetValue = if (listState.canScrollBackward) 1f else 0.45f,
         animationSpec = Motion.standard(),
         label = "tbPlLeftFade",
     )
-    val rightFade by animateFloatAsState(
+    val rightFadeState = animateFloatAsState(
         targetValue = if (listState.canScrollForward) 1f else 0f,
         animationSpec = Motion.standard(),
         label = "tbPlRightFade",
     )
+    val leftFade = leftFadeState.value
+    val rightFade = rightFadeState.value
     val fadeWidthPx = with(density) { 52.dp.toPx() }
     val leftFeatherPx = with(density) { 28.dp.toPx() }
+    val itemHeightPx = with(density) { 38.dp.toPx() }
+
+    SideEffect {
+        geometry.playlistListState = listState
+        geometry.playlistItemHeightPx = itemHeightPx
+        geometry.playlistLeftFade = { leftFadeState.value }
+        geometry.playlistRightFade = { rightFadeState.value }
+    }
+    DisposableEffect(geometry) {
+        onDispose {
+            geometry.playlistViewportRoot = null
+            geometry.playlistListState = null
+            geometry.playlistLeftFade = null
+            geometry.playlistRightFade = null
+        }
+    }
+
+    val hoveredPlaylistKey = geometry.hoveredId
+        ?.takeIf { it.startsWith(PlaylistSlotPrefix) }
+        ?.removePrefix(PlaylistSlotPrefix)
 
     Box(
         modifier = modifier
+            .onGloballyPositioned { geometry.updatePlaylistViewport(it.boundsInRoot()) }
             .pointerInput(listState, reduced) {
                 awaitPointerEventScope {
                     while (true) {
@@ -463,6 +497,27 @@ private fun TopBarPlaylistStrip(
             items(playlists, key = { it.key }) { item ->
                 val active = activePlaylistKey == item.key
                 val src = rememberInteraction()
+                val rowHovered by src.collectIsHoveredAsState()
+                val hovered = rowHovered || hoveredPlaylistKey == item.key
+                val ink by animateColorAsState(
+                    targetValue = when {
+                        active -> ValenColors.OnContainer
+                        hovered -> ValenColors.Text
+                        else -> ValenColors.Text2
+                    },
+                    animationSpec = Motion.standard(),
+                    label = "tbPlInk",
+                )
+                val coverScale by animateFloatAsState(
+                    targetValue = if ((active || hovered) && !reduced) 1.07f else 1f,
+                    animationSpec = Motion.lean(),
+                    label = "tbPlCoverScale",
+                )
+                val coverTilt by animateFloatAsState(
+                    targetValue = if (hovered && !reduced) Motion.DockCoverHoverDegrees else 0f,
+                    animationSpec = Motion.lean(),
+                    label = "tbPlCoverTilt",
+                )
                 val menuMod = when (item) {
                     is SidebarPlaylist.Saved -> Modifier.playlistMenuOnRightClick(item.playlist)
                     is SidebarPlaylist.Account -> Modifier.playlistMenuOnRightClick(item.ref)
@@ -471,22 +526,31 @@ private fun TopBarPlaylistStrip(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(38.dp)
                         .then(menuMod)
                         .pressScale(src)
                         .tap(
                             onClick = { onOpen(item) },
                             shape = Radii.pillShape,
-                            rest = if (active) ValenColors.Container.copy(alpha = 0.72f) else Color.Transparent,
+                            rest = Color.Transparent,
+                            role = Role.Tab,
                             source = src,
                         )
-                        .padding(start = 5.dp, end = 10.dp),
+                        .padding(start = 6.dp, end = 12.dp),
                 ) {
-                    CrateCoverArt(item, 26.dp, RoundedCornerShape(7.dp))
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = coverScale
+                            scaleY = coverScale
+                            rotationZ = coverTilt
+                        },
+                    ) {
+                        CrateCoverArt(item, 26.dp, RoundedCornerShape(7.dp))
+                    }
                     Text(
                         text = item.title,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (active) ValenColors.Primary else ValenColors.Text2,
+                        color = ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 116.dp),

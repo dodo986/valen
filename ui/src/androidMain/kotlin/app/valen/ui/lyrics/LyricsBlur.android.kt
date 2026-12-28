@@ -16,23 +16,27 @@ internal actual object LyricsBlur {
 
     // High-density screens use more than 64 quarter-pixel radii. Evict the least-recently-used
     // entry once full so later radii do not permanently miss and recreate RenderEffects.
-    private val blurred = object : LinkedHashMap<Float, RenderEffect>((RADII * 4 / 3) + 1, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Float, RenderEffect>?): Boolean = size > RADII
+    private val blurred = object : LinkedHashMap<Long, RenderEffect>((RADII * 4 / 3) + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, RenderEffect>?): Boolean = size > RADII
     }
 
-    actual fun effect(radiusPx: Float): RenderEffect? {
-        if (!supported || !radiusPx.isFinite()) return null
-        val rawSigma = (radiusPx / 2f).let { s -> if (Build.VERSION.SDK_INT <= 34) s.coerceAtMost(54f) else s }
-        val sigma = (rawSigma * 2f).roundToInt() / 2f
-        if (sigma <= 0.5f) return null
+    actual fun effect(radiusPx: Float): RenderEffect? = effect(radiusPx, radiusPx)
+
+    actual fun effect(radiusXPx: Float, radiusYPx: Float): RenderEffect? {
+        if (!supported || !radiusXPx.isFinite() || !radiusYPx.isFinite()) return null
+        val maxSigma = if (Build.VERSION.SDK_INT <= 34) 54f else 80f
+        val sx = ((radiusXPx.coerceAtLeast(0f) / 2f).coerceAtMost(maxSigma) * 2f).roundToInt() / 2f
+        val sy = ((radiusYPx.coerceAtLeast(0f) / 2f).coerceAtMost(maxSigma) * 2f).roundToInt() / 2f
+        if (sx <= 0.5f && sy <= 0.5f) return null
+        val key = ((sx * 2f).roundToInt().toLong() shl 32) or ((sy * 2f).roundToInt().toLong() and 0xFFFF_FFFFL)
         synchronized(blurred) {
-            blurred[sigma]?.let { return it }
+            blurred[key]?.let { return it }
             val made = runCatching {
                 android.graphics.RenderEffect
-                    .createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP)
+                    .createBlurEffect(sx, sy, Shader.TileMode.DECAL)
                     .asComposeRenderEffect()
             }.getOrNull() ?: return null
-            blurred[sigma] = made
+            blurred[key] = made
             return made
         }
     }
@@ -41,5 +45,5 @@ internal actual object LyricsBlur {
         synchronized(blurred) { blurred.clear() }
     }
 
-    private const val RADII = 64
+    private const val RADII = 96
 }

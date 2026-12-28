@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.sync
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,16 +20,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SouthWest
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,8 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.valen.core.PairedPeer
@@ -57,7 +59,6 @@ import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistManager
 import app.valen.core.RemoteCommand
 import app.valen.core.RemotePlaybackState
-import app.valen.core.RepeatMode
 import app.valen.core.SyncConnectionState
 import app.valen.core.SyncController
 import app.valen.core.SyncPlatform
@@ -66,12 +67,14 @@ import app.valen.ui.SystemBack
 import app.valen.ui.components.ArtworkSquare
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.KineticText
-import app.valen.ui.components.LiquidWait
 import app.valen.ui.components.LocalPageEntrance
+import app.valen.ui.components.PlayModes
 import app.valen.ui.components.PrimaryButton
-import app.valen.ui.components.QuietButton
 import app.valen.ui.components.SeekBar
+import app.valen.ui.components.TransportBar
 import app.valen.ui.components.VolumeSlider
+import app.valen.ui.components.pressScale
+import app.valen.ui.components.rememberInteraction
 import app.valen.ui.components.rememberPageEntrance
 import app.valen.ui.components.rise
 import app.valen.ui.components.tap
@@ -79,9 +82,11 @@ import app.valen.ui.menu.LiquidHeart
 import app.valen.ui.menu.PouredPanel
 import app.valen.ui.menu.PouredSheet
 import app.valen.ui.menu.stepFill
+import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
+import app.valen.ui.theme.timeStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -230,24 +235,59 @@ private fun SyncRemoteBody(
                 .verticalScroll(scroll)
                 .padding(start = Space.step5, end = Space.step5, top = if (glass) Space.step5 else Space.step3, bottom = Space.step5),
         ) {
-            // Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().rise(0),
             ) {
-                Column(Modifier.weight(1f)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     KineticText(
                         text = "Synced devices",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                         color = ValenColors.Text,
                     )
-                    Text(
-                        text = syncStatusSubtitle(state, connectedPeers, lastSync),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ValenColors.Text2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (selectedPeer != null && connectedPeers.size == 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = platformIcon(selectedPeer.platform),
+                                contentDescription = null,
+                                tint = ValenColors.Primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(color = ValenColors.Text, fontWeight = FontWeight.SemiBold)) {
+                                        append(selectedPeer.name)
+                                    }
+                                    append(" · ")
+                                    append(
+                                        when {
+                                            remote?.isPlaying == true -> "Playing on ${selectedPeer.platform.label}"
+                                            remote?.track != null -> "Paused on ${selectedPeer.platform.label}"
+                                            else -> "Connected on ${selectedPeer.platform.label}"
+                                        },
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ValenColors.Text2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = syncStatusSubtitle(state, connectedPeers, lastSync),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ValenColors.Text2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 IconTap(
                     icon = Icons.Rounded.Sync,
@@ -400,40 +440,9 @@ private fun RemotePeerControlCard(
     }
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(Space.step4),
+        verticalArrangement = Arrangement.spacedBy(Space.step3),
         modifier = modifier.fillMaxWidth(),
     ) {
-        // Connected device header pill
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.step2),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(Radii.rowShape)
-                .background(fill)
-                .padding(horizontal = Space.step4, vertical = Space.step3),
-        ) {
-            Icon(
-                imageVector = platformIcon(peer.platform),
-                contentDescription = null,
-                tint = ValenColors.Primary,
-                modifier = Modifier.size(20.dp),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(peer.name, style = MaterialTheme.typography.titleSmall, color = ValenColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    text = when {
-                        remote?.isPlaying == true -> "Playing on ${peer.platform.label}"
-                        remote?.track != null -> "Paused on ${peer.platform.label}"
-                        else -> "Connected over Wi-Fi"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ValenColors.Text2,
-                )
-            }
-            Box(Modifier.size(8.dp).clip(CircleShape).background(ValenColors.Success))
-        }
-
         val track = remote?.track
         if (track == null) {
             Column(
@@ -446,24 +455,25 @@ private fun RemotePeerControlCard(
             ) {
                 Text("Nothing playing on ${peer.name}", style = MaterialTheme.typography.titleMedium, color = ValenColors.Text)
                 Text(
-                    text = "Start a song on ${peer.name}, or send what's playing here.",
+                    text = "Start a song on ${peer.name}, or send what is playing here.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ValenColors.Text2,
                 )
                 if (localTrackTitle != null) {
-                    PrimaryButton(
-                        label = "Send to ${peer.name}",
-                        icon = Icons.Rounded.SwapHoriz,
-                        small = true,
-                        stretch = true,
+                    HandoffTile(
+                        title = "Send queue",
+                        subtitle = "To ${peer.name}",
+                        icon = Icons.Rounded.NorthEast,
+                        primary = true,
+                        fill = fill,
                         onClick = onHandoffToPeer,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
         } else {
-            // Remote Now Playing surface
             Column(
-                verticalArrangement = Arrangement.spacedBy(Space.step4),
+                verticalArrangement = Arrangement.spacedBy(Space.step3),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(Radii.rowShape)
@@ -475,18 +485,21 @@ private fun RemotePeerControlCard(
                     horizontalArrangement = Arrangement.spacedBy(Space.step3),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    ArtworkSquare(url = track.artworkUrl, size = 56.dp, shape = Radii.coverShape)
-                    Column(Modifier.weight(1f)) {
+                    ArtworkSquare(url = track.artworkUrl, size = 68.dp, shape = Radii.coverShape)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Text(
                             text = track.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleLarge,
                             color = ValenColors.Text,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "${track.artist} · ${track.provider.short}",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = ValenColors.Text2,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -499,7 +512,6 @@ private fun RemotePeerControlCard(
                     )
                 }
 
-                // Live interactive SeekBar
                 SeekBar(
                     positionMs = { livePosMs },
                     durationMs = remote.durationMs.takeIf { it > 0L } ?: track.durationMs,
@@ -509,96 +521,75 @@ private fun RemotePeerControlCard(
                     },
                 )
 
-                // Transport controls: Shuffle, Prev, Play/Pause, Next, Repeat
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                TransportBar(
+                    isPlaying = remote.isPlaying,
+                    isBuffering = remote.isBuffering,
+                    canSkipPrevious = remote.canSkipPrevious,
+                    canSkipNext = remote.canSkipNext,
+                    onPrevious = { onCommand(RemoteCommand.Previous) },
+                    onToggle = { onCommand(RemoteCommand.Toggle) },
+                    onNext = { onCommand(RemoteCommand.Next) },
+                    modes = PlayModes(
+                        shuffle = remote.shuffle,
+                        repeat = remote.repeat,
+                        onShuffle = { onCommand(RemoteCommand.SetShuffle(!remote.shuffle)) },
+                        onRepeat = { onCommand(RemoteCommand.CycleRepeat) },
+                    ),
+                    playSize = 42.dp,
+                    skipSize = 26.dp,
+                    gap = Space.step4,
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    IconTap(
-                        icon = Icons.Rounded.Shuffle,
-                        label = "Shuffle",
-                        tint = if (remote.shuffle) ValenColors.Primary else ValenColors.Text2,
-                        iconSize = 20.dp,
-                        onClick = { onCommand(RemoteCommand.SetShuffle(!remote.shuffle)) },
-                    )
-                    IconTap(
-                        icon = Icons.Rounded.SkipPrevious,
-                        label = "Previous",
-                        tint = if (remote.canSkipPrevious) ValenColors.Text else ValenColors.Text3,
-                        iconSize = 28.dp,
-                        onClick = { onCommand(RemoteCommand.Previous) },
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(ValenColors.Primary)
-                            .tap(onClick = { onCommand(RemoteCommand.Toggle) }, shape = CircleShape, role = Role.Button),
-                    ) {
-                        if (remote.isBuffering) {
-                            LiquidWait(modifier = Modifier.size(24.dp), color = ValenColors.OnPrimary)
-                        } else {
-                            Icon(
-                                imageVector = if (remote.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (remote.isPlaying) "Pause" else "Play",
-                                tint = ValenColors.OnPrimary,
-                                modifier = Modifier.size(28.dp),
-                            )
-                        }
-                    }
-                    IconTap(
-                        icon = Icons.Rounded.SkipNext,
-                        label = "Next",
-                        tint = if (remote.canSkipNext) ValenColors.Text else ValenColors.Text3,
-                        iconSize = 28.dp,
-                        onClick = { onCommand(RemoteCommand.Next) },
-                    )
-                    IconTap(
-                        icon = if (remote.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        label = "Repeat",
-                        tint = if (remote.repeat != RepeatMode.OFF) ValenColors.Primary else ValenColors.Text2,
-                        iconSize = 20.dp,
-                        onClick = { onCommand(RemoteCommand.CycleRepeat) },
-                    )
-                }
+                )
 
-                // Remote volume slider (adjusts only the peer's volume)
+                Box(Modifier.fillMaxWidth().height(1.dp).background(ValenColors.Hairline))
+
                 VolumeSlider(
                     volume = remote.volume,
                     onVolume = { v -> onCommand(RemoteCommand.SetVolume(v)) },
                     railWidth = null,
                     modifier = Modifier.fillMaxWidth(),
                 )
-
-                // Clear one-tap bidirectional handoff actions (stacked so both stay legible on phones)
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(Space.step2),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    PrimaryButton(
-                        label = "Continue here",
-                        icon = Icons.Rounded.SwapHoriz,
-                        small = true,
-                        stretch = true,
-                        onClick = onHandoffToHere,
-                    )
-                    if (localTrackTitle != null) {
-                        QuietButton(
-                            label = "Send my queue to ${peer.name}",
-                            icon = Icons.Rounded.SwapHoriz,
-                            small = true,
-                            stretch = true,
-                            onClick = onHandoffToPeer,
-                        )
-                    }
-                }
             }
 
-            // Remote Up Next queue preview (tap any upcoming song to skip to it on the peer!)
+            if (localTrackTitle != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    HandoffTile(
+                        title = "Continue here",
+                        subtitle = "Move playback here",
+                        icon = Icons.Rounded.SouthWest,
+                        primary = true,
+                        fill = fill,
+                        onClick = onHandoffToHere,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HandoffTile(
+                        title = "Send queue",
+                        subtitle = "To ${peer.name}",
+                        icon = Icons.Rounded.NorthEast,
+                        primary = false,
+                        fill = fill,
+                        onClick = onHandoffToPeer,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                HandoffTile(
+                    title = "Continue here",
+                    subtitle = "Move playback to this device",
+                    icon = Icons.Rounded.SouthWest,
+                    primary = true,
+                    fill = fill,
+                    onClick = onHandoffToHere,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            val start = (remote.queueIndex + 1).coerceAtLeast(0)
+            val remaining = (remote.queue.size - start).coerceAtLeast(0)
             val upcoming = remember(remote.queue, remote.queueIndex) {
-                val start = (remote.queueIndex + 1).coerceAtLeast(0)
                 if (start < remote.queue.size) {
                     remote.queue.drop(start).take(5).mapIndexed { i, t -> (start + i) to t }
                 } else {
@@ -608,52 +599,165 @@ private fun RemotePeerControlCard(
             if (upcoming.isNotEmpty()) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(Space.step2),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = Space.step1),
                 ) {
-                    Text(
-                        text = "Up next on ${peer.name}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = ValenColors.Text2,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.step1),
+                    ) {
+                        Text(
+                            text = "Up next",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ValenColors.Text2,
+                        )
+                        Text(
+                            text = if (remaining == 1) "1 ahead" else "$remaining ahead",
+                            style = timeStyle(),
+                            color = ValenColors.Text3,
+                        )
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(Radii.rowShape)
                             .background(fill),
                     ) {
-                        upcoming.forEach { (idx, upTrack) ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Space.step3),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
-                                    .tap(onClick = { onCommand(RemoteCommand.SkipTo(idx)) }, shape = Radii.rowShape)
-                                    .padding(horizontal = Space.step3, vertical = Space.step2),
-                            ) {
-                                ArtworkSquare(url = upTrack.artworkUrl, size = 36.dp, shape = Radii.coverShape)
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = upTrack.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = ValenColors.Text,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = upTrack.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ValenColors.Text2,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                        upcoming.forEachIndexed { rowIdx, (idx, upTrack) ->
+                            if (rowIdx > 0) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = Space.step3)
+                                        .height(1.dp)
+                                        .background(ValenColors.Hairline),
+                                )
                             }
+                            RemoteUpNextRow(
+                                track = upTrack,
+                                onClick = { onCommand(RemoteCommand.SkipTo(idx)) },
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HandoffTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    primary: Boolean,
+    fill: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val source = rememberInteraction()
+    val hovered by source.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            primary && hovered -> ValenColors.Primary.copy(alpha = 0.88f)
+            primary -> ValenColors.Primary
+            hovered -> ValenColors.FillStrong
+            else -> fill
+        },
+        animationSpec = Motion.press(),
+        label = "handoffTileBg",
+    )
+    val titleInk = if (primary) ValenColors.OnPrimary else ValenColors.Text
+    val subInk = if (primary) ValenColors.OnPrimary.copy(alpha = 0.72f) else ValenColors.Text2
+    val iconTint = if (primary) ValenColors.OnPrimary else ValenColors.Primary
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+        modifier = modifier
+            .heightIn(min = 56.dp)
+            .pressScale(source)
+            .tap(
+                onClick = onClick,
+                shape = Radii.rowShape,
+                rest = bg,
+                role = Role.Button,
+                source = source,
+            )
+            .padding(horizontal = Space.step3, vertical = Space.step2),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = titleInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = subInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemoteUpNextRow(
+    track: app.valen.core.Track,
+    onClick: () -> Unit,
+) {
+    val source = rememberInteraction()
+    val hovered by source.collectIsHoveredAsState()
+    val playTint by animateColorAsState(
+        targetValue = if (hovered) ValenColors.Primary else ValenColors.Text3,
+        animationSpec = Motion.press(),
+        label = "remoteUpNextPlay",
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .tap(onClick = onClick, shape = Radii.rowShape, source = source)
+            .padding(horizontal = Space.step3, vertical = Space.step2),
+    ) {
+        ArtworkSquare(url = track.artworkUrl, size = 38.dp, shape = Radii.coverShape)
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = ValenColors.Text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.PlayArrow,
+            contentDescription = "Play next",
+            tint = playTint,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

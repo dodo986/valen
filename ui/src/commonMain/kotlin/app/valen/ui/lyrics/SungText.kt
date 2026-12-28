@@ -17,8 +17,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
@@ -57,27 +61,8 @@ private val SongPlane: State<Float> = mutableStateOf(1f)
 private val NotUnlit: State<Float> = mutableStateOf(0f)
 
 /**
- * Words being sung. The paragraph is drawn once in white and masked: what has been sung is full
- * white, what has not is at [dim], and the edge between them is soft and moves through each word
- * at the pace it is sung. A word lifts a little as its singing starts and stays up until the line
- * is over; a held note has a wave run through its letters, with a soft glow riding that crest.
- *
- * The line being sung stands in a feathered field of the one colour ([field] true for the words,
- * not for the backing under them): it blooms in as the line arrives, breathes while it is held and
- * trails off once it is over. A glint of the same colour follows the sung edge through each word
- * and a short word takes a dab of ink as it begins. The marks the pen makes ([marks], one per word
- * or null) are drawn over the letters, or under them for a swipe, and they settle back as the line
- * passes ([LyricEffects.markTrail]).
- *
- * [depth] is how near the song this line stands, read in the draw so a settling line costs no
- * recomposition; where the platform can blur a layer ([blur] true) a distant line softens, and
- * where it cannot the recede is opacity and a touch of tone.
- *
- * Settings → Lyrics → Moving words off and the system's reduced motion hold the same stage, softer:
- * none of this is stripped to a still picture, the pane's own transitions just take the shorter
- * tween ([soft]).
- *
- * With no [words] (a line timed as a whole) the line brightens and lifts as one.
+ * Line-timed and word-timed lyric renderer. Only the active line allocates a saveLayer for
+ * letter-shaped halation; every resting line draws straight from the cached TextLayoutResult.
  */
 @Composable
 internal fun SungText(
@@ -167,26 +152,45 @@ internal fun SungText(
                     return@drawWithContent
                 }
                 val em = geometry.em
-                // The light the line stands in, behind everything else it draws.
-                if (field) {
-                    val glow = LyricEffects.field(t, startMs, endMs) * alpha * live
-                    if (glow > 0.01f) lightField(geometry, primary, glow)
-                }
+                val haloStrength = if (field) LyricEffects.field(t, startMs, endMs) * live * alpha else 0f
                 for (i in marks.indices) {
                     val ink = geometry.inks[i] ?: continue
                     if (ink.kind.behind) ink.draw(this, marks[i]!!.progress(t), shade(primary).copy(alpha = 0.9f * alpha * live))
                 }
-                // The words are drawn from the paragraph with their tone in the paint, never by
-                // dimming a layer: an offscreen layer for every line on show was most of what a
-                // phone's GPU spent on the lyrics.
                 val layoutResult = geometry.layout
                 if (words.isNotEmpty() && b <= 0.001f && phase != LinePhase.Sung) {
-                    // Resting (to come, or over): all one tone.
                     drawText(layoutResult, color = shade(Color.White).copy(alpha = dim * alpha))
                 } else if (words.isEmpty()) {
-                    // Timed by line: it comes up as a whole.
+                    val span = (endMs - startMs).coerceAtLeast(1L)
+                    val lineProg = ((t - startMs).toFloat() / span).coerceIn(0f, 1f)
+                    val sungColor = shade(Color.White).copy(alpha = (dim + (1f - dim) * litBright) * alpha)
+                    val unsungColor = shade(Color.White).copy(alpha = dim * alpha)
+                    val meniscus = lerp(sungColor, shade(primary).copy(alpha = sungColor.alpha), 0.16f * live)
+                    val feather = FEATHER * em
                     translate(0f, -LIFT * em * litBright) {
-                        drawText(layoutResult, color = shade(Color.White).copy(alpha = (dim + (1f - dim) * litBright) * alpha))
+                        if (litBright <= 0.01f || geometry.rows == 0) {
+                            drawText(layoutResult, color = sungColor)
+                        } else {
+                            for (row in 0 until geometry.rows) {
+                                val top = geometry.bandTop(row, em)
+                                val bottom = geometry.bandBottom(row, em, size.height)
+                                val rowStart = row.toFloat() / geometry.rows
+                                val rowEnd = (row + 1f) / geometry.rows
+                                val rowP = ((lineProg - rowStart) / (rowEnd - rowStart)).coerceIn(0f, 1f)
+                                val left = geometry.rowLeft[row]
+                                val right = geometry.rowRight[row]
+                                val edge = if (geometry.rtl) {
+                                    (right + feather * 0.5f) - ((right - left) + feather) * rowP
+                                } else {
+                                    (left - feather * 0.5f) + ((right - left) + feather) * rowP
+                                }
+                                if (haloStrength > 0.01f) {
+                                    drawRowHalation(geometry, top, bottom, edge, feather, shade(primary), haloStrength * litBright)
+                                }
+                                val rowBrush = brush(geometry, sungColor, meniscus, unsungColor, edge, feather, geometry.rtl)
+                                clipRect(-em, top, size.width + em, bottom) { drawText(layoutResult, rowBrush) }
+                            }
+                        }
                     }
                 } else {
                     sung(
@@ -194,6 +198,7 @@ internal fun SungText(
                         t = t,
                         bright = litBright,
                         live = live,
+                        haloStrength = haloStrength,
                         dim = dim,
                         alpha = alpha,
                         tint = tint,
@@ -210,24 +215,123 @@ internal fun SungText(
     )
 }
 
+/** Stage preview line. Keep Text color opaque so the brush doesn't get multiplied by alpha 0. */
+@Composable
+fun WhisperSungText(
+    text: String,
+    words: List<LyricWord>,
+    startMs: Long,
+    endMs: Long,
+    clock: LongState,
+    playing: Boolean,
+    style: TextStyle,
+    maxLines: Int = 2,
+    modifier: Modifier = Modifier,
+) {
+    val shown = remember(text, words) {
+        if (words.isEmpty()) text else words.joinToString("") { it.text + if (it.space) " " else "" }.trimEnd()
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val density = LocalDensity.current.density
+    val primary = ValenColors.Primary
+    val page = ValenColors.Surface
+    val geometries = remember { GeometryKeeper() }
+    val liveState = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (playing) 1f else 0.35f,
+        animationSpec = Motion.standard(),
+        label = "whisperLive",
+    )
+    Text(
+        text = shown,
+        style = style,
+        color = Color.White,
+        maxLines = maxLines,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        onTextLayout = { layout = it },
+        modifier = modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                val result = layout
+                val geometry = if (result != null && result.layoutInput.text.text == shown) {
+                    geometries.of(result, words, emptyList(), style.fontSize.toPx(), density)
+                } else {
+                    null
+                }
+                if (geometry == null) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                val t = clock.longValue
+                val live = liveState.value
+                val dim = 0.62f
+                val legibilityShadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.36f),
+                    offset = Offset(0f, 1.5f),
+                    blurRadius = 6f,
+                )
+                if (words.isNotEmpty()) {
+                    sung(
+                        g = geometry,
+                        t = t,
+                        bright = 1f,
+                        live = live,
+                        haloStrength = 0.65f * live,
+                        dim = dim,
+                        alpha = 1f,
+                        tint = 0f,
+                        primary = primary,
+                        page = page,
+                        baseShadow = legibilityShadow,
+                    )
+                } else {
+                    val em = geometry.em
+                    val span = (endMs - startMs).coerceAtLeast(1L)
+                    val p = ((t - startMs).toFloat() / span).coerceIn(0f, 1f)
+                    val sungColor = Color.White
+                    val unsungColor = Color.White.copy(alpha = dim)
+                    val meniscus = lerp(sungColor, primary, 0.16f * live)
+                    val feather = FEATHER * em
+                    for (row in 0 until geometry.rows) {
+                        val top = geometry.bandTop(row, em)
+                        val bottom = geometry.bandBottom(row, em, size.height)
+                        val r0 = row.toFloat() / geometry.rows
+                        val r1 = (row + 1f) / geometry.rows
+                        val rp = ((p - r0) / (r1 - r0)).coerceIn(0f, 1f)
+                        val left = geometry.rowLeft[row]
+                        val right = geometry.rowRight[row]
+                        val edge = if (geometry.rtl) {
+                            (right + feather * 0.5f) - ((right - left) + feather) * rp
+                        } else {
+                            (left - feather * 0.5f) + ((right - left) + feather) * rp
+                        }
+                        if (live > 0.02f) {
+                            drawRowHalation(geometry, top, bottom, edge, feather, primary, 0.65f * live)
+                        }
+                        val rowBrush = brush(geometry, sungColor, meniscus, unsungColor, edge, feather, geometry.rtl)
+                        clipRect(-em, top, size.width + em, bottom) { drawText(geometry.layout, rowBrush, shadow = legibilityShadow) }
+                    }
+                }
+            },
+    )
+}
+
 /**
- * The words being sung. Each row is painted with its own soft edge (a gradient from sung to
- * unsung in the text's paint, no mask layer), and words that have started rise: a run of words at
- * the same height is drawn in one go, so a row costs a few draws, not one per word. A glint of the
- * one colour follows the edge, a short word takes a dab of ink as it starts, and a held note's
- * crest carries a soft glow.
+ * The words being sung: a wide, silky luminous wave pours continuously through the typography,
+ * radiating soft letter-shaped cinema halation strictly from the already-sung letterforms (zero
+ * cursor blobs, zero bounding boxes, zero cartoon bounce) with a whisper-quiet smooth float.
  */
 private fun DrawScope.sung(
     g: Geometry,
     t: Long,
     bright: Float,
-    /** 1 while playing, 0 once the stage is dark: light, ink, glint and crest go out with it. */
     live: Float,
+    haloStrength: Float,
     dim: Float,
     alpha: Float,
     tint: Float,
     primary: Color,
     page: Color,
+    baseShadow: Shadow? = null,
 ) {
     val em = g.em
     val pad = em
@@ -235,159 +339,134 @@ private fun DrawScope.sung(
     val sungAlpha = (dim + (1f - dim) * bright) * alpha
     val sung = shade(Color.White).copy(alpha = sungAlpha)
     val unsung = shade(Color.White).copy(alpha = dim * alpha)
+    val meniscus = lerp(sung, shade(primary).copy(alpha = sungAlpha), 0.16f * live * bright)
     val feather = FEATHER * em
     val lift = LIFT * em * bright
     for (row in 0 until g.rows) {
         val top = g.bandTop(row, pad)
         val bottom = g.bandBottom(row, pad, size.height)
         val edge = g.edge(row, t, feather)
-        // All clipped runs on this row share the same paint. In particular, a held note
-        // must not allocate a gradient (and native shader) again for every letter.
-        val rowBrush = brush(g, sung, unsung, edge, feather, g.rtl)
-        // The light at the sung edge, and the ink a short word takes as it begins: both behind the
-        // letters, so the words stay whole.
-        val at = g.wordAt(row, t)
-        if (at >= 0) {
-            val word = g.words[at]
-            val through = ((t - word.startMs).toFloat() / (word.endMs - word.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
-            glint(edge, top, bottom, em, primary, LyricEffects.glint(through) * alpha * live)
+        val rowBrush = brush(g, sung, meniscus, unsung, edge, feather, g.rtl)
+        if (haloStrength > 0.01f && bright > 0.01f) {
+            drawRowHalation(g, top, bottom, edge, feather, shade(primary), haloStrength * bright)
         }
-        wordInk(g, row, t, top, bottom, em, primary, alpha * live)
         val pieces = g.piecesOn(row)
         if (lift <= 0f || pieces.isEmpty()) {
-            clipRect(-pad, top, size.width + pad, bottom) { drawText(g.layout, rowBrush) }
+            clipRect(-pad, top, size.width + pad, bottom) { drawText(g.layout, rowBrush, shadow = baseShadow) }
             continue
         }
-        // Pieces in the order they stand on the row, left to right.
         val ordered = g.leftToRight(row)
         var k = 0
         while (k < ordered.size) {
             val piece = ordered[k]
             val word = g.words[piece.word]
             val left = ordered.getOrNull(k - 1)?.let { (it.right + piece.left) / 2f } ?: -pad
-            val held = word.endMs - word.startMs >= WAVE_MS && piece.count >= 3 && t in word.startMs..(word.endMs + WAVE_TAIL_MS)
-            val up = lift * Motion.Enter.transform(((t - g.motionStarts[piece.word]).toFloat() / Motion.WordLiftMs).coerceIn(0f, 1f))
-            if (held) {
-                // A held note: a crest runs through its letters as it is held, carrying a soft glow
-                // along the word. The glow goes down first, so it never washes the letters out.
-                val right = ordered.getOrNull(k + 1)?.let { (piece.right + it.left) / 2f } ?: (size.width + pad)
-                val per = (word.endMs - word.startMs).toFloat() / g.lengths[piece.word]
-                for (c in 0 until piece.count) {
-                    val at = word.startMs + per * (piece.from + c)
-                    val local = ((t - at) / (per * 2.6f).coerceIn(160f, 520f)).coerceIn(0f, 1f)
-                    val strength = LyricEffects.crestGlow(local)
-                    if (strength > 0.04f) {
-                        val box = g.letterBox(piece.global + c)
-                        crestGlow(box.left, box.right, top, bottom, em, primary, strength * alpha * live)
-                    }
-                }
-                for (c in 0 until piece.count) {
-                    val box = g.letterBox(piece.global + c)
-                    val at = word.startMs + per * (piece.from + c)
-                    val local = ((t - at) / (per * 2.6f).coerceIn(160f, 520f)).coerceIn(0f, 1f)
-                    val crest = lift * 1.25f * sin(local * PI.toFloat())
-                    val l = if (c == 0) left else box.left
-                    val r = if (c == piece.count - 1) right else box.right
-                    clipRect(l, top, r, bottom) { translate(0f, -(up + crest)) { drawText(g.layout, rowBrush) } }
-                }
-                k++
-                continue
+            val heldExtra = if (word.endMs - word.startMs >= WAVE_MS && t in word.startMs..(word.endMs + WAVE_TAIL_MS)) {
+                val p = ((t - word.startMs).toFloat() / (word.endMs - word.startMs + WAVE_TAIL_MS).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                lift * 0.55f * sin(p * PI.toFloat())
+            } else {
+                0f
             }
-            // The run of following words at the same height (all still down, or all fully up).
+            val up = lift * smoothLift(t, g.motionStarts[piece.word]) + heldExtra
             var end = k
             while (end + 1 < ordered.size) {
                 val next = ordered[end + 1]
                 val nextWord = g.words[next.word]
-                val nextHeld = nextWord.endMs - nextWord.startMs >= WAVE_MS && next.count >= 3 && t in nextWord.startMs..(nextWord.endMs + WAVE_TAIL_MS)
-                val nextUp = lift * Motion.Enter.transform(((t - g.motionStarts[next.word]).toFloat() / Motion.WordLiftMs).coerceIn(0f, 1f))
-                if (nextHeld || nextUp != up) break
+                val nextHeld = nextWord.endMs - nextWord.startMs >= WAVE_MS && t in nextWord.startMs..(nextWord.endMs + WAVE_TAIL_MS)
+                val nextUp = lift * smoothLift(t, g.motionStarts[next.word])
+                if (heldExtra > 0f || nextHeld || nextUp != up) break
                 end++
             }
             val last = ordered[end]
             val right = ordered.getOrNull(end + 1)?.let { (last.right + it.left) / 2f } ?: (size.width + pad)
-            clipRect(left, top, right, bottom) { translate(0f, -up) { drawText(g.layout, rowBrush) } }
+            clipRect(left, top, right, bottom) { translate(0f, -up) { drawText(g.layout, rowBrush, shadow = baseShadow) } }
             k = end + 1
         }
     }
 }
 
-/** The soft edge between sung and unsung, as a paint for one row. */
-private fun brush(g: Geometry, sung: Color, unsung: Color, edge: Float, feather: Float, rtl: Boolean): Brush {
+/** Smoothstep lift (0..1) so words don't bounce around like kids TV subtitles. */
+private fun smoothLift(t: Long, startMs: Long): Float {
+    val u = ((t - startMs).toFloat() / Motion.WordLiftMs).coerceIn(0f, 1f)
+    return u * u * (3f - 2f * u)
+}
+
+// fsdjklh don't touch the DstIn pad math, shrinking it clips the shadow halo on descenders
+private fun DrawScope.drawRowHalation(
+    g: Geometry,
+    top: Float,
+    bottom: Float,
+    edge: Float,
+    feather: Float,
+    primary: Color,
+    strength: Float,
+) {
+    val em = g.em
+    val glowAlpha = (0.44f * strength).coerceIn(0f, 0.55f)
+    if (glowAlpha <= 0.01f) return
+    val padY = em * 0.85f
+    val padX = em
+    val layerBounds = Rect(-padX, top - padY, size.width + padX, bottom + padY)
+    val glowColor = lerp(Color.White, primary, 0.42f).copy(alpha = glowAlpha)
+    val shadow = Shadow(
+        color = glowColor,
+        offset = Offset.Zero,
+        blurRadius = (em * 0.56f).coerceAtLeast(4f),
+    )
+    val haloFeather = feather * 1.15f
+    if (g.rtl) {
+        g.maskColors[0] = Color.Transparent
+        g.maskColors[1] = Color.Black
+    } else {
+        g.maskColors[0] = Color.Black
+        g.maskColors[1] = Color.Transparent
+    }
+    val maskBrush = Brush.horizontalGradient(
+        colors = g.maskColors,
+        startX = edge - haloFeather * 0.55f,
+        endX = edge + haloFeather * 0.45f,
+    )
+    val canvas = drawContext.canvas
+    canvas.saveLayer(layerBounds, g.layerPaint)
+    try {
+        clipRect(-padX, top, size.width + padX, bottom) {
+            drawText(
+                textLayoutResult = g.layout,
+                color = glowColor.copy(alpha = glowAlpha * 0.35f),
+                shadow = shadow,
+            )
+        }
+        drawRect(
+            brush = maskBrush,
+            topLeft = Offset(layerBounds.left, layerBounds.top),
+            size = Size(layerBounds.width, layerBounds.height),
+            blendMode = BlendMode.DstIn,
+        )
+    } finally {
+        canvas.restore()
+    }
+}
+
+/** The silky luminous edge between sung and unsung, as a 3-stop gradient paint for one row. */
+private fun brush(
+    g: Geometry,
+    sung: Color,
+    meniscus: Color,
+    unsung: Color,
+    edge: Float,
+    feather: Float,
+    rtl: Boolean,
+): Brush {
     if (rtl) {
         g.brushColors[0] = unsung
-        g.brushColors[1] = sung
+        g.brushColors[1] = meniscus
+        g.brushColors[2] = sung
     } else {
         g.brushColors[0] = sung
-        g.brushColors[1] = unsung
+        g.brushColors[1] = meniscus
+        g.brushColors[2] = unsung
     }
     return Brush.horizontalGradient(g.brushColors, startX = edge - feather / 2f, endX = edge + feather / 2f)
-}
-
-/**
- * The light field behind the line being sung: one wide pool of the one colour, reaching
- * [Motion.LyricFieldSpreadEm] past the letters and fading to nothing at its edge, so it reads as
- * light through glass and never as a card the words stand on.
- */
-private fun DrawScope.lightField(g: Geometry, primary: Color, strength: Float) {
-    val em = g.em
-    val spread = Motion.LyricFieldSpreadEm * em
-    val left = (g.textLeft - spread).coerceAtLeast(0f)
-    val right = (g.textRight + spread).coerceAtMost(size.width)
-    val top = (g.textTop - spread * 0.85f).coerceAtLeast(0f)
-    val bottom = (g.textBottom + spread * 0.85f).coerceAtMost(size.height)
-    if (right - left < em || bottom - top < 1f) return
-    pool(
-        center = Offset((left + right) / 2f, (top + bottom) / 2f),
-        width = right - left,
-        height = bottom - top,
-        color = primary,
-        strength = Motion.LyricFieldAlpha * strength,
-    )
-}
-
-/** The glint at the sung edge: a short shaft of the one colour, behind the letters. */
-private fun DrawScope.glint(x: Float, top: Float, bottom: Float, em: Float, primary: Color, strength: Float) {
-    val height = bottom - top
-    if (height <= 1f || strength <= 0.01f) return
-    pool(
-        center = Offset(x.coerceIn(-em, size.width + em), (top + bottom) / 2f),
-        width = Motion.LyricGlintEm * em,
-        height = height,
-        color = primary,
-        strength = Motion.LyricGlintAlpha * strength,
-    )
-}
-
-/** The dab of ink a short word takes as it begins: at the word's leading edge, behind the letters. */
-private fun DrawScope.wordInk(g: Geometry, row: Int, t: Long, top: Float, bottom: Float, em: Float, primary: Color, alpha: Float) {
-    val height = bottom - top
-    if (height <= 1f) return
-    for (piece in g.leftToRight(row)) {
-        if (piece.from != 0) continue
-        val word = g.words[piece.word]
-        val ink = LyricEffects.ink(t, word) * alpha
-        if (ink <= 0.02f) continue
-        pool(
-            center = Offset(piece.left, bottom - height * 0.28f),
-            width = em * 1.15f,
-            height = height * 0.8f,
-            color = primary,
-            strength = Motion.LyricInkAlpha * ink,
-        )
-    }
-}
-
-/** The glow riding a held note's crest: a soft pool on the letters the crest is passing through. */
-private fun DrawScope.crestGlow(left: Float, right: Float, top: Float, bottom: Float, em: Float, primary: Color, strength: Float) {
-    val height = bottom - top
-    if (height <= 1f) return
-    pool(
-        center = Offset((left + right) / 2f, (top + bottom) / 2f),
-        width = Motion.LyricHeldGlowEm * em,
-        height = height,
-        color = primary,
-        strength = Motion.LyricHeldGlowAlpha * strength,
-    )
 }
 
 /**
@@ -437,7 +516,16 @@ private class Geometry(
     val inks: Array<ScribbleInk?>,
 ) {
     val motionStarts = lyricMotionStarts(words)
-    val brushColors = ArrayList<Color>(2).apply { add(Color.Transparent); add(Color.Transparent) }
+    val layerPaint = Paint()
+    val brushColors = ArrayList<Color>(3).apply {
+        add(Color.Transparent)
+        add(Color.Transparent)
+        add(Color.Transparent)
+    }
+    val maskColors = ArrayList<Color>(2).apply {
+        add(Color.Black)
+        add(Color.Transparent)
+    }
 
     // Android's paragraph bounding-box queries can measure character advances. Keep them
     // across frames; a long held word previously queried each letter twice on every frame.
@@ -538,7 +626,16 @@ private class Geometry(
                 one.clear()
                 piecesOf(result, i, starts[i], words[i].text.length, one, firstOnly = true)
                 val first = one.firstOrNull() ?: return@Array null
-                val box = WordBox(first.left, first.right, result.getLineBaseline(first.row), em)
+                val atStart = first.left <= rowLeft[first.row] + em * 0.2f
+                val atEnd = first.right >= rowRight[first.row] - em * 0.25f
+                val box = WordBox(
+                    left = first.left,
+                    right = first.right,
+                    baseline = result.getLineBaseline(first.row),
+                    em = em,
+                    atStart = atStart,
+                    atEnd = atEnd,
+                )
                 scribbleInk(mark.kind, box, mark.seed, density, mark.drip)
             }
             return Geometry(result, words, lengths, starts, rows, rowTop, rowBottom, rowLeft, rowRight, rtl, em, inks)
@@ -570,15 +667,15 @@ private class Geometry(
     }
 }
 
-/** How far a sung word rises, in ems of its letters. */
-private const val LIFT = 0.07f
+/** Whisper-quiet buoyant float as each word lights up, in ems. */
+private const val LIFT = 0.055f
 
-/** The soft edge between sung and unsung, in ems. */
-private const val FEATHER = 0.5f
+/** Ultra-wide velvety liquid light wave between sung and unsung, in ems. */
+private const val FEATHER = 1.65f
 
-/** A note held this long gets a wave through its letters. */
-private const val WAVE_MS = 1_000L
-private const val WAVE_TAIL_MS = 300L
+/** A sustained vocal note gently breathes upward and glows. */
+private const val WAVE_MS = 950L
+private const val WAVE_TAIL_MS = 320L
 
 private const val FAR_FUTURE = Long.MAX_VALUE / 4
 private const val FAR_PAST = Long.MIN_VALUE / 4

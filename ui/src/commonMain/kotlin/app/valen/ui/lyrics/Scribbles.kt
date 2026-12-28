@@ -18,8 +18,15 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
-/** Where a word sits in its paragraph: its ends, its row and baseline, and the size of its letters. */
-internal class WordBox(val left: Float, val right: Float, val baseline: Float, val em: Float) {
+/** Where a word sits in its paragraph: its ends, its row and baseline, and whether it sits at a visual edge. */
+internal class WordBox(
+    val left: Float,
+    val right: Float,
+    val baseline: Float,
+    val em: Float,
+    val atStart: Boolean = false,
+    val atEnd: Boolean = false,
+) {
     val width: Float get() = right - left
 }
 
@@ -168,12 +175,12 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
         }
         Scribble.Zigzag -> {
             width = pen * 0.85f
-            val y = b + 0.18f * em
+            val y = b + 0.22f * em
             val step = 0.17f * em
             val n = max(4, ((w + 0.1f * em) / step).toInt())
             strokes += Path().apply {
                 moveTo(x0 - 0.05f * em, y)
-                for (i in 1..n) lineTo(x0 - 0.05f * em + (w + 0.12f * em) * i / n, y + if (i % 2 == 1) -0.07f * em else 0.07f * em)
+                for (i in 1..n) lineTo(x0 - 0.05f * em + (w + 0.12f * em) * i / n, y + if (i % 2 == 1) -0.065f * em else 0.065f * em)
             }
         }
         Scribble.Box -> {
@@ -225,7 +232,7 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
             strokes += smooth(points)
         }
         Scribble.Underline -> {
-            val y = b + 0.17f * em
+            val y = b + 0.22f * em
             val length = w + 0.14f * em
             val phase = r.nextFloat() * 6f
             strokes += Path().apply {
@@ -254,11 +261,15 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
         }
         Scribble.Burst -> {
             width = pen * 0.85f
-            val corner = Offset(x1 + 0.06f * em, cap - 0.02f * em)
-            for (deg in listOf(-78f, -40f, -6f)) {
-                val a = (deg + j(0.08f) / em * 40f) * PI.toFloat() / 180f
-                val near = 0.12f * em
-                val far = (0.4f + j(0.05f) / em) * em
+            val corner = if (box.atEnd) {
+                Offset(x1 + 0.10f * em, cap - 0.04f * em)
+            } else {
+                Offset(x1 - 0.04f * em, cap - 0.22f * em)
+            }
+            for (deg in listOf(-82f, -46f, -12f)) {
+                val a = (deg + j(0.08f) / em * 36f) * PI.toFloat() / 180f
+                val near = 0.11f * em
+                val far = (0.38f + j(0.04f) / em) * em
                 strokes += Path().apply {
                     moveTo(corner.x + cos(a) * near, corner.y + sin(a) * near)
                     lineTo(corner.x + cos(a) * far, corner.y + sin(a) * far)
@@ -371,7 +382,7 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
         Scribble.Scallop -> {
             // A row of small round arcs under the word: one running stroke, no sharp corners.
             width = pen * 0.9f
-            val y = b + 0.18f * em
+            val y = b + 0.22f * em
             val n = max(3, (w / (0.28f * em)).toInt())
             val run = w + 0.1f * em
             val from = x0 - 0.05f * em
@@ -385,7 +396,7 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
             }
         }
         Scribble.Crown -> {
-            // Three-point Basquiat-inspired street crown floating over the word + quick base bar.
+            // Three-point Basquiat-inspired street crown floating cleanly above ascenders + base bar.
             width = pen * 0.9f
             val left = x0 + w * 0.18f
             val right = x1 - w * 0.18f
@@ -393,8 +404,8 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
             val cx = (x0 + x1) / 2f
             val cl = cx - span / 2f
             val cr = cx + span / 2f
-            val baseY = cap - 0.14f * em
-            val peakY = cap - 0.56f * em
+            val baseY = cap - 0.22f * em
+            val peakY = cap - 0.62f * em
             strokes += Path().apply {
                 moveTo(cl + j(0.03f), baseY + j(0.02f))
                 lineTo(cl + span * 0.14f + j(0.03f), peakY + 0.06f * em + j(0.03f))
@@ -412,8 +423,8 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
         Scribble.ArrowTag -> {
             // Wildstyle marker sweep under the word ending in a sharp 2-stroke arrowhead and paint drip.
             width = pen * 1.1f
-            val y = b + 0.18f * em
-            val tipX = x1 + 0.34f * em
+            val y = b + 0.22f * em
+            val tipX = if (box.atEnd) x1 + 0.34f * em else x1 + 0.14f * em
             val tipY = y - 0.08f * em + j(0.03f)
             strokes += Path().apply {
                 moveTo(x0 - 0.06f * em, y + 0.04f * em + j(0.02f))
@@ -441,10 +452,10 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
             }
         }
         Scribble.StarTag -> {
-            // One-stroke five-point hand-drawn street star thrown off the top-right corner.
+            // One-stroke five-point hand-drawn street star: open right margin at line end, else clean airspace above.
             width = pen * 0.85f
-            val cx = x1 + 0.26f * em
-            val cy = cap - 0.08f * em
+            val cx = if (box.atEnd) x1 + 0.30f * em else (x0 + x1) * 0.5f + w * 0.28f
+            val cy = if (box.atEnd) cap - 0.06f * em else cap - 0.38f * em
             val rad = 0.24f * em
             val order = intArrayOf(0, 2, 4, 1, 3, 0)
             val pts = Array(5) { idx ->
@@ -479,12 +490,12 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
         Scribble.DoubleArrow -> {
             // Opposing wildstyle tag arrows sweeping left-to-right above and right-to-left below.
             width = pen * 0.88f
-            val topY = cap - 0.16f * em
-            val botY = b + 0.20f * em
-            val topTipX = x1 + 0.24f * em
-            val botTipX = x0 - 0.24f * em
+            val topY = cap - 0.20f * em
+            val botY = b + 0.22f * em
+            val topTipX = if (box.atEnd) x1 + 0.24f * em else x1 + 0.08f * em
+            val botTipX = if (box.atStart) x0 - 0.24f * em else x0 - 0.08f * em
             strokes += Path().apply {
-                moveTo(x0 - 0.06f * em, topY + 0.04f * em + j(0.02f))
+                moveTo(x0 - 0.04f * em, topY + 0.04f * em + j(0.02f))
                 quadraticTo((x0 + x1) / 2f, topY - 0.06f * em + j(0.02f), topTipX, topY + j(0.02f))
             }
             strokes += Path().apply {
@@ -493,7 +504,7 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
                 lineTo(topTipX - 0.14f * em, topY + 0.11f * em)
             }
             strokes += Path().apply {
-                moveTo(x1 + 0.06f * em, botY - 0.03f * em + j(0.02f))
+                moveTo(x1 + 0.04f * em, botY - 0.03f * em + j(0.02f))
                 quadraticTo((x0 + x1) / 2f, botY + 0.07f * em + j(0.02f), botTipX, botY + j(0.02f))
             }
             strokes += Path().apply {
@@ -503,11 +514,11 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
             }
         }
         Scribble.SparkCross -> {
-            // Twin 4-point diagonal graffiti glint bursts at top-right and bottom-left corners.
+            // Twin 4-point diagonal graffiti glint bursts tucked cleanly clear of adjacent words.
             width = pen * 0.82f
-            val trX = x1 + 0.18f * em
-            val trY = cap - 0.10f * em
-            val r1 = 0.17f * em
+            val trX = if (box.atEnd) x1 + 0.20f * em else x1 - 0.02f * em
+            val trY = if (box.atEnd) cap - 0.10f * em else cap - 0.30f * em
+            val r1 = 0.16f * em
             strokes += Path().apply {
                 moveTo(trX - r1, trY - r1)
                 lineTo(trX + r1, trY + r1)
@@ -516,9 +527,9 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
                 moveTo(trX - r1, trY + r1)
                 lineTo(trX + r1, trY - r1)
             }
-            val blX = x0 - 0.16f * em
-            val blY = b + 0.08f * em
-            val r2 = 0.12f * em
+            val blX = if (box.atStart) x0 - 0.16f * em else x0 + 0.04f * em
+            val blY = b + 0.22f * em
+            val r2 = 0.11f * em
             strokes += Path().apply {
                 moveTo(blX - r2, blY - r2)
                 lineTo(blX + r2, blY + r2)
@@ -528,15 +539,154 @@ internal fun scribbleInk(kind: Scribble, box: WordBox, seed: Int, density: Float
                 lineTo(blX + r2, blY - r2)
             }
         }
+        Scribble.HaloArc -> {
+            // Tilted street-angel oval halo hovering cleanly above the word + twin tiny glint ticks.
+            width = pen * 0.86f
+            val cx = (x0 + x1) * 0.5f
+            val cy = cap - 0.34f * em
+            val rx = (w * 0.38f).coerceIn(0.46f * em, 1.05f * em)
+            val ry = 0.15f * em
+            val tilt = (r.nextFloat() - 0.5f) * 0.14f
+            val phase = r.nextFloat() * 6f
+            strokes += smooth(loopPoints(cx, cy, rx, ry, tilt, phase, r, 195f, 345f, 0.05f))
+            // Two short radial glint ticks above the halo
+            strokes += Path().apply {
+                moveTo(cx - rx * 0.45f, cy - ry - 0.09f * em)
+                lineTo(cx - rx * 0.54f, cy - ry - 0.22f * em)
+            }
+            strokes += Path().apply {
+                moveTo(cx + rx * 0.45f, cy - ry - 0.09f * em)
+                lineTo(cx + rx * 0.54f, cy - ry - 0.22f * em)
+            }
+        }
+        Scribble.LightningBolt -> {
+            // Sharp one-stroke jagged street lightning bolt kicked off top-right or clean airspace above.
+            width = pen * 0.92f
+            val ox = if (box.atEnd) x1 + 0.18f * em else (x0 + x1) * 0.5f + w * 0.22f
+            val oy = if (box.atEnd) cap - 0.26f * em else cap - 0.54f * em
+            strokes += Path().apply {
+                moveTo(ox + 0.16f * em + j(0.02f), oy + j(0.02f))
+                lineTo(ox - 0.04f * em + j(0.02f), oy + 0.24f * em)
+                lineTo(ox + 0.12f * em + j(0.02f), oy + 0.22f * em)
+                lineTo(ox - 0.08f * em + j(0.02f), oy + 0.50f * em)
+            }
+        }
+        Scribble.Horns -> {
+            // Twin curved street-marker horns flicking cleanly above the word's shoulders.
+            width = pen * 0.90f
+            val span = (w * 0.46f).coerceIn(0.45f * em, 1.1f * em)
+            val cx = (x0 + x1) * 0.5f
+            val baseY = cap - 0.16f * em
+            val lx = cx - span * 0.46f
+            val rx = cx + span * 0.46f
+            strokes += Path().apply {
+                moveTo(lx, baseY + j(0.02f))
+                quadraticTo(lx - 0.18f * em, baseY - 0.16f * em, lx - 0.06f * em + j(0.02f), baseY - 0.36f * em)
+            }
+            strokes += Path().apply {
+                moveTo(rx, baseY + j(0.02f))
+                quadraticTo(rx + 0.18f * em, baseY - 0.16f * em, rx + 0.06f * em + j(0.02f), baseY - 0.36f * em)
+            }
+        }
+        Scribble.HeartTag -> {
+            // Loose one-stroke hand-drawn graffiti heart thrown into open right margin or above.
+            width = pen * 0.86f
+            val cx = if (box.atEnd) x1 + 0.30f * em else (x0 + x1) * 0.5f
+            val cy = if (box.atEnd) mid - 0.08f * em else cap - 0.38f * em
+            val s = 0.22f * em
+            strokes += Path().apply {
+                moveTo(cx, cy + s * 0.85f)
+                cubicTo(cx - s * 1.25f, cy + s * 0.1f, cx - s * 1.1f, cy - s * 1.0f, cx, cy - s * 0.25f)
+                cubicTo(cx + s * 1.1f, cy - s * 1.0f, cx + s * 1.25f, cy + s * 0.1f, cx - s * 0.08f, cy + s * 0.92f)
+            }
+        }
+        Scribble.WaveTag -> {
+            // Bold fluid double-crest wildstyle wave sweeping under the word with a wet paint drip.
+            width = pen * 1.05f
+            val y = b + 0.23f * em
+            val from = x0 - 0.06f * em
+            val run = w + 0.18f * em
+            val steps = 18
+            strokes += Path().apply {
+                moveTo(from, y + j(0.02f))
+                for (i in 1..steps) {
+                    val s = i / steps.toFloat()
+                    val wave = sin(s * PI.toFloat() * 3f) * 0.075f * em * (1f - 0.25f * s)
+                    val flick = if (s > 0.82f) -((s - 0.82f) / 0.18f) * 0.14f * em else 0f
+                    lineTo(from + run * s, y + wave + flick)
+                }
+            }
+            if (drip > 0f) {
+                val at = 0.32f + r.nextFloat() * 0.32f
+                dripAt = Offset(from + run * at, y + 0.05f * em)
+                dripLength = (0.36f + drip * 0.80f) * em
+            }
+        }
+        Scribble.ExclaimTag -> {
+            // Bold slanted hand-drawn `!!` graffiti emphasis slashes kicked off the trailing edge.
+            width = pen * 0.96f
+            val bx = if (box.atEnd) x1 + 0.18f * em else x1 - 0.02f * em
+            val topY = if (box.atEnd) cap - 0.10f * em else cap - 0.44f * em
+            val h = 0.42f * em
+            for (k in 0..1) {
+                val ox = bx + k * 0.18f * em
+                val oy = topY - k * 0.04f * em
+                strokes += Path().apply {
+                    moveTo(ox + 0.09f * em + j(0.015f), oy)
+                    lineTo(ox + j(0.015f), oy + h)
+                }
+                strokes += Path().apply {
+                    moveTo(ox - 0.02f * em, oy + h + 0.12f * em)
+                    lineTo(ox + 0.01f * em, oy + h + 0.15f * em)
+                }
+            }
+        }
+        Scribble.SpiralCurl -> {
+            // Loose graffiti tag spiral swirl flicking off the edge of a held or expressive word.
+            width = pen * 0.86f
+            val cx = if (box.atEnd) x1 + 0.30f * em else (x0 + x1) * 0.5f + w * 0.24f
+            val cy = if (box.atEnd) mid - 0.04f * em else cap - 0.36f * em
+            val pts = (0..28).map { i ->
+                val u = i / 28f
+                val ang = u * PI.toFloat() * 3.6f - 0.6f
+                val rad = (0.04f + 0.24f * u) * em
+                Offset(cx + cos(ang) * rad, cy + sin(ang) * rad)
+            }
+            strokes += smooth(pts)
+        }
+        Scribble.QuoteFlicks -> {
+            // Twin bold hand-drawn graffiti quotation flicks framing the word's top shoulders.
+            width = pen * 0.90f
+            val ty = cap - 0.14f * em
+            val lx = x0 - 0.08f * em
+            val rx = x1 + 0.08f * em
+            for (k in 0..1) {
+                val ox = lx - k * 0.11f * em
+                strokes += Path().apply {
+                    moveTo(ox, ty + j(0.02f))
+                    quadraticTo(ox - 0.04f * em, ty - 0.12f * em, ox + 0.05f * em, ty - 0.22f * em)
+                }
+            }
+            for (k in 0..1) {
+                val ox = rx + k * 0.11f * em
+                strokes += Path().apply {
+                    moveTo(ox, ty - 0.20f * em + j(0.02f))
+                    quadraticTo(ox + 0.04f * em, ty - 0.08f * em, ox - 0.05f * em, ty + 0.02f * em)
+                }
+            }
+        }
     }
     // A fine overspray where the pen first touched, like the marker under a title.
     val first = when (kind) {
-        Scribble.Burst, Scribble.StarTag, Scribble.SparkCross -> Offset(x1 + 0.14f * em, cap - 0.1f * em)
-        Scribble.Caret, Scribble.Crown -> Offset((x0 + x1) / 2f, cap - 0.28f * em)
-        Scribble.Brackets, Scribble.DoubleArrow -> Offset(x0 - 0.2f * em, cap)
+        Scribble.Burst, Scribble.StarTag, Scribble.SparkCross,
+        Scribble.LightningBolt, Scribble.HeartTag, Scribble.ExclaimTag, Scribble.SpiralCurl ->
+            if (box.atEnd) Offset(x1 + 0.16f * em, cap - 0.1f * em) else Offset((x0 + x1) * 0.5f, cap - 0.34f * em)
+        Scribble.Caret, Scribble.Crown, Scribble.HaloArc, Scribble.Horns -> Offset((x0 + x1) / 2f, cap - 0.30f * em)
+        Scribble.Brackets, Scribble.DoubleArrow, Scribble.QuoteFlicks -> Offset(x0 - 0.16f * em, cap - 0.08f * em)
         Scribble.Double, Scribble.Strike, Scribble.Swipe, Scribble.DripSlash -> Offset(x0 - 0.06f * em, mid)
-        Scribble.Underline, Scribble.Zigzag, Scribble.DoubleUnderline, Scribble.DotTrail, Scribble.Scallop, Scribble.ArrowTag ->
-            Offset(x0 - 0.04f * em, b + 0.17f * em)
+        Scribble.Underline, Scribble.Zigzag, Scribble.DoubleUnderline, Scribble.DotTrail,
+        Scribble.Scallop, Scribble.ArrowTag, Scribble.WaveTag ->
+            Offset(x0 - 0.04f * em, b + 0.22f * em)
         else -> Offset(x0 - 0.04f * em, cap + 0.06f * em)
     }
     val mist = when (kind) {

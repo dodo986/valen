@@ -144,7 +144,7 @@ internal fun CrossfadeSettingsSection(coordinator: PlaybackCoordinator) {
                 picture = { TransitionPicture(TransitionStyle.Auto, overlap = 0.34f, active = selected) },
             ) {
                 Text(
-                    "Smooth 5 s equal-power blend between tracks.",
+                    "Smooth 5 s equal power blend between tracks.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ValenColors.Text2,
                     modifier = Modifier.padding(top = Space.step2),
@@ -189,7 +189,7 @@ internal fun CrossfadeSettingsSection(coordinator: PlaybackCoordinator) {
                 picture = { TransitionPicture(TransitionStyle.CrossMix, overlap = 0.44f, active = selected) },
             ) {
                 Text(
-                    "Adapts the overlap window to track length for seamless DJ-style mixes.",
+                    "Adapts the overlap window to track length for smooth DJ style mixes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ValenColors.Text2,
                     modifier = Modifier.padding(top = Space.step2),

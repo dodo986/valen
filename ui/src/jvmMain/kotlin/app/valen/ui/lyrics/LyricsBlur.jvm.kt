@@ -11,17 +11,23 @@ import kotlin.math.roundToInt
 internal actual object LyricsBlur {
     actual val supported: Boolean =
         System.getProperty("skiko.renderApi")?.startsWith("SOFTWARE", ignoreCase = true) != true
-    private val blurred = object : LinkedHashMap<Float, RenderEffect>(RADII + 8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Float, RenderEffect>): Boolean = size > RADII
+    private val blurred = object : LinkedHashMap<Long, RenderEffect>(RADII + 8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, RenderEffect>): Boolean = size > RADII
     }
 
-    actual fun effect(radiusPx: Float): RenderEffect? {
+    actual fun effect(radiusPx: Float): RenderEffect? = effect(radiusPx, radiusPx)
+
+    actual fun effect(radiusXPx: Float, radiusYPx: Float): RenderEffect? {
         if (!supported) return null
-        // Quantize to 0.5px steps so depth-of-field animations hit the LRU cache instead of churning filters.
-        val key = (radiusPx * 2f).roundToInt() / 2f
-        if (key <= 0.5f) return null
+        // 0.5px steps so animations actually hit the LRU cache
+        val qx = (radiusXPx.coerceAtLeast(0f) * 2f).roundToInt()
+        val qy = (radiusYPx.coerceAtLeast(0f) * 2f).roundToInt()
+        if (qx <= 1 && qy <= 1) return null
+        val key = (qx.toLong() shl 32) or (qy.toLong() and 0xFFFF_FFFFL)
         blurred[key]?.let { return it }
-        val made = ImageFilter.makeBlur(key / 2f, key / 2f, FilterTileMode.CLAMP).asComposeRenderEffect()
+        val sx = (qx / 4f).coerceAtLeast(0f)
+        val sy = (qy / 4f).coerceAtLeast(0f)
+        val made = ImageFilter.makeBlur(sx, sy, FilterTileMode.DECAL).asComposeRenderEffect()
         blurred[key] = made
         return made
     }
@@ -30,5 +36,5 @@ internal actual object LyricsBlur {
         blurred.clear()
     }
 
-    private const val RADII = 128
+    private const val RADII = 192
 }

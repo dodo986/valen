@@ -17,6 +17,9 @@ internal expect object LyricsBlur {
     /** A plain blur of [radiusPx], or null where the platform cannot make one. */
     fun effect(radiusPx: Float): RenderEffect?
 
+    /** A directional (anisotropic) blur of [radiusXPx] × [radiusYPx] for depth + vertical motion blur. */
+    fun effect(radiusXPx: Float, radiusYPx: Float): RenderEffect?
+
     /** Drops cached blur RenderEffects (used on low-memory trim). */
     fun clear()
 }

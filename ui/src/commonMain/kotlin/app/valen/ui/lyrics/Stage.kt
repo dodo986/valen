@@ -9,16 +9,15 @@ import androidx.compose.runtime.withFrameNanos
 import app.valen.ui.theme.Motion
 import kotlinx.coroutines.flow.first
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Per-row critically-damped spring follow-through for timed lyrics auto-scroll.
- *
- * As the active line scrolls into place on [Motion.lyricsRecenter], rows trailing behind hold back
- * by the pixels just scrolled and then each independently catches up on an exact analytical
- * critically-damped spring (slower the further from [anchorRow]). Sleeps completely when settled,
- * so idle lyrics allocate zero frame ticks.
+ * Per-row spring lag for lyrics auto-scroll. Sleeps when settled so idle lyrics don't burn frames.
+ * (yes the trig below is overkill, no i'm not ripping it out now)
  */
 @Stable
 internal class LyricsStagger(rowCount: Int) {
@@ -32,6 +31,11 @@ internal class LyricsStagger(rowCount: Int) {
     fun lagOf(row: Int): Float {
         version.intValue
         return if (row in lags.indices) lags[row] else 0f
+    }
+
+    fun velocityOf(row: Int): Float {
+        version.intValue
+        return if (row in velocities.indices) velocities[row] else 0f
     }
 
     fun holdBack(row: Int, px: Float, maxLagPx: Float) {
@@ -84,16 +88,22 @@ internal class LyricsStagger(rowCount: Int) {
 
     private fun step(dt: Float): Boolean {
         var any = false
+        val zeta = Motion.LyricsStaggerDamping
+        val under = sqrt((1f - zeta * zeta).coerceAtLeast(0.0001f))
         for (row in lags.indices) {
             val lag = lags[row]
             val v = velocities[row]
             if (lag == 0f && v == 0f) continue
             val k = abs(row - anchorRow).coerceIn(1, Motion.LyricsStaggerMaxRows)
             val omega = 1000f / (Motion.LyricsStaggerLagPerRowMs * k)
-            val e = exp(-omega * dt)
-            val tmp = (v + omega * lag) * dt
-            val nextLag = (lag + tmp) * e
-            val nextV = (v - omega * tmp) * e
+            val wd = omega * under
+            val decay = exp(-zeta * omega * dt)
+            val c = cos(wd * dt)
+            val s = sin(wd * dt)
+            val a = lag
+            val b = (v + zeta * omega * lag) / wd
+            val nextLag = decay * (a * c + b * s)
+            val nextV = decay * ((b * wd - a * zeta * omega) * c - (a * wd + b * zeta * omega) * s)
             if (abs(nextLag) < 0.3f && abs(nextV) < 4f) {
                 lags[row] = 0f
                 velocities[row] = 0f

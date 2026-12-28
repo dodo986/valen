@@ -98,7 +98,7 @@ fun NavigationStyleGallery(
     val cards = listOf(
         Triple(NavigationStyle.SIDEBAR, "Sidebar", "Floating left panel with playlists"),
         Triple(NavigationStyle.TOP_BAR, "Top bar", "Wide floating glass bar with playlists"),
-        Triple(NavigationStyle.STUDIO_FRAME, "Studio frame", "Unified L-frame with slim cover rail"),
+        Triple(NavigationStyle.STUDIO_FRAME, "Studio frame", "Connected top bar and slim cover rail"),
         Triple(NavigationStyle.UNIFIED_DOCK, "Unified dock", "Open canvas with twin bottom capsules"),
     )
 
@@ -495,7 +495,7 @@ fun LyricsPenPicker(
             Text(
                 text = when (frequency) {
                     PenFrequency.SPARSE -> "About one word in nine gets marked."
-                    PenFrequency.STANDARD -> "About one word in five — the usual balance."
+                    PenFrequency.STANDARD -> "About one word in five, the usual balance."
                     PenFrequency.FREQUENT -> "About one word in three bursts with ink."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -530,7 +530,7 @@ fun LyricsPenPicker(
                     ) {
                         Column(Modifier.weight(1f).padding(end = Space.step3)) {
                             Text("Pen marks", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
-                            Text("Circle, strike, and underline word-timed lyrics.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+                            Text("Circle, strike, and underline timed lyrics.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
                         }
                         Toggle(checked = marksEnabled, onChange = onMarksEnabled, label = "Pen marks")
                     }

@@ -2,19 +2,24 @@
 package app.valen.ui.update
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,13 +39,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material.icons.rounded.ViewQuilt
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,9 +74,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -74,37 +88,44 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import app.valen.core.PipStyle
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.ValenVersion
+import app.valen.ui.LocalAppScope
 import app.valen.ui.SystemBack
 import app.valen.ui.components.GlassSurface
 import app.valen.ui.components.Group
 import app.valen.ui.components.IconTap
 import app.valen.ui.components.KineticText
+import app.valen.ui.components.LocalMiniPlayer
 import app.valen.ui.components.LyricsPenPicker
-import app.valen.ui.components.NavigationStyleGallery
 import app.valen.ui.components.PrimaryButton
 import app.valen.ui.components.QuietButton
-import app.valen.ui.components.StageStyleGallery
 import app.valen.ui.components.Tag
 import app.valen.ui.components.Toggle
 import app.valen.ui.components.pressScale
 import app.valen.ui.components.rememberInteraction
-import app.valen.ui.screens.CrossfadeSettingsSection
+import app.valen.ui.sync.DesktopQrPairingCard
+import app.valen.ui.sync.LocalSyncRemoteSheet
+import app.valen.ui.sync.LocalSyncScanner
+import app.valen.ui.sync.supportsQrScanner
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
+import app.valen.ui.theme.timeStyle
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal object WhatsNewRelease {
-    const val VERSION = "1.0.0-beta.4"
+    const val VERSION = "1.0.0-beta.5"
 
     fun shouldAutoShow(currentVersion: String, lastSeenVersion: String?): Boolean {
         if (lastSeenVersion == VERSION) return false
@@ -138,10 +159,10 @@ val LocalWhatsNew = staticCompositionLocalOf { WhatsNewState() }
 
 private enum class ShowcasePage(val label: String) {
     Overview("Overview"),
-    Navigation("Navigation"),
-    Stage("Stage"),
-    Crossfade("Crossfade"),
-    LyricsPen("Lyrics pen"),
+    Sync("Wi-Fi Sync"),
+    MiniPlayer("Mini player"),
+    Lyrics("Lyrics & pen"),
+    Listening("Smart listening"),
 }
 
 @Composable
@@ -187,11 +208,14 @@ private fun WhatsNewModal(
 ) {
     val reduced = LocalReducedMotion.current
     val settings by coordinator.settings.collectAsState()
-    val pages = remember(compact) {
-        if (compact) {
-            listOf(ShowcasePage.Overview, ShowcasePage.Stage, ShowcasePage.Crossfade, ShowcasePage.LyricsPen)
-        } else {
-            ShowcasePage.entries
+    val hasMiniPlayer = LocalMiniPlayer.current != null
+    val pages = remember(compact, hasMiniPlayer) {
+        buildList {
+            add(ShowcasePage.Overview)
+            add(ShowcasePage.Sync)
+            if (!compact && hasMiniPlayer) add(ShowcasePage.MiniPlayer)
+            add(ShowcasePage.Lyrics)
+            add(ShowcasePage.Listening)
         }
     }
 
@@ -355,7 +379,6 @@ private fun WhatsNewModal(
                         .fillMaxWidth()
                         .padding(if (compact) Space.step4 else Space.step6),
                 ) {
-                    // Header: animated Tag + Kinetic title + version pill + close button
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Space.step3),
@@ -373,7 +396,7 @@ private fun WhatsNewModal(
                             modifier = Modifier.weight(1f),
                         ) {
                             KineticText(
-                                text = "What's new in Beta 4",
+                                text = "What's new in Beta 5",
                                 style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                                 color = ValenColors.Text,
                                 underline = ValenColors.Primary,
@@ -405,7 +428,6 @@ private fun WhatsNewModal(
                         )
                     }
 
-                    // Clickable chapter pill strip for instant jumping between showcase sections.
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(Space.step2),
                         modifier = Modifier
@@ -449,7 +471,6 @@ private fun WhatsNewModal(
                         }
                     }
 
-                    // Scrollable interactive body while header & footer stay pinned.
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -467,81 +488,34 @@ private fun WhatsNewModal(
                                         (slideOutHorizontally(Motion.exit()) { w -> if (forward) -w / 9 else w / 9 } + fadeOut(Motion.exit()))
                                 }
                             },
-                            label = "beta4ShowcasePage",
+                            label = "beta5ShowcasePage",
                         ) { shown ->
                             when (shown) {
-                                ShowcasePage.Overview -> OverviewPage(compact = compact)
-                                ShowcasePage.Navigation -> Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
-                                    Text(
-                                        text = "Pick your navigation layout. It updates live behind this window.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = ValenColors.Text2,
-                                    )
-                                    NavigationStyleGallery(
-                                        selected = settings.navigationStyle,
-                                        onSelect = coordinator::setNavigationStyle,
-                                    )
-                                }
-                                ShowcasePage.Stage -> Column(verticalArrangement = Arrangement.spacedBy(Space.step4)) {
-                                    Text(
-                                        text = "Choose how the Now Playing stage looks.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = ValenColors.Text2,
-                                    )
-                                    StageStyleGallery(
-                                        selected = settings.nowPlayingStyle,
-                                        onSelect = coordinator::setNowPlayingStyle,
-                                    )
-                                    Group(
-                                        listOf {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable { coordinator.setNowPlayingMusicVideo(!settings.nowPlayingMusicVideo) }
-                                                    .padding(horizontal = Space.step4, vertical = Space.step3),
-                                            ) {
-                                                Column(Modifier.weight(1f).padding(end = Space.step3)) {
-                                                    Text("Music videos on stage", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
-                                                    Text("Play lightweight muted videos on Immersive and Room stages.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
-                                                }
-                                                Toggle(
-                                                    checked = settings.nowPlayingMusicVideo,
-                                                    onChange = coordinator::setNowPlayingMusicVideo,
-                                                    label = "Music videos on stage",
-                                                )
-                                            }
-                                        },
-                                    )
-                                }
-                                ShowcasePage.Crossfade -> Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
-                                    Text(
-                                        text = "Crossmix is now on by default. Switch modes or adjust overlap live.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = ValenColors.Text2,
-                                    )
-                                    CrossfadeSettingsSection(coordinator)
-                                }
-                                ShowcasePage.LyricsPen -> Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
-                                    Text(
-                                        text = "Preview how freely the pen marks word-timed lyrics.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = ValenColors.Text2,
-                                    )
-                                    LyricsPenPicker(
-                                        lyricsShown = settings.lyrics,
-                                        marksEnabled = settings.lyricsMarks,
-                                        frequency = settings.lyricsPenFrequency,
-                                        onLyricsShown = coordinator::setLyricsShown,
-                                        onMarksEnabled = coordinator::setLyricsMarks,
-                                        onFrequency = coordinator::setLyricsPenFrequency,
-                                    )
-                                }
+                                ShowcasePage.Overview -> Beta5OverviewPage(
+                                    compact = compact,
+                                    hasMiniPlayer = hasMiniPlayer,
+                                    onJump = { target ->
+                                        val idx = pages.indexOf(target)
+                                        if (idx >= 0) pageIndex = idx
+                                    },
+                                )
+                                ShowcasePage.Sync -> Beta5SyncPage(
+                                    coordinator = coordinator,
+                                    onCloseModal = onDismiss,
+                                )
+                                ShowcasePage.MiniPlayer -> Beta5MiniPlayerPage()
+                                ShowcasePage.Lyrics -> Beta5LyricsPage(
+                                    coordinator = coordinator,
+                                    settings = settings,
+                                )
+                                ShowcasePage.Listening -> Beta5ListeningPage(
+                                    coordinator = coordinator,
+                                    settings = settings,
+                                )
                             }
                         }
                     }
 
-                    // Footer: progress dots + actions
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -586,36 +560,64 @@ private fun WhatsNewModal(
     }
 }
 
+private data class Beta5Highlight(
+    val icon: ImageVector,
+    val title: String,
+    val body: String,
+    val target: ShowcasePage,
+)
+
 @Composable
-private fun OverviewPage(compact: Boolean) {
+private fun Beta5OverviewPage(
+    compact: Boolean,
+    hasMiniPlayer: Boolean,
+    onJump: (ShowcasePage) -> Unit,
+) {
     val highlights = listOf(
-        Triple(
-            Icons.Rounded.ViewQuilt,
-            "Four navigation layouts",
-            "Sidebar, Top bar with playlists, Studio frame, and Unified dock with Quick lists.",
+        Beta5Highlight(
+            icon = Icons.Rounded.Devices,
+            title = "Wi-Fi Sync & remote control",
+            body = "Encrypted LAN pairing between desktop and Android with QR setup, live remote playback, and instant queue handoff.",
+            target = ShowcasePage.Sync,
         ),
-        Triple(
-            Icons.Rounded.Tv,
-            "Room CRT stage",
-            "Dark-room CRT television, VHS sleeve, and desk HUD beside Immersive and Classic.",
+        if (!compact && hasMiniPlayer) {
+            Beta5Highlight(
+                icon = Icons.Rounded.PictureInPictureAlt,
+                title = "Floating Mini Player Studio",
+                body = "Always on top desktop mini player with four Valen decks, synced lyrics mode, and OBS chroma key support.",
+                target = ShowcasePage.MiniPlayer,
+            )
+        } else {
+            Beta5Highlight(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "Faster Android & haptics",
+                body = "Background SmartMixer builds, tactile haptics across controls, and zero jank frosted chrome on phones.",
+                target = ShowcasePage.Listening,
+            )
+        },
+        Beta5Highlight(
+            icon = Icons.Rounded.Lyrics,
+            title = "Liquid lyrics & graffiti",
+            body = "Letter shaped cinema halation, directional motion blur, top to bottom depth, and eight new street art pen marks.",
+            target = ShowcasePage.Lyrics,
         ),
-        Triple(
-            Icons.Rounded.PowerSettingsNew,
-            "Spotify Kill & Revive",
-            "Stop Spotify's background browser to save resources while keeping playlists and profile data.",
-        ),
-        Triple(
-            Icons.Rounded.GraphicEq,
-            "Crossmix, Home & Search",
-            "DJ Crossmix on by default, refreshed Home hero, Search browse wall, and Linux polish.",
+        Beta5Highlight(
+            icon = Icons.Rounded.Tune,
+            title = "Smart listening & polish",
+            body = "AI slop filter, Auto Skip rules, Bedside OLED clock, top bar liquid playlist bubbles, and headphone crossfeed.",
+            target = ShowcasePage.Listening,
         ),
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(Space.step4)) {
         if (compact) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
-                highlights.forEach { (icon, title, body) ->
-                    HighlightCard(icon = icon, title = title, body = body, modifier = Modifier.fillMaxWidth())
+                highlights.forEach { item ->
+                    HighlightJumpCard(
+                        item = item,
+                        onClick = { onJump(item.target) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         } else {
@@ -625,8 +627,12 @@ private fun OverviewPage(compact: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(Space.step3),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        pair.forEach { (icon, title, body) ->
-                            HighlightCard(icon = icon, title = title, body = body, modifier = Modifier.weight(1f))
+                        pair.forEach { item ->
+                            HighlightJumpCard(
+                                item = item,
+                                onClick = { onJump(item.target) },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -640,7 +646,7 @@ private fun OverviewPage(compact: Boolean) {
                 .fillMaxWidth()
                 .clip(Radii.rowShape)
                 .background(ValenColors.Primary.copy(alpha = 0.08f))
-                .border(1.dp, ValenColors.Primary.copy(alpha = 0.22f), Radii.rowShape)
+                .border(1.dp, ValenColors.Primary.copy(alpha = 0.20f), Radii.rowShape)
                 .padding(horizontal = Space.step4, vertical = Space.step3),
         ) {
             Icon(
@@ -650,7 +656,7 @@ private fun OverviewPage(compact: Boolean) {
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                text = "Every choice on the next pages previews and applies live — you can change any of them in Settings later.",
+                text = "Tap any card or chapter above to preview and configure new features live. Everything stays editable in Settings.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ValenColors.Text,
             )
@@ -659,44 +665,532 @@ private fun OverviewPage(compact: Boolean) {
 }
 
 @Composable
-private fun HighlightCard(
-    icon: ImageVector,
-    title: String,
-    body: String,
+private fun HighlightJumpCard(
+    item: Beta5Highlight,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val src = rememberInteraction()
+    val hovered by src.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = if (hovered) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.045f),
+        animationSpec = Motion.press(),
+        label = "hlBg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (hovered) ValenColors.Primary.copy(alpha = 0.36f) else ValenColors.Hairline,
+        animationSpec = Motion.press(),
+        label = "hlBorder",
+    )
     Column(
         verticalArrangement = Arrangement.spacedBy(Space.step2),
         modifier = modifier
+            .pressScale(src)
             .clip(Radii.cardShape)
-            .background(Color.White.copy(alpha = 0.045f))
-            .border(1.dp, ValenColors.Hairline, Radii.cardShape)
+            .background(bg)
+            .border(1.dp, border, Radii.cardShape)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
             .padding(Space.step4),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = null,
+                    tint = ValenColors.Primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ValenColors.Text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = if (hovered) ValenColors.Primary else ValenColors.Text3,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Text(
+            text = item.body,
+            style = MaterialTheme.typography.bodySmall,
+            color = ValenColors.Text2,
+        )
+    }
+}
+
+@Composable
+private fun Beta5SyncPage(
+    coordinator: PlaybackCoordinator,
+    onCloseModal: () -> Unit,
+) {
+    val settings by coordinator.settings.collectAsState()
+    val prefs = settings.sync
+    val sync = coordinator.sync
+    val scanner = LocalSyncScanner.current
+    val remoteSheet = LocalSyncRemoteSheet.current
+    val peersFlow = remember(sync) { sync?.peers ?: kotlinx.coroutines.flow.flowOf(emptyList()) }
+    val peers by peersFlow.collectAsState(initial = sync?.peers?.value ?: emptyList())
+    val connected = peers.filter { it.connected }
+    var showQr by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(Space.step4)) {
+        Text(
+            text = "Keep playlists, taste, profile, and live playback synced between desktop and Android directly over your local Wi-Fi with no cloud account.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ValenColors.Text2,
+        )
+
+        if (sync != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (connected.isNotEmpty()) {
+                    PrimaryButton(
+                        label = "Open remote control",
+                        icon = Icons.Rounded.PlayCircleOutline,
+                        small = true,
+                        onClick = {
+                            onCloseModal()
+                            remoteSheet.show(connected.first().deviceId)
+                        },
+                    )
+                } else if (supportsQrScanner) {
+                    PrimaryButton(
+                        label = "Scan desktop QR code",
+                        icon = Icons.Rounded.QrCodeScanner,
+                        small = true,
+                        onClick = {
+                            onCloseModal()
+                            scanner.show()
+                        },
+                    )
+                } else {
+                    PrimaryButton(
+                        label = if (showQr) "Hide pairing QR" else "Pair with Android",
+                        icon = Icons.Rounded.QrCode2,
+                        small = true,
+                        onClick = { showQr = !showQr },
+                    )
+                }
+                Text(
+                    text = when {
+                        connected.isNotEmpty() -> "Connected to ${connected.first().name}"
+                        peers.isNotEmpty() -> "Paired with ${peers.first().name} · offline"
+                        else -> "Encrypted end to end over LAN"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ValenColors.Text2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showQr && !supportsQrScanner,
+                enter = fadeIn(Motion.enter()) + expandVertically(Motion.enter()),
+                exit = fadeOut(Motion.exit()) + shrinkVertically(Motion.exit()),
+            ) {
+                DesktopQrPairingCard(
+                    sync = sync,
+                    coordinator = coordinator,
+                    autoStart = true,
+                    onManualOpen = { scanner.show() },
+                )
+            }
+        }
+
+        Group(
+            listOf(
+                {
+                    ShowcaseSwitchRow(
+                        title = "Enable Wi-Fi Sync",
+                        body = "Automatically connect paired devices on the same network.",
+                        checked = prefs.enabled,
+                        onChange = { on -> coordinator.updateSyncPrefs { it.copy(enabled = on) } },
+                    )
+                },
+                {
+                    ShowcaseSwitchRow(
+                        title = "Pause other device when playing here",
+                        body = "Starting music on this device pauses active playback on your paired device.",
+                        checked = prefs.autoPausePeer,
+                        onChange = { on -> coordinator.updateSyncPrefs { it.copy(autoPausePeer = on) } },
+                    )
+                },
+                {
+                    ShowcaseSwitchRow(
+                        title = "Sync appearance & playback preferences",
+                        body = "Share colour preset, stage style, crossfade, lyrics, and Auto Skip rules.",
+                        checked = prefs.syncAppearance && prefs.syncPlaybackPrefs,
+                        onChange = { on ->
+                            coordinator.updateSyncPrefs { it.copy(syncAppearance = on, syncPlaybackPrefs = on) }
+                        },
+                    )
+                },
+            ),
+        )
+    }
+}
+
+@Composable
+private fun Beta5MiniPlayerPage() {
+    val miniPlayer = LocalMiniPlayer.current
+    var previewStyle by remember { mutableStateOf(PipStyle.STREET_POSTER) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(Space.step4)) {
+        Text(
+            text = "Pop out an always on top floating player with four Valen styles, a synced lyrics stage, and OBS chroma key support for streams.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ValenColors.Text2,
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Space.step4),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Radii.cardShape)
+                .background(Color.White.copy(alpha = 0.045f))
+                .border(1.dp, ValenColors.Hairline, Radii.cardShape)
+                .padding(Space.step4),
+        ) {
+            MiniPlayerLiveSketch(
+                style = previewStyle,
+                modifier = Modifier.size(width = 210.dp, height = 148.dp),
+            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Space.step2),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = previewStyle.label,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ValenColors.Text,
+                )
+                Text(
+                    text = when (previewStyle) {
+                        PipStyle.STREET_POSTER -> "Taped album cover with crisp title, running seek rail, and bare transport controls."
+                        PipStyle.VINYL_DECK -> "Spinning grooved record beside the sleeve with tactile tonearm style playback."
+                        PipStyle.STREAM_HUD -> "Compact horizontal broadcast banner designed for corners and OBS overlays."
+                        PipStyle.FULL_BLEED -> "Edge to edge full artwork backdrop with frosted floating controls."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ValenColors.Text2,
+                )
+                Spacer(Modifier.height(Space.step1))
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.step1)) {
+                    PipStyle.entries.forEach { st ->
+                        val chosen = st == previewStyle
+                        val src = rememberInteraction()
+                        Box(
+                            modifier = Modifier
+                                .pressScale(src)
+                                .clip(Radii.pillShape)
+                                .background(if (chosen) ValenColors.Primary else Color.White.copy(alpha = 0.08f))
+                                .clickable(interactionSource = src, indication = null) { previewStyle = st }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = st.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (chosen) ValenColors.OnPrimary else ValenColors.Text2,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.step3),
+            ) {
+                MiniKeyHint("C", "Customizer")
+                MiniKeyHint("Y", "Lyrics stage")
+                MiniKeyHint("S", "Cycle style")
+            }
+            if (miniPlayer != null) {
+                PrimaryButton(
+                    label = if (miniPlayer.open) "Close mini player" else "Try mini player",
+                    icon = Icons.Rounded.PictureInPictureAlt,
+                    small = true,
+                    onClick = miniPlayer.toggle,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniKeyHint(key: String, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(ValenColors.Primary.copy(alpha = 0.14f))
-                .border(1.dp, ValenColors.Primary.copy(alpha = 0.28f), CircleShape),
+                .size(26.dp)
+                .clip(Radii.coverShape)
+                .background(Color.White.copy(alpha = 0.09f))
+                .border(1.dp, ValenColors.Hairline, Radii.coverShape),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = ValenColors.Primary,
-                modifier = Modifier.size(20.dp),
-            )
+            Text(text = key, style = MaterialTheme.typography.labelSmall, color = ValenColors.Text)
         }
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+    }
+}
+
+@Composable
+private fun MiniPlayerLiveSketch(
+    style: PipStyle,
+    modifier: Modifier = Modifier,
+) {
+    val primary = ValenColors.Primary
+    val surface = ValenColors.Surface2
+    val container = ValenColors.Container
+    val ink = ValenColors.Text
+    val sub = ValenColors.Text2
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(Radii.rowShape)
+            .background(Color.Black.copy(alpha = 0.36f))
+            .border(1.dp, ValenColors.Hairline, Radii.rowShape)
+            .padding(Space.step3),
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            when (style) {
+                PipStyle.STREET_POSTER -> {
+                    val cardW = w * 0.72f
+                    val cardH = h * 0.94f
+                    val left = (w - cardW) * 0.5f
+                    val top = (h - cardH) * 0.5f
+                    drawRoundRect(surface, Offset(left, top), Size(cardW, cardH), CornerRadius(14.dp.toPx()))
+                    val art = cardW * 0.56f
+                    val artL = left + (cardW - art) * 0.5f
+                    val artT = top + 10.dp.toPx()
+                    drawRoundRect(container, Offset(artL, artT), Size(art, art), CornerRadius(10.dp.toPx()))
+                    drawLine(Color(0xFFEDE4D3).copy(alpha = 0.55f), Offset(artL - 4.dp.toPx(), artT + 8.dp.toPx()), Offset(artL + 10.dp.toPx(), artT - 3.dp.toPx()), 4.dp.toPx(), StrokeCap.Round)
+                    val barY = artT + art + 12.dp.toPx()
+                    drawRoundRect(ink.copy(alpha = 0.78f), Offset(left + 16.dp.toPx(), barY), Size(cardW * 0.48f, 4.dp.toPx()), CornerRadius(2.dp.toPx()))
+                    drawRoundRect(primary, Offset(left + 16.dp.toPx(), barY + 10.dp.toPx()), Size(cardW * 0.62f, 3.dp.toPx()), CornerRadius(2.dp.toPx()))
+                }
+                PipStyle.VINYL_DECK -> {
+                    val cardW = w * 0.88f
+                    val cardH = h * 0.78f
+                    val left = (w - cardW) * 0.5f
+                    val top = (h - cardH) * 0.5f
+                    drawRoundRect(surface, Offset(left, top), Size(cardW, cardH), CornerRadius(14.dp.toPx()))
+                    val cx = left + cardW * 0.58f
+                    val cy = top + cardH * 0.5f
+                    val r = cardH * 0.36f
+                    drawCircle(Color.Black.copy(alpha = 0.8f), r, Offset(cx, cy))
+                    drawCircle(ink.copy(alpha = 0.14f), r * 0.72f, Offset(cx, cy), style = Stroke(1.2.dp.toPx()))
+                    drawCircle(primary, r * 0.32f, Offset(cx, cy))
+                    val art = cardH * 0.70f
+                    drawRoundRect(container, Offset(left + 12.dp.toPx(), top + (cardH - art) * 0.5f), Size(art, art), CornerRadius(9.dp.toPx()))
+                }
+                PipStyle.STREAM_HUD -> {
+                    val cardW = w * 0.96f
+                    val cardH = h * 0.48f
+                    val left = (w - cardW) * 0.5f
+                    val top = (h - cardH) * 0.5f
+                    drawRoundRect(surface, Offset(left, top), Size(cardW, cardH), CornerRadius(16.dp.toPx()))
+                    val art = cardH * 0.72f
+                    val artL = left + 8.dp.toPx()
+                    val artT = top + (cardH - art) * 0.5f
+                    drawRoundRect(container, Offset(artL, artT), Size(art, art), CornerRadius(8.dp.toPx()))
+                    val tx = artL + art + 10.dp.toPx()
+                    drawRoundRect(ink.copy(alpha = 0.85f), Offset(tx, artT + 6.dp.toPx()), Size(cardW * 0.42f, 5.dp.toPx()), CornerRadius(3.dp.toPx()))
+                    drawRoundRect(sub.copy(alpha = 0.5f), Offset(tx, artT + 16.dp.toPx()), Size(cardW * 0.28f, 3.5.dp.toPx()), CornerRadius(2.dp.toPx()))
+                    drawRoundRect(primary, Offset(tx, artT + art - 5.dp.toPx()), Size(cardW * 0.52f, 3.dp.toPx()), CornerRadius(2.dp.toPx()))
+                }
+                PipStyle.FULL_BLEED -> {
+                    val cardW = w * 0.76f
+                    val cardH = h * 0.92f
+                    val left = (w - cardW) * 0.5f
+                    val top = (h - cardH) * 0.5f
+                    drawRoundRect(
+                        brush = Brush.linearGradient(listOf(container, primary.copy(alpha = 0.42f)), Offset(left, top), Offset(left + cardW, top + cardH)),
+                        topLeft = Offset(left, top),
+                        size = Size(cardW, cardH),
+                        cornerRadius = CornerRadius(16.dp.toPx()),
+                    )
+                    drawRoundRect(Color.Black.copy(alpha = 0.48f), Offset(left, top + cardH * 0.58f), Size(cardW, cardH * 0.42f), CornerRadius(14.dp.toPx()))
+                    drawRoundRect(ink.copy(alpha = 0.9f), Offset(left + 12.dp.toPx(), top + cardH * 0.68f), Size(cardW * 0.55f, 5.dp.toPx()), CornerRadius(3.dp.toPx()))
+                    drawRoundRect(primary, Offset(left + 12.dp.toPx(), top + cardH * 0.82f), Size(cardW * 0.72f, 3.5.dp.toPx()), CornerRadius(2.dp.toPx()))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Beta5LyricsPage(
+    coordinator: PlaybackCoordinator,
+    settings: app.valen.core.AppSettings,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.step4)) {
         Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = ValenColors.Text,
-        )
-        Text(
-            text = body,
-            style = MaterialTheme.typography.bodySmall,
+            text = "Lyrics now pour smoothly with letter shaped cinema halation, subtle vertical motion blur, top to bottom depth, and eight new street art pen marks.",
+            style = MaterialTheme.typography.bodyMedium,
             color = ValenColors.Text2,
         )
+
+        LyricsPenPicker(
+            lyricsShown = settings.lyrics,
+            marksEnabled = settings.lyricsMarks,
+            frequency = settings.lyricsPenFrequency,
+            onLyricsShown = coordinator::setLyricsShown,
+            onMarksEnabled = coordinator::setLyricsMarks,
+            onFrequency = coordinator::setLyricsPenFrequency,
+        )
+
+        Group(
+            listOf(
+                {
+                    ShowcaseSwitchRow(
+                        title = "Graffiti visualizer in background",
+                        body = "Sprays a graffiti piece that moves to the beat across Now Playing backgrounds.",
+                        checked = settings.nowPlayingVisualizer,
+                        onChange = coordinator::setNowPlayingVisualizer,
+                    )
+                },
+                {
+                    ShowcaseSwitchRow(
+                        title = "Element blur & motion depth",
+                        body = "Soft depth blur and subtle vertical motion blur on inactive lyric lines.",
+                        checked = settings.elementBlur,
+                        onChange = coordinator::setElementBlur,
+                    )
+                },
+            ),
+        )
+    }
+}
+
+@Composable
+private fun Beta5ListeningPage(
+    coordinator: PlaybackCoordinator,
+    settings: app.valen.core.AppSettings,
+) {
+    val scope = LocalAppScope.current
+    val sound = settings.sound
+
+    Column(verticalArrangement = Arrangement.spacedBy(Space.step4)) {
+        Text(
+            text = "Fine tune your listening feed and audio right here. Changes apply immediately.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ValenColors.Text2,
+        )
+
+        Group(
+            listOf(
+                {
+                    ShowcaseSwitchRow(
+                        title = "Filter AI slop",
+                        body = "Keeps AI generated tracks, Suno/Udio content farms, and spam releases out of mixes, radio, and Home.",
+                        checked = settings.filterAiSlop,
+                        onChange = coordinator::setFilterAiSlop,
+                    )
+                },
+                {
+                    ShowcaseSwitchRow(
+                        title = "Smart Auto Skip",
+                        body = "Automatically skip tracks, artists, or keywords you mark from the stage toolbar.",
+                        checked = settings.autoSkip.enabled,
+                        onChange = coordinator::setAutoSkipEnabled,
+                    )
+                },
+                {
+                    ShowcaseSwitchRow(
+                        title = "Mono audio",
+                        body = "Combines left and right channels for one ear listening.",
+                        checked = sound.mono,
+                        onChange = { on -> scope.launch { coordinator.setEffects(sound.copy(on = true, mono = on)) } },
+                    )
+                },
+                {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(Space.step1),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Space.step4, vertical = Space.step3),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Headphone crossfeed", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+                                Text("Blends stereo slightly for a more open speaker stage.", style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+                            }
+                            Text(
+                                text = "${(sound.crossfeed * 100f).roundToInt()}%",
+                                style = timeStyle(),
+                                color = if (sound.crossfeed > 0.01f) ValenColors.Primary else ValenColors.Text2,
+                            )
+                        }
+                        Slider(
+                            value = sound.crossfeed.coerceIn(0f, 1f),
+                            onValueChange = { v -> scope.launch { coordinator.setEffects(sound.copy(on = true, crossfeed = v)) } },
+                            colors = SliderDefaults.colors(
+                                thumbColor = ValenColors.Primary,
+                                activeTrackColor = ValenColors.Primary,
+                                inactiveTrackColor = ValenColors.Fill,
+                            ),
+                        )
+                    }
+                },
+            ),
+        )
+    }
+}
+
+@Composable
+private fun ShowcaseSwitchRow(
+    title: String,
+    body: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .padding(horizontal = Space.step4, vertical = Space.step3),
+    ) {
+        Column(Modifier.weight(1f).padding(end = Space.step3)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = ValenColors.Text2)
+        }
+        Toggle(checked = checked, onChange = onChange, label = title)
     }
 }
