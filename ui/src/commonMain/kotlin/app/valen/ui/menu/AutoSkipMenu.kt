@@ -74,6 +74,8 @@ import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private enum class AutoSkipPage { Main, Genres, Songs }
 
@@ -133,8 +135,9 @@ fun AutoSkipButton(
 ) {
     val menu = LocalAutoSkipMenu.current
     val compact = LocalChrome.current.compact
-    val settings by coordinator.settings.collectAsState()
-    val config = settings.autoSkip
+    val config by remember(coordinator) {
+        coordinator.settings.map { it.autoSkip }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.autoSkip)
     val active = config.enabled && config.activeCount > 0
     val placed = if (compact) null else remember { arrayOfNulls<LayoutCoordinates>(1) }
 

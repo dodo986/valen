@@ -17,12 +17,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RadialGradientShader
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.unit.dp
 import app.valen.core.Lyrics
 import app.valen.core.LyricsTiming
@@ -97,10 +100,50 @@ private class LiquidCrestDrop {
  * Continuous 60/120fps stateful 1D spring-coupled liquid paint & meniscus drip physics engine.
  * Zero per-frame heap allocations; eliminates abrupt popping shapes in favor of true fluid motion.
  */
+private class GlowPainter(accent: Color) {
+    private val brightTint = Color(
+        red = (accent.red * 0.65f + 0.35f).coerceIn(0f, 1f),
+        green = (accent.green * 0.65f + 0.35f).coerceIn(0f, 1f),
+        blue = (accent.blue * 0.65f + 0.35f).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+    private val accentPaint = Paint().apply {
+        shader = RadialGradientShader(
+            center = Offset.Zero,
+            radius = 1f,
+            colors = listOf(accent, accent.copy(alpha = 0.36f), Color.Transparent),
+            colorStops = listOf(0f, 0.52f, 1f),
+        )
+    }
+    private val brightPaint = Paint().apply {
+        shader = RadialGradientShader(
+            center = Offset.Zero,
+            radius = 1f,
+            colors = listOf(brightTint, accent.copy(alpha = 0.36f), Color.Transparent),
+            colorStops = listOf(0f, 0.52f, 1f),
+        )
+    }
+
+    fun draw(scope: DrawScope, cx: Float, cy: Float, radius: Float, alpha: Float, bright: Boolean = false) {
+        val a = alpha.coerceIn(0f, 1f)
+        if (a <= 0.004f || radius <= 0.5f) return
+        val paint = if (bright) brightPaint else accentPaint
+        paint.alpha = a
+        scope.drawIntoCanvas { canvas ->
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.scale(radius, radius)
+            canvas.drawCircle(Offset.Zero, 1f, paint)
+            canvas.restore()
+        }
+    }
+}
+
 private class LiquidPaintSim(
     trackHash: Int,
     nodeCount: Int,
     dripCount: Int,
+    mistCount: Int = 5,
 ) {
     val nodes = nodeCount
     val y = FloatArray(nodeCount)
@@ -134,8 +177,10 @@ private class LiquidPaintSim(
                 phaseSeed = r.nextFloat() * 3.14f,
             )
         }
-        mistXFrac = FloatArray(5) { i -> 0.14f + i * 0.18f + (r.nextFloat() - 0.5f) * 0.05f }
-        mistPhase = FloatArray(5) { r.nextFloat() * 6.28f }
+        val mCount = mistCount.coerceAtLeast(1)
+        val mStep = if (mCount > 1) 0.72f / (mCount - 1) else 0f
+        mistXFrac = FloatArray(mCount) { i -> (0.14f + i * mStep + (r.nextFloat() - 0.5f) * 0.05f).coerceIn(0.08f, 0.92f) }
+        mistPhase = FloatArray(mCount) { r.nextFloat() * 6.28f }
     }
 
     private fun nextRand(): Float {
@@ -503,6 +548,7 @@ fun GraffitiBeatVisualizer(
     val bodyPath = remember { Path() }
     val sheenPath = remember { Path() }
     val dripPath = remember { Path() }
+    val glow = remember(accent) { GlowPainter(accent) }
 
     Canvas(modifier = modifier.clip(RectangleShape)) {
         @Suppress("UNUSED_VARIABLE")
@@ -510,6 +556,7 @@ fun GraffitiBeatVisualizer(
         drawLiquidRibbonCanvas(
             sim = sim,
             accent = accent,
+            glow = glow,
             energy = energy,
             intenseDrips = intenseDrips,
             ambientAlpha = 1f,
@@ -545,6 +592,7 @@ fun StageGraffitiBackdrop(
     val reduced = LocalReducedMotion.current
     val lowEnd = LocalLowEndDevice.current
     val compact = LocalChrome.current.compact
+    val mobile = compact || app.valen.ui.isAndroid
     val active = playing && !reduced && !lowEnd
     val beatState = rememberAudioBeatFrame(active = active)
     val energy by animateFloatAsState(
@@ -555,11 +603,12 @@ fun StageGraffitiBackdrop(
     val trackHash = remember(trackKey) { trackKey.hashCode() }
     val bpm = remember(trackHash) { 98f + Random(trackHash * 31 + 17).nextInt(32) }
     val bottomMode = placement == StageBackdropPlacement.BOTTOM_WASH || placement == StageBackdropPlacement.BLUR_INTEGRATED
-    val sim = remember(trackKey, placement) {
+    val sim = remember(trackKey, placement, mobile) {
         LiquidPaintSim(
             trackHash = trackHash,
-            nodeCount = 26,
-            dripCount = if (bottomMode) 0 else 7,
+            nodeCount = if (mobile) 16 else 26,
+            dripCount = if (bottomMode) 0 else if (mobile) 4 else 7,
+            mistCount = if (mobile) 3 else 5,
         )
     }
 
@@ -568,7 +617,7 @@ fun StageGraffitiBackdrop(
     val latestPos = rememberUpdatedState(positionMs)
     val density = androidx.compose.ui.platform.LocalDensity.current.density
 
-    LaunchedEffect(sim, active, bottomMode, compact, density) {
+    LaunchedEffect(sim, active, bottomMode, mobile, density) {
         if (!active) return@LaunchedEffect
         var lastNs = 0L
         var lastFallbackBeat = -1
@@ -623,11 +672,11 @@ fun StageGraffitiBackdrop(
             }
             frameTick.longValue = nowNs
         }
-        if (compact || app.valen.ui.isAndroid) {
-            // Cap Android (phones & tablets) backdrop visualizer to ~25-30 fps so blurred/stage redraws never choke Mali GPUs.
+        if (mobile) {
+            // Calm 20 fps cadence on Android (phones & tablets) with cached shaders so Stage stays smooth.
             val origin = TimeSource.Monotonic.markNow()
             while (true) {
-                delay(40L)
+                delay(50L)
                 tickFrame(origin.elapsedNow().inWholeNanoseconds)
             }
         } else {
@@ -640,6 +689,7 @@ fun StageGraffitiBackdrop(
     val bodyPath = remember { Path() }
     val sheenPath = remember { Path() }
     val dripPath = remember { Path() }
+    val glow = remember(accent) { GlowPainter(accent) }
 
     Canvas(modifier = modifier.clip(RectangleShape)) {
         @Suppress("UNUSED_VARIABLE")
@@ -649,6 +699,7 @@ fun StageGraffitiBackdrop(
                 drawBottomLiquidWash(
                     sim = sim,
                     accent = accent,
+                    glow = glow,
                     energy = energy * intensity.coerceIn(0.2f, 1.2f),
                     bodyPath = bodyPath,
                     sheenPath = sheenPath,
@@ -659,6 +710,7 @@ fun StageGraffitiBackdrop(
                 drawBlurIntegratedLiquid(
                     sim = sim,
                     accent = accent,
+                    glow = glow,
                     energy = energy * intensity.coerceIn(0.2f, 1.4f),
                     bodyPath = bodyPath,
                 )
@@ -668,6 +720,7 @@ fun StageGraffitiBackdrop(
                 drawLiquidRibbonCanvas(
                     sim = sim,
                     accent = accent,
+                    glow = glow,
                     energy = energy * intensity.coerceIn(0.2f, 1.2f),
                     intenseDrips = true,
                     ambientAlpha = 0.44f,
@@ -693,6 +746,7 @@ fun StageGraffitiBackdrop(
 private fun DrawScope.drawBlurIntegratedLiquid(
     sim: LiquidPaintSim,
     accent: Color,
+    glow: GlowPainter,
     energy: Float,
     bodyPath: Path,
 ) {
@@ -729,19 +783,7 @@ private fun DrawScope.drawBlurIntegratedLiquid(
         val cy = (h * (0.76f - 0.14f * bandEnergy) + waveLift).coerceIn(h * 0.32f, h * 0.96f)
         val rad = (minOf(w, h) * (0.28f + 0.20f * bandEnergy)).coerceAtLeast(16f)
         val coreAlpha = ((0.16f + 0.34f * bandEnergy) * (0.35f + 0.65f * energy)).coerceIn(0f, 0.56f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    (if (c % 2 == 0) accent else brightTint).copy(alpha = coreAlpha),
-                    accent.copy(alpha = coreAlpha * 0.36f),
-                    Color.Transparent,
-                ),
-                center = Offset(cx, cy),
-                radius = rad,
-            ),
-            radius = rad,
-            center = Offset(cx, cy),
-        )
+        glow.draw(this, cx, cy, rad, coreAlpha, bright = (c % 2 != 0))
     }
 
     // 2. Smooth rising fluid paint horizon (blurred optically into a seamless chromatic glow wave)
@@ -792,6 +834,7 @@ private fun DrawScope.drawBlurIntegratedLiquid(
 private fun DrawScope.drawBottomLiquidWash(
     sim: LiquidPaintSim,
     accent: Color,
+    glow: GlowPainter,
     energy: Float,
     bodyPath: Path,
     sheenPath: Path,
@@ -820,19 +863,7 @@ private fun DrawScope.drawBottomLiquidWash(
         val drift = sin(sim.timeSec * 0.7f + sim.mistPhase[c]) * 24.dp.toPx()
         val cy = h * 0.96f
         val rad = (h * (0.17f + 0.07f * bass)).coerceIn(72.dp.toPx(), 240.dp.toPx())
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    accent.copy(alpha = (0.14f + 0.12f * bass).coerceIn(0f, 0.28f)),
-                    accent.copy(alpha = (0.04f * (0.4f + 0.6f * bass)).coerceIn(0f, 1f)),
-                    Color.Transparent,
-                ),
-                center = Offset(cx + drift, cy),
-                radius = rad,
-            ),
-            radius = rad,
-            center = Offset(cx + drift, cy),
-        )
+        glow.draw(this, cx + drift, cy, rad, (0.14f + 0.12f * bass).coerceIn(0f, 0.28f))
     }
 
     // Helper for smooth liquid wave y along bottom edge
@@ -946,6 +977,7 @@ private fun DrawScope.drawBottomLiquidWash(
 private fun DrawScope.drawLiquidRibbonCanvas(
     sim: LiquidPaintSim,
     accent: Color,
+    glow: GlowPainter,
     energy: Float,
     intenseDrips: Boolean,
     ambientAlpha: Float,
@@ -996,15 +1028,7 @@ private fun DrawScope.drawLiquidRibbonCanvas(
         val cy = centerYAt(t)
         val cloudR = (baseThicknessPx * 3.8f * (0.85f + 0.45f * bass)).coerceAtLeast(16.dp.toPx())
         val a = ((0.14f + 0.16f * bass) * safeAmbient).coerceIn(0f, 1f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(accent.copy(alpha = a), accent.copy(alpha = (a * 0.25f).coerceIn(0f, 1f)), Color.Transparent),
-                center = Offset(cx, cy),
-                radius = cloudR,
-            ),
-            radius = cloudR,
-            center = Offset(cx, cy),
-        )
+        glow.draw(this, cx, cy, cloudR, a)
     }
 
     // 2. Closed filled glossy liquid paint body (smooth Bezier top crest + sagging lower belly)

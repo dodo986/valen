@@ -779,61 +779,65 @@ class PlaybackCoordinator(
      * artists across all connected services; new artists come from the ones the artist pages call
      * related (kept pages first, so a page already seen costs nothing).
      */
-    fun mixer(): SmartMixer = SmartMixer(
-        search = { query -> unifiedSearch(query).tracks },
-        follows = { connectedFollows() },
-        related = { name ->
-            val connected = connectedServiceIds()
-            val page = artists.kept(name) ?: runCatching { artists.open(name) }.getOrNull()
-            val list = page?.related.orEmpty()
-            val preferred = if (connected.isNotEmpty()) {
-                list.filter { artist -> artist.copies.any { it.provider in connected } }.ifEmpty { list }
-            } else {
-                list
-            }
-            preferred.mapIndexedNotNull { rank, artist ->
-                val copy = artist.copies.firstOrNull { it.provider in connected }
-                    ?: artist.copies.firstOrNull()
-                    ?: return@mapIndexedNotNull null
-                RelatedArtist(artist.name, copy.provider, copy.id, rank)
-            }
-        },
-        relatedSongs = { artist ->
-            val profile = runCatching { artists.profile(artist.provider, artist.id) }.getOrNull()
-            if (profile == null || (_settings.value.filterAiSlop && AiSlopFilter.isSlopProfile(profile))) {
-                emptyList()
-            } else {
-                profile.topTracks
-            }
-        },
-        artistTop = { name ->
-            val currentTaste = taste()
-            val knownTitles = currentTaste.knownTitlesFor(name)
-            val view = runCatching {
-                val cached = artists.kept(name)
-                if (cached != null && (knownTitles.isEmpty() || cached.popular.any { songTitleKey(it.title) in knownTitles })) {
-                    cached
+    fun mixer(): SmartMixer {
+        val mixerTaste by lazy { taste() }
+        return SmartMixer(
+            search = { query -> unifiedSearch(query).tracks },
+            follows = { connectedFollows() },
+            related = { name ->
+                val connected = connectedServiceIds()
+                val page = artists.kept(name) ?: runCatching { artists.open(name) }.getOrNull()
+                val list = page?.related.orEmpty()
+                val preferred = if (connected.isNotEmpty()) {
+                    list.filter { artist -> artist.copies.any { it.provider in connected } }.ifEmpty { list }
                 } else {
-                    artists.open(name, knownTitles = knownTitles)
+                    list
                 }
-            }.getOrNull()
-            val popular = view?.popular.orEmpty()
-            if (!_settings.value.filterAiSlop || popular.isEmpty()) {
-                popular
-            } else {
-                val allowedScripts = SmartMixer.allowedScriptsFor(listOf(name), emptyList(), currentTaste)
-                popular.filter { track ->
-                    val scripts = SmartMixer.scriptsOf(track.title) + SmartMixer.scriptsOf(track.artist)
-                    scripts.all { it in allowedScripts } && !AiSlopFilter.isSlopTrack(track)
+                preferred.mapIndexedNotNull { rank, artist ->
+                    val copy = artist.copies.firstOrNull { it.provider in connected }
+                        ?: artist.copies.firstOrNull()
+                        ?: return@mapIndexedNotNull null
+                    RelatedArtist(artist.name, copy.provider, copy.id, rank)
                 }
-            }
-        },
-        cloudForYou = { limit -> cloudForYou(limit) },
-        cloudArtistRadio = { name, limit -> cloudArtistRadio(name, limit) },
-        connectedProviders = { connectedServiceIds() },
-        filterAiSlop = { _settings.value.filterAiSlop },
-        hasArtistPages = providers.any { it is ArtistCatalog },
-    )
+            },
+            relatedSongs = { artist ->
+                val profile = runCatching { artists.profile(artist.provider, artist.id) }.getOrNull()
+                if (profile == null || (_settings.value.filterAiSlop && AiSlopFilter.isSlopProfile(profile))) {
+                    emptyList()
+                } else {
+                    profile.topTracks
+                }
+            },
+            artistTop = { name ->
+                val currentTaste = mixerTaste
+                val knownTitles = currentTaste.knownTitlesFor(name)
+                val view = runCatching {
+                    val cached = artists.kept(name)
+                    if (cached != null && (knownTitles.isEmpty() || cached.popular.any { songTitleKey(it.title) in knownTitles })) {
+                        cached
+                    } else {
+                        artists.open(name, knownTitles = knownTitles)
+                    }
+                }.getOrNull()
+                val popular = view?.popular.orEmpty()
+                if (!_settings.value.filterAiSlop || popular.isEmpty()) {
+                    popular
+                } else {
+                    val allowedScripts = SmartMixer.allowedScriptsFor(listOf(name), emptyList(), currentTaste)
+                    popular.filter { track ->
+                        val scripts = SmartMixer.scriptsOf(track.title) + SmartMixer.scriptsOf(track.artist)
+                        scripts.all { it in allowedScripts } && !AiSlopFilter.isSlopTrack(track)
+                    }
+                }
+            },
+            cloudForYou = { limit -> cloudForYou(limit) },
+            cloudArtistRadio = { name, limit -> cloudArtistRadio(name, limit, prebuiltTaste = mixerTaste) },
+            connectedProviders = { connectedServiceIds() },
+            filterAiSlop = { _settings.value.filterAiSlop },
+            hasArtistPages = providers.any { it is ArtistCatalog },
+            workDispatcher = scope.coroutineContext[kotlin.coroutines.ContinuationInterceptor] as? kotlinx.coroutines.CoroutineDispatcher,
+        )
+    }
 
     private fun connectedServiceIds(): Set<ProviderId> =
         byId.entries
@@ -962,13 +966,17 @@ class PlaybackCoordinator(
         return interleaveCloud(lists, limit)
     }
 
-    private suspend fun cloudArtistRadio(artistName: String, limit: Int = 20): List<Track> {
+    private suspend fun cloudArtistRadio(
+        artistName: String,
+        limit: Int = 20,
+        prebuiltTaste: Taste? = null,
+    ): List<Track> {
         if (limit <= 0 || artistName.isBlank()) return emptyList()
         val catalogs = radioRecommendationCatalogs()
         if (catalogs.isEmpty()) return emptyList()
         val kept = artists.kept(artistName)
         val wantedKey = Taste.artistKey(artistName)
-        val currentTaste = taste()
+        val currentTaste = prebuiltTaste ?: taste()
         val knownTitles = currentTaste.knownTitlesFor(artistName)
         val allowedScripts = SmartMixer.allowedScriptsFor(listOf(artistName), emptyList(), currentTaste)
         val hasScriptContext = currentTaste.favouriteArtists.isNotEmpty() ||

@@ -275,12 +275,20 @@ fun ValenApp(
             }
         }
         LaunchedEffect(coordinator, playlists) {
+            var cachedTracks: List<app.valen.core.Track>? = null
+            var cachedKeys: Set<String> = emptySet()
             coordinator.setLikedRecordingsProvider {
-                playlists.library.playlists.value
-                    .firstOrNull { it.isLiked }
-                    ?.tracks
-                    ?.mapNotNullTo(HashSet()) { app.valen.core.recordingKey(it.title, it.artist).ifEmpty { null } }
-                    .orEmpty()
+                val tracks = playlists.library.playlists.value.firstOrNull { it.isLiked }?.tracks
+                if (tracks === cachedTracks) {
+                    cachedKeys
+                } else {
+                    val computed = tracks
+                        ?.mapNotNullTo(HashSet()) { app.valen.core.recordingKey(it.title, it.artist).ifEmpty { null } }
+                        .orEmpty()
+                    cachedTracks = tracks
+                    cachedKeys = computed
+                    computed
+                }
             }
         }
         val nav = remember(startRoute) { Nav(Route.from(startRoute)) }
@@ -422,7 +430,12 @@ fun ValenApp(
                             compact = compactWelcome,
                             gutter = if (compactWelcome) Layout.phoneGutter else Layout.desktopGutter,
                         )
-                        Box(Modifier.fillMaxSize().backdropSource(welcomeBackdrop)) {
+                        val recordWelcomeBackdrop = app.valen.ui.components.GlassBlur.supported && !effectiveReduced && effectiveElementBlur
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .then(if (recordWelcomeBackdrop) Modifier.backdropSource(welcomeBackdrop) else Modifier),
+                        ) {
                             CompositionLocalProvider(LocalChrome provides welcomeChrome) {
                                 WelcomeFlow(coordinator)
                             }

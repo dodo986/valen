@@ -259,12 +259,17 @@ class WifiSyncEngine(
         val initialSettings = coordinator.settings.value
         updateEffectiveDeviceName(initialSettings)
 
-        // Load sync.json and seed initial sync metadata entirely off the caller's critical path
+        // Load sync.json off the caller's critical path; defer full CRDT seeding until a peer is paired
+        // so unpaired devices never duplicate playlists/listening history into sync.json on startup.
         engineScope.launch(Dispatchers.IO) {
             runCatching {
                 val toSave = stateMutex.withLock {
                     ensureDiskLoadedLocked()
-                    seedInitialMetadataLocked(coordinator, library)
+                    if (diskState.peers.isNotEmpty()) {
+                        seedInitialMetadataLocked(coordinator, library)
+                    } else {
+                        null
+                    }
                 }
                 if (toSave != null) persistAsync(toSave)
                 installLocalHooks(coordinator, library)
@@ -444,49 +449,59 @@ class WifiSyncEngine(
     private fun installLocalHooks(coordinator: PlaybackCoordinator, library: PlaylistLibrary) {
         coordinator.onLocalSettingsChanged = { prev, next ->
             updateEffectiveDeviceName(next)
-            engineScope.launch(Dispatchers.IO) {
-                runCatching { recordLocalSettingsDelta(prev, next) }
+            if (diskState.peers.isNotEmpty()) {
+                engineScope.launch(Dispatchers.IO) {
+                    runCatching { recordLocalSettingsDelta(prev, next) }
+                }
             }
         }
         coordinator.stats.onLocalIncrement = { track, ms, newPlay, playlist, generated, nowMs ->
-            engineScope.launch(Dispatchers.IO) {
-                runCatching {
-                    stateMutex.withLock {
-                        ensureDiskLoadedLocked()
-                        val mine = diskState.listeningByDevice[localDeviceId] ?: ListeningLog()
-                        val updated = SyncMerger.applyLocalIncrement(mine, track, ms, newPlay, playlist, generated, nowMs)
-                        diskState = diskState.copy(
-                            listeningByDevice = diskState.listeningByDevice + (localDeviceId to updated),
-                            ledgerSeeded = true,
-                        )
+            if (diskState.peers.isNotEmpty()) {
+                engineScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        stateMutex.withLock {
+                            ensureDiskLoadedLocked()
+                            if (diskState.peers.isEmpty()) return@withLock
+                            val mine = diskState.listeningByDevice[localDeviceId] ?: ListeningLog()
+                            val updated = SyncMerger.applyLocalIncrement(mine, track, ms, newPlay, playlist, generated, nowMs)
+                            diskState = diskState.copy(
+                                listeningByDevice = diskState.listeningByDevice + (localDeviceId to updated),
+                                ledgerSeeded = true,
+                            )
+                        }
+                        // Coalesce listening saves to once per 30s (flushed on pause/background/exit)
+                        // instead of double-fsyncing full sync.json every 5 seconds while playing!
+                        scheduleDeferredDiskSave()
+                        if (sessions.isNotEmpty()) scheduleListeningPush()
                     }
-                    // Coalesce listening saves to once per 30s (flushed on pause/background/exit)
-                    // instead of double-fsyncing full sync.json every 5 seconds while playing!
-                    scheduleDeferredDiskSave()
-                    if (sessions.isNotEmpty()) scheduleListeningPush()
                 }
             }
         }
         coordinator.stats.onLocalSkip = { track, _ ->
-            engineScope.launch(Dispatchers.IO) {
-                runCatching {
-                    stateMutex.withLock {
-                        ensureDiskLoadedLocked()
-                        val mine = diskState.listeningByDevice[localDeviceId] ?: ListeningLog()
-                        val updated = SyncMerger.applyLocalSkip(mine, track)
-                        diskState = diskState.copy(
-                            listeningByDevice = diskState.listeningByDevice + (localDeviceId to updated),
-                            ledgerSeeded = true,
-                        )
+            if (diskState.peers.isNotEmpty()) {
+                engineScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        stateMutex.withLock {
+                            ensureDiskLoadedLocked()
+                            if (diskState.peers.isEmpty()) return@withLock
+                            val mine = diskState.listeningByDevice[localDeviceId] ?: ListeningLog()
+                            val updated = SyncMerger.applyLocalSkip(mine, track)
+                            diskState = diskState.copy(
+                                listeningByDevice = diskState.listeningByDevice + (localDeviceId to updated),
+                                ledgerSeeded = true,
+                            )
+                        }
+                        scheduleDeferredDiskSave()
+                        if (sessions.isNotEmpty()) scheduleListeningPush()
                     }
-                    scheduleDeferredDiskSave()
-                    if (sessions.isNotEmpty()) scheduleListeningPush()
                 }
             }
         }
         library.onLocalMutation = { mutation ->
-            engineScope.launch(Dispatchers.IO) {
-                runCatching { recordLocalPlaylistMutation(mutation) }
+            if (diskState.peers.isNotEmpty() || mutation is PlaylistMutation.Cleared) {
+                engineScope.launch(Dispatchers.IO) {
+                    runCatching { recordLocalPlaylistMutation(mutation) }
+                }
             }
         }
     }
@@ -1550,6 +1565,13 @@ class WifiSyncEngine(
         val keyB64 = SyncCrypto.encodeB64Url(identity.persistentSharedKey)
         val (storedPeer, toSave) = stateMutex.withLock {
             ensureDiskLoadedLocked()
+            if (!diskState.ledgerSeeded) {
+                val c = coordinator
+                val lib = library
+                if (c != null && lib != null) {
+                    seedInitialMetadataLocked(c, lib)
+                }
+            }
             val existing = diskState.peers.firstOrNull { it.deviceId == identity.peerDeviceId }
             val updatedRecord = StoredPeerRecord(
                 deviceId = identity.peerDeviceId,

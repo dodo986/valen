@@ -2,6 +2,8 @@
 package app.valen.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -83,6 +85,7 @@ class SmartMixer(
      */
     private val hasArtistPages: Boolean = false,
     private val random: Random = Random.Default,
+    private val workDispatcher: CoroutineDispatcher? = null,
 ) {
     /** The last [pick]'s knowledge of which artists are new, for [spread] to space them apart. */
     private var lastPlan: Plan? = null
@@ -135,6 +138,21 @@ class SmartMixer(
         onProgress: (Float) -> Unit = {},
         avoid: Set<String> = emptySet(),
         excludeHeard: Boolean = false,
+    ): List<Track> {
+        val dispatcher = workDispatcher
+        return if (dispatcher != null) {
+            withContext(dispatcher) { buildOffMain(spec, taste, onProgress, avoid, excludeHeard) }
+        } else {
+            buildOffMain(spec, taste, onProgress, avoid, excludeHeard)
+        }
+    }
+
+    private suspend fun buildOffMain(
+        spec: SmartSpec,
+        taste: Taste,
+        onProgress: (Float) -> Unit,
+        avoid: Set<String>,
+        excludeHeard: Boolean,
     ): List<Track> {
         val d = spec.discovery.coerceIn(0f, 1f)
         val size = spec.size.coerceIn(1, MAX_SIZE)

@@ -76,7 +76,7 @@ fun SongSwipeRow(
         Box(modifier = modifier.fillMaxWidth()) { content() }
         return
     }
-    val scope = rememberCoroutineScope()
+    val scope = app.valen.ui.LocalAppScope.current
     val reduced = LocalReducedMotion.current
     val haptics = LocalHaptics.current
     val density = LocalDensity.current
