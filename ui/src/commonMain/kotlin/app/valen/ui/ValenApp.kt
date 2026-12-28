@@ -143,6 +143,7 @@ import app.valen.ui.screens.AboutScreen
 import app.valen.ui.screens.LocalHomeFeed
 import app.valen.ui.theme.Chrome
 import app.valen.ui.theme.Layout
+import app.valen.ui.components.LocalWindowCaption
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
@@ -429,6 +430,7 @@ fun ValenApp(
                         val welcomeChrome = Chrome(
                             compact = compactWelcome,
                             gutter = if (compactWelcome) Layout.phoneGutter else Layout.desktopGutter,
+                            top = if (LocalWindowCaption.current != null) Layout.captionHeight else 0.dp,
                         )
                         val recordWelcomeBackdrop = app.valen.ui.components.GlassBlur.supported && !effectiveReduced && effectiveElementBlur
                         Box(
@@ -767,6 +769,7 @@ private fun WideApp(
     val stagePeek = onStage && stageChromeMode == StageChromeMode.PEEK
     val topBarExpanded = style == NavigationStyle.TOP_BAR && onStage && !stageHidden
 
+    val caption = if (LocalWindowCaption.current != null) Layout.captionHeight else 0.dp
     val gutter = if (rail) Layout.railGutter else Layout.desktopGutter
     val effectiveStart = when {
         stageHidden -> 0.dp
@@ -788,11 +791,13 @@ private fun WideApp(
     }
     val chrome = Chrome(
         start = effectiveStart,
-        top = effectiveTop,
+        top = caption + effectiveTop,
         bottom = effectiveBottom,
         gutter = gutter,
         compact = false,
         rail = rail,
+        bar = effectiveTop > 0.dp,
+        caption = caption,
     )
 
     val backdrop = remember { Backdrop() }
@@ -847,7 +852,7 @@ private fun WideApp(
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(18.dp)
+                        .height(caption + 18.dp)
                         .pointerInput(Unit) {
                             awaitPointerEventScope {
                                 while (true) {
@@ -922,7 +927,7 @@ private fun WideApp(
                     visible = showMainNav,
                     enter = fadeIn(Motion.fade()) + slideInVertically(Motion.liquid()) { -it },
                     exit = fadeOut(Motion.fade()) + slideOutVertically(Motion.standard()) { -it },
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().then(peekWrapModifier),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = caption).fillMaxWidth().then(peekWrapModifier),
                 ) {
                     TopBarChrome(
                         model = navModel,
@@ -951,7 +956,7 @@ private fun WideApp(
                     visible = showMainNav,
                     enter = fadeIn(Motion.fade()),
                     exit = fadeOut(Motion.fade()),
-                    modifier = Modifier.fillMaxSize().then(peekWrapModifier),
+                    modifier = Modifier.fillMaxSize().padding(top = caption).then(peekWrapModifier),
                 ) {
                     StudioFrameChrome(
                         model = navModel,
@@ -1010,7 +1015,7 @@ private fun WideApp(
                 },
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = chrome.gutter + Space.step10, top = Space.step2),
+                    .padding(start = chrome.gutter + Space.step10, top = caption + Space.step2),
             )
         }
 
@@ -1284,7 +1289,9 @@ private fun PhoneApp(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            // A window this narrow has its own buttons across its top: the page starts below them.
+            .padding(top = if (LocalWindowCaption.current != null) Layout.captionHeight else 0.dp),
     ) {
         CompositionLocalProvider(LocalWallVisible provides wallVisible) {
         Wall(backdrop) {

@@ -84,6 +84,7 @@ import app.valen.ui.SystemBack
 import app.valen.ui.artwork.ArtworkPalette
 import app.valen.ui.components.AmbientWash
 import app.valen.ui.components.IconTap
+import app.valen.ui.components.LocalWindowCaption
 import app.valen.ui.components.PageArrival
 import app.valen.ui.components.PlayingBars
 import app.valen.ui.components.drawArrival
@@ -425,6 +426,8 @@ private fun Poster(
     val held by animateFloatAsState(if (holding && !reduced) Motion.StoryHoldScale else 1f, Motion.squish(), label = "held")
     val step by rememberUpdatedState(onStep)
     val hold by rememberUpdatedState(onHold)
+    // The window's own buttons keep their size: the poster's scale is taken back out.
+    val caption = if (LocalWindowCaption.current != null) Layout.captionHeight / scale else 0.dp
     Box(
         modifier = modifier
             .background(ValenColors.Background)
@@ -434,7 +437,7 @@ private fun Poster(
             },
     ) {
         CompositionLocalProvider(LocalDensity provides Density(base.density * scale, base.fontScale)) {
-            Box(Modifier.fillMaxSize().then(if (insets) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier)) {
+            Box(Modifier.fillMaxSize().then(if (insets) Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(top = caption) else Modifier)) {
                 // Under everything that can be pressed: a tap on the right turns the page, on the
                 // left goes back; a hold stops the page where it is.
                 Box(

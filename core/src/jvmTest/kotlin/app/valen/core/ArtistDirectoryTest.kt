@@ -3,6 +3,7 @@ package app.valen.core
 
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -88,10 +89,11 @@ class ArtistDirectoryTest {
         searchers: List<PlaylistSearch> = emptyList(),
         playable: (Track) -> Boolean = { true },
         now: () -> Long = { 0L },
+        priority: () -> List<ProviderId> = { listOf(ProviderId.SPOTIFY, ProviderId.YOUTUBE_MUSIC, ProviderId.SOUNDCLOUD) },
     ) =
         ArtistDirectory(
             catalogs = { catalogs.toList() },
-            priority = { listOf(ProviderId.SPOTIFY, ProviderId.YOUTUBE_MUSIC, ProviderId.SOUNDCLOUD) },
+            priority = priority,
             playable = playable,
             playlistSearches = { searchers },
             clock = now,
@@ -137,6 +139,20 @@ class ArtistDirectoryTest {
 
         val nobody = directory(spotify(), youtube())
         assertThrows<IllegalStateException> { nobody.open("Nobody At All") }
+    }
+
+    @Test
+    fun `a new order of services is followed at once, not when the kept page goes stale`() = runTest {
+        var order = listOf(ProviderId.SPOTIFY, ProviderId.YOUTUBE_MUSIC)
+        val dir = directory(spotify(), youtube(), priority = { order })
+        fun ArtistView.oneMoreTime() = popular.first { it.title.startsWith("One More Time") }.provider
+        assertEquals(ProviderId.SPOTIFY, dir.open("Daft Punk").oneMoreTime())
+
+        order = order.reversed()
+        assertNull(dir.kept("Daft Punk"), "a page made in the old order must not be shown first")
+        val view = dir.open("Daft Punk")
+        assertEquals(ProviderId.YOUTUBE_MUSIC, view.oneMoreTime())
+        assertEquals(ProviderId.YOUTUBE_MUSIC, view.releases.first { releaseKey(it.title) == "discovery" }.copies.first().provider)
     }
 
     @Test

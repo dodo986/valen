@@ -143,6 +143,8 @@ data class CategoryBrowseData(
     val tracks: List<Track> = emptyList(),
     val playlists: List<ServicePlaylist> = emptyList(),
     val loading: Boolean = false,
+    /** What it was asked with (the services and their order); another one makes it stale. */
+    val asked: Any? = null,
 )
 
 /**

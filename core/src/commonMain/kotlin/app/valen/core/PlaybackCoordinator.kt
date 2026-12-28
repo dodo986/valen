@@ -155,7 +155,7 @@ class PlaybackCoordinator(
     /** Pending cross-provider routes for queued tracks, keyed by original [Track.key]. Guarded by [queueLock]. */
     private val pendingRoute = LinkedHashMap<String, ProviderId>()
 
-    /** Bounded in-memory cache of cross-provider track matches, keyed by recording bucket + target provider. */
+    /** Bounded in-memory cache of cross-provider track matches, keyed by [Track.key] + target provider. */
     private val crossMatches = object : LinkedHashMap<String, Track?>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Track?>?) = size > 256
     }
@@ -671,7 +671,7 @@ class PlaybackCoordinator(
         }
 
         val errors = LinkedHashMap<ProviderId, String>()
-        // recording key -> every service's copy of it, with where that service ranked it
+        // copy key -> every service's copy of it, with where that service ranked it
         val copies = LinkedHashMap<String, MutableList<Copy>>()
         for ((id, answer) in answers) {
             val tracks = answer.getOrElse { error ->
@@ -679,8 +679,8 @@ class PlaybackCoordinator(
                 emptyList()
             }
             val rank = order.indexOf(id)
-            tracks.distinctRecordings().forEachIndexed { position, track ->
-                copies.getOrPut(recordingKey(track.title, track.artist)) { mutableListOf() }
+            tracks.distinctBy(::copyKey).forEachIndexed { position, track ->
+                copies.getOrPut(copyKey(track)) { mutableListOf() }
                     .add(Copy(track, position, rank))
             }
         }
@@ -1409,6 +1409,11 @@ class PlaybackCoordinator(
 
     fun setPriority(priority: List<ProviderId>) {
         updateSettings { it.copy(priority = priorityOrder(priority)) }
+        // The songs found to follow the queue were picked in the old order.
+        synchronized(queueLock) {
+            forgetKeepPlaying()
+            if (_settings.value.keepPlaying) findMoreToKeepPlaying()
+        }
     }
 
     /** One service's copy of a recording: the track, its place in that service's list, and rank. */
@@ -1880,10 +1885,11 @@ class PlaybackCoordinator(
     private fun canPlayInQueue(track: Track): Boolean =
         pendingRoute[track.key]?.let(::canUseProvider) ?: canPlayNow(track)
 
-    /** Matches [track] onto [target] using [TrackMatcher.ACCEPT], caching results per recording bucket. */
+    /** Matches [track] onto [target] using [TrackMatcher.ACCEPT], caching results per song. */
     private suspend fun matchOn(track: Track, target: ProviderId): Track? {
         if (track.provider == target) return track
-        val key = "${recordingKey(track.title, track.artist)}@${track.durationMs.coerceAtLeast(0) / 5_000}|${target.name}"
+        // By the song's own key: [recordingKey] is the same for "Pt. 1" and "(Pt. 2)" of a song.
+        val key = "${track.key}|${target.name}"
         synchronized(crossMatches) {
             if (crossMatches.containsKey(key)) return crossMatches[key]
         }
@@ -2100,7 +2106,7 @@ class PlaybackCoordinator(
         val key = recordingKey(track.title, track.artist)
         val copy = runCatching { unifiedSearch("${track.title} ${track.artist}", able.map { it.id }.toSet()).tracks }
             .getOrDefault(emptyList())
-            .firstOrNull { recordingKey(it.title, it.artist) == key }
+            .firstOrNull { recordingKey(it.title, it.artist) == key && isSong(track, it) }
         if (copy == null) {
             say("Not found on ${able.joinToString(" or ") { it.id.label }}")
             return false
@@ -2124,6 +2130,10 @@ class PlaybackCoordinator(
         return true
     }
 
+    /** [recordingKey] drops what stands in brackets and never sees the length; the matcher reads both. */
+    private fun isSong(track: Track, candidate: Track): Boolean =
+        TrackMatcher.score(track, candidate) >= TrackMatcher.ACCEPT
+
     /** The same recording as [track] from another service (or a real local file here) that can play now. */
     private suspend fun playableCopy(track: Track, excludeProviders: Set<ProviderId> = setOf(track.provider)): Track? {
         val key = recordingKey(track.title, track.artist)
@@ -2137,7 +2147,7 @@ class PlaybackCoordinator(
                 .getOrDefault(emptyList())
                 .filter { it.id.isNotBlank() && java.io.File(it.id).isFile }
             val localBest = if (key.isNotEmpty()) {
-                localMatches.firstOrNull { recordingKey(it.title, it.artist) == key }
+                localMatches.firstOrNull { recordingKey(it.title, it.artist) == key && isSong(track, it) }
             } else {
                 null
             } ?: TrackMatcher.best(track, localMatches, TrackMatcher.ACCEPT)
@@ -2152,7 +2162,7 @@ class PlaybackCoordinator(
         return try {
             val found = unifiedSearch(query, able.map { it.id }.toSet()).tracks
             val exact = if (key.isNotEmpty()) {
-                found.filter { recordingKey(it.title, it.artist) == key }
+                found.filter { recordingKey(it.title, it.artist) == key && isSong(track, it) }
                     .minByOrNull { candidate -> order.indexOf(candidate.provider).let { if (it < 0) Int.MAX_VALUE else it } }
             } else {
                 null

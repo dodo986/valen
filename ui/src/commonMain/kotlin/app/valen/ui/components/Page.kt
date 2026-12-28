@@ -92,12 +92,7 @@ fun PageTitle(
 @Composable
 fun PageTop() {
     val chrome = LocalChrome.current
-    val base = when {
-        chrome.compact -> Space.step4
-        chrome.top > 0.dp -> Space.step6
-        else -> Space.step10
-    }
-    Spacer(Modifier.height(chrome.top + base))
+    Spacer(Modifier.height(if (chrome.compact) chrome.top + Space.step4 else chrome.firstLine(Space.step10)))
 }
 
 /** The space under a screen's last line, so it can scroll clear of the floating player. */

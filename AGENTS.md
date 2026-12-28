@@ -112,6 +112,7 @@ valen [--width N] [--height N] [--route home|search|playlists|import|now-playing
 | `VALEN_CAPTURE_DRAG=X,Y,X2,Y2` | `--screenshot` only: press at X,Y halfway, drag to X2,Y2 over a second, rest and let go at 1.6 s (a held queue row slapped back: its handle is at about 1537,211 at 1600×900; a pulled mini player: about 230,732 → 100,732 at 390×844) |
 | `VALEN_CAPTURE_KEYS=help[,stage,…]` | `--screenshot` only: do those keyboard shortcuts (`Shortcut` names: `help`, `stage`, `queue`, `search`, `shuffle`…) halfway, 1.2 s apart (`help` slaps the keys page up) |
 | `VALEN_CAPTURE_ALONE=1` | with `--play`: queue the song found by itself, not with the other results (a queue at its end: "Then, songs like these") |
+| `VALEN_CAPTURE_CAPTION=1` | `--screenshot` only: draw the window's own buttons, as on Windows (`Minimize`, `Maximize` or `Close` shows that one hovered) |
 | `VALEN_CAPTURE_TRACE=1` | `--screenshot` only: print the stack of a render failure (a teardown failure is always named) |
 | `VALEN_CAPTURE_IDLE=1` | `--screenshot` only: after the settle, print how many of 20 more frames still ask to be redrawn (a redraw loop shows as 20 of 20) |
 | `VALEN_FFPLAY_BIN` | ffplay used for native playback |
@@ -121,6 +122,7 @@ valen [--width N] [--height N] [--route home|search|playlists|import|now-playing
 | `VALEN_SPOTIFY_LOG=1` | Web Player bridge lines (refusals, device join, timeouts) to stderr |
 | `VALEN_CHROME_LOG=1` | Chrome launcher lines |
 | `VALEN_MPRIS_LOG=1` | MPRIS lifecycle lines |
+| `VALEN_NATIVE_FRAME=1` | Windows: keep Windows' own title bar (dark) instead of Valen's buttons |
 | `VALEN_SMTC_LOG=1` | Windows media controls (SMTC) lines: the session opening and each button pressed |
 | `VALEN_DOWNLOADS_DIR` | where downloaded playlists go (default `$XDG_MUSIC_DIR/Valen`, else `~/Music/Valen`) |
 | `VALEN_FFPROBE_BIN`, `VALEN_FFMPEG_BIN` | FFmpeg's tools for local tags/covers and for tagging downloads |
@@ -466,6 +468,18 @@ Key invariants:
   language, and in Turkish "music" becomes "MUSİC": every YouTube Music song failed with "URL not
   accepted" on a phone set to Turkish. `YoutubeAudio` builds the extractor from `fromId`. Keep any
   of our own formatting in `Locale.ROOT` (the FFmpeg graph does).
+- **Alike is not the same song.** Every cross-service copy (switching service, a playlist played
+  through another one, a stand-in for a service that cannot play, imports, downloads) goes through
+  `TrackMatcher`, and `SongTitle` decides: the words that name the song must be the same ("Pt. 1" is
+  not "Pt. 2", "Love Story (Taylor's Version)" is not "Love Story"); a title that only nearly agrees
+  needs the length to agree. YouTube Music's search mostly leaves the length out (0), so never count
+  on it. Text similarity alone is held under `ACCEPT`: "Not found on X" beats the wrong song.
+  `recordingKey` drops brackets, so never pick a copy by it alone: rows merged across services use
+  `copyKey`.
+- **A new order of services applies at once.** Whatever was put together in the old order is not an
+  answer any more: `ArtistDirectory` keeps pages and releases per order, Home's shelves follow it
+  (`HomeFeed.follow`), Search's rows and categories are keyed by it, and `setPriority` finds the
+  songs that follow the queue again. A new cache of merged songs must do the same.
 - **Artist pages are put together from every service, and only from the same artist.**
   `core/Artists.kt`: adapters that have artist pages implement `ArtistCatalog` (Spotify through its
   Web Player catalogue, YouTube Music through its browse pages; SoundCloud has none — it finds its
@@ -509,6 +523,12 @@ Key invariants:
   sets are listed under `/users/{id}/playlists` (`/me` gives the id; `/me/playlists` answers 404 to
   these tokens now), and neither a refused nor a missing session blocks importing a public set: the
   read is retried without it.
+- **A phone's SoundCloud session lives on `m.soundcloud.com`.** SoundCloud sends a phone's browser
+  there, and its `oauth_token`/`oauth_refresh_token` are cookies of that host alone (no `Domain`):
+  reading `soundcloud.com` only left the sign-in open forever and dropped the session on Close.
+  Android reads both through `AndroidSignIn.soundcloudCookies` (`soundcloud.com` first: renewed
+  pairs are written there). The mobile site is another OAuth client, so a renewal uses the token's
+  own `client_id` claim (`tokenClientId`), the runtime id only when the token names none.
 - **Desktop sign-in uses the user's real browser; bundled Chrome is Spotify's headless playback
   engine only.** `ExternalSignIn` + `BrowserCookieReader` + `DesktopSessionStore`
   (`$XDG_DATA_HOME/valen/sessions.json`, `0600`) handle sign-in via `xdg-open`, Firefox/Chromium
@@ -673,6 +693,18 @@ Key invariants:
     folder beside `Application\chrome.exe`). `Chrome/0.0.0.0` is what a wrong guess costs: the Web
     Player answers "Unsupported browser" and no player ever loads. The user agent says
     `Windows NT 10.0; Win64; x64` there.
+  - **The title bar is Valen's, the frame is still Windows'.** `WindowsFrame` (host/desktop) keeps
+    the ordinary window (shadow, edge resizing, Win + arrows, snap layouts, the right-click menu) and
+    changes two answers through a window procedure of its own: `WM_NCCALCSIZE` (the page reaches the
+    top edge) and `WM_NCHITTEST` (the strip drags; each drawn button *is* minimise, maximise or
+    close). Never make the window undecorated instead: it loses all of that. The buttons are
+    `WindowButtons` over everything (`WithCaption`), and their hover comes from `WindowsFrame`, not
+    from the page. Nothing pressable may sit in the top `Layout.captionHeight` of a window while
+    `LocalWindowCaption` is set: use `LocalChrome.top`/`firstLine`, or pad an overlay by it;
+    `Chrome.bar` says a real bar is up there, `top > 0` alone does not. Any failure, or
+    `VALEN_NATIVE_FRAME=1`, leaves Windows' own bar, dark. The compositor frames the window on
+    Linux; nothing of this runs there. Under Wine, Java's Direct3D pipeline crashes Valen on
+    maximise/restore with either frame: test there with `-Dsun.java2d.d3d=false`.
   - **Pause is not a signal.** There is no `SIGSTOP`, so `DesktopPauser` hands the sink a pauser
     that calls ntdll's `NtSuspendProcess`/`NtResumeProcess`. Where that is unavailable the sink
     closes the stream and reopens it at the same place — slower, never a lie.

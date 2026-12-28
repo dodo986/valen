@@ -11,6 +11,15 @@ import org.junit.jupiter.api.Test
  */
 class RecordingsTest {
 
+    @Test
+    fun `copies shown as one row are the same song, whichever service comes first`() {
+        fun copy(title: String) = copyKey(Track(ProviderId.SPOTIFY, "x", title, "Taylor Swift"))
+        assertNotEquals(copy("Love Story"), copy("Love Story (Taylor’s Version)"))
+        assertEquals(copy("Love Story (Taylor's Version)"), copy("Love Story (Taylor’s Version) [Official Audio]"))
+        assertNotEquals(copy("Stretch (Pt. 1)"), copy("Stretch (Part 2)"))
+        assertEquals(copy("Love Story"), copy("Love Story - Remastered 2011"))
+    }
+
     private val studio = recordingKey("Shape of You", "Ed Sheeran")
 
     @Test

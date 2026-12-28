@@ -304,7 +304,9 @@ fun SearchScreen(
     LaunchedEffect(activeCategory?.id, state.enabled, priority) {
         val cat = activeCategory ?: return@LaunchedEffect
         val existing = state.categoryContent[cat.id]
-        if (existing != null && !existing.loading && existing.tracks.isNotEmpty()) return@LaunchedEffect
+        // Kept only for the services and the order it was asked with: each row plays from one of them.
+        val asked = state.enabled to priority
+        if (existing != null && !existing.loading && existing.tracks.isNotEmpty() && existing.asked == asked) return@LaunchedEffect
         state.categoryContent[cat.id] = CategoryBrowseData(loading = true)
         coroutineScope {
             val tracksDeferred = async {
@@ -329,6 +331,7 @@ fun SearchScreen(
                 tracks = loadedTracks,
                 playlists = loadedPlaylists,
                 loading = false,
+                asked = asked,
             )
             if (state.categoryArt[cat.id].isNullOrEmpty()) {
                 val covers = (loadedPlaylists.mapNotNull { it.artworkUrl } + loadedTracks.mapNotNull { it.artworkUrl })
@@ -343,19 +346,19 @@ fun SearchScreen(
     }
 
     // Artists, albums, and playlists by the typed query.
-    val artistsFound by produceState(emptyList<ArtistResult>(), trimmed) {
+    val artistsFound by produceState(emptyList<ArtistResult>(), trimmed, priority) {
         value = emptyList()
         if (trimmed.isEmpty()) return@produceState
         delay(DebounceMs)
         value = runCatching { coordinator.artists.search(trimmed, 8) }.getOrDefault(emptyList())
     }
-    val releasesFound by produceState(emptyList<MergedRelease>(), trimmed) {
+    val releasesFound by produceState(emptyList<MergedRelease>(), trimmed, priority) {
         value = emptyList()
         if (trimmed.isEmpty()) return@produceState
         delay(DebounceMs)
         value = runCatching { coordinator.artists.searchReleases(trimmed, 12) }.getOrDefault(emptyList())
     }
-    val playlistsFound by produceState(emptyList<ServicePlaylist>(), trimmed) {
+    val playlistsFound by produceState(emptyList<ServicePlaylist>(), trimmed, priority) {
         value = emptyList()
         if (trimmed.isEmpty()) return@produceState
         delay(DebounceMs)

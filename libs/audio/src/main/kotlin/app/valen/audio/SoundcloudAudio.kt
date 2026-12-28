@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -670,7 +671,7 @@ class SoundcloudAudio(
         }
         val refreshToken = session.refreshToken ?: this.session?.refreshToken
         if (refreshToken.isNullOrBlank()) throw SoundcloudSessionExpired()
-        return refreshSession(refreshToken)
+        return refreshSession(refreshToken, session.accessToken)
     }
 
     /** [block] with a usable access token; a refused one is renewed once and tried again. */
@@ -681,7 +682,7 @@ class SoundcloudAudio(
         } catch (e: SoundcloudUnauthorized) {
             val refreshToken = usable.refreshToken ?: session.refreshToken
             if (refreshToken.isNullOrBlank()) throw SoundcloudSessionExpired()
-            val renewed = refreshSession(refreshToken)
+            val renewed = refreshSession(refreshToken, usable.accessToken)
             try {
                 block(renewed.accessToken)
             } catch (_: SoundcloudUnauthorized) {
@@ -690,8 +691,12 @@ class SoundcloudAudio(
         }
     }
 
-    /** A new session from SoundCloud's token endpoint, kept and written back through [persist]. */
-    private suspend fun refreshSession(refreshToken: String): SoundcloudSession {
+    /**
+     * A new session from SoundCloud's token endpoint, kept and written back through [persist]. It is
+     * asked for as the client [accessToken] was issued to: a phone signs in on m.soundcloud.com,
+     * which is another client than the desktop site [clientId] is read from.
+     */
+    private suspend fun refreshSession(refreshToken: String, accessToken: String): SoundcloudSession {
         val request = Request.Builder()
             .url(REFRESH_URL)
             .header("Accept", "application/json")
@@ -702,7 +707,7 @@ class SoundcloudAudio(
                 FormBody.Builder()
                     .add("grant_type", "refresh_token")
                     .add("refresh_token", refreshToken)
-                    .add("client_id", clientId())
+                    .add("client_id", tokenClientId(accessToken) ?: clientId())
                     .build(),
             )
             .build()
@@ -853,12 +858,18 @@ class SoundcloudAudio(
  * time (SoundCloud's older opaque tokens never do). The signature is not checked here: the server
  * does that, this only says when to renew.
  */
-internal fun tokenExpiresAtMs(token: String): Long? {
+internal fun tokenExpiresAtMs(token: String): Long? =
+    tokenClaims(token)?.get("exp")?.jsonPrimitive?.longOrNull?.takeIf { it > 0 }?.times(1000)
+
+/** The client a JWT access token was issued to, the only one its refresh token is good for. */
+internal fun tokenClientId(token: String): String? =
+    (tokenClaims(token)?.get("client_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+private fun tokenClaims(token: String): JsonObject? {
     val parts = token.split('.')
     if (parts.size != 3) return null
     val payload = runCatching { java.util.Base64.getUrlDecoder().decode(parts[1]) }.getOrNull() ?: return null
-    val json = runCatching { Json.parseToJsonElement(String(payload, Charsets.UTF_8)).jsonObject }.getOrNull() ?: return null
-    return json["exp"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 }?.times(1000)
+    return runCatching { Json.parseToJsonElement(String(payload, Charsets.UTF_8)).jsonObject }.getOrNull()
 }
 
 private fun JsonArray?.orEmpty(): List<kotlinx.serialization.json.JsonElement> = this ?: emptyList()

@@ -468,6 +468,22 @@ class HomeFeed {
         }
     }
 
+    /** The order of services the shelves were made in. */
+    private var madeInOrder: List<ProviderId>? = null
+
+    /**
+     * A new [order] of services makes every shelf again: their songs name the service they play
+     * from, and it was picked in the old order.
+     */
+    internal fun follow(order: List<ProviderId>) {
+        if (madeInOrder == order) return
+        if (madeInOrder != null) {
+            deepCutsMadeFrom = null
+            moreLikeSeededKey = null
+        }
+        madeInOrder = order
+    }
+
     /** Drops cached mixes (e.g. when a cloud service connects or disconnects). */
     internal fun clearMixCache() {
         mixCache.clear()
@@ -497,6 +513,7 @@ private data class HomeTasteSettings(
     val hiddenTracks: List<String>,
     val recapAlways: Boolean,
     val filterAiSlop: Boolean,
+    val priority: List<ProviderId>,
 )
 
 private fun AppSettings.tasteSlice() = HomeTasteSettings(
@@ -506,6 +523,7 @@ private fun AppSettings.tasteSlice() = HomeTasteSettings(
     hiddenTracks = hiddenTracks,
     recapAlways = recapAlways,
     filterAiSlop = filterAiSlop,
+    priority = priority,
 )
 
 /**
@@ -570,15 +588,16 @@ fun SyncHomeFeed(coordinator: PlaybackCoordinator) {
         feed.tasteFor(tasteKey, log, fullSettings, today, hour)
     }
 
-    LaunchedEffect(connectedProviders, slice.filterAiSlop) {
+    LaunchedEffect(connectedProviders, slice.filterAiSlop, slice.priority) {
         feed.clearMixCache()
     }
 
-    val seed = remember(slice.favouriteArtists, slice.favouriteSongs, connectedProviders, slice.filterAiSlop) {
-        listOf(slice.favouriteArtists, slice.favouriteSongs.map { it.key }, connectedProviders, slice.filterAiSlop)
+    val seed = remember(slice.favouriteArtists, slice.favouriteSongs, connectedProviders, slice.filterAiSlop, slice.priority) {
+        listOf(slice.favouriteArtists, slice.favouriteSongs.map { it.key }, connectedProviders, slice.filterAiSlop, slice.priority)
     }
     val playBucket = log.plays / RemakeAfterPlays
     LaunchedEffect(seed, playBucket, tasteKey) {
+        feed.follow(slice.priority)
         val readyTaste = feed.tasteFor(tasteKey, log, fullSettings, today, hour)
         val now = System.currentTimeMillis()
 

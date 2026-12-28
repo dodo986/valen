@@ -99,4 +99,76 @@ class TrackMatcherTest {
         assertEquals(listOf(good, weak), ranked.map { it.track })
         assertTrue(ranked[0].score >= ranked[1].score)
     }
+
+    /** Rows as YouTube Music sends them: its search often leaves the length out (0). */
+    private fun accepted(source: Track, candidate: Track) = TrackMatcher.score(source, candidate) >= TrackMatcher.ACCEPT
+
+    @Test
+    fun `another song by the same artist is not the song, however alike the title`() {
+        val pairs = listOf(
+            Triple("Father Stretch My Hands Pt. 1", "Father Stretch My Hands Pt. 2", "Kanye West"),
+            Triple("In the End", "Waiting for the End", "Linkin Park"),
+            Triple("Love Story", "Love Song", "Someone"),
+            Triple("Titanium", "Titanium x Please Me", "David Guetta"),
+            Triple("Intro", "Outro", "Someone"),
+            Triple("Numb", "Dumb", "Someone"),
+            Triple("Part II", "Part III", "Someone"),
+        )
+        for ((wanted, other, artist) in pairs) {
+            for (length in listOf(0L, 213_000L)) {
+                if (wanted == "Titanium" && length != 0L) continue
+                assertFalse(accepted(track(wanted, artist), track(other, artist, durationMs = length)), "$wanted took $other ($length)")
+            }
+        }
+    }
+
+    @Test
+    fun `a re-recording is not the original, though its length is the same`() {
+        val original = track("Love Story", "Taylor Swift", album = "Fearless", durationMs = 235_000)
+        val again = track("Love Story (Taylor’s Version)", "Taylor Swift", durationMs = 236_000)
+        assertFalse(accepted(original, again))
+        assertFalse(accepted(again, original))
+        assertTrue(accepted(again, track("Love Story (Taylor's Version)", "Taylor Swift", durationMs = 0)))
+        assertFalse(accepted(track("Creep", "Radiohead"), track("Creep (Demo)", "Radiohead")))
+        assertFalse(accepted(track("Levels", "Avicii"), track("Levels - Club Mix", "Avicii", durationMs = 0)))
+    }
+
+    @Test
+    fun `the search asks for the take that is wanted`() {
+        assertEquals("Love Story Taylor's Version Taylor Swift", TrackMatcher.query(track("Love Story (Taylor's Version)", "Taylor Swift")))
+        assertEquals("Cinema Skrillex Remix Benny Benassi", TrackMatcher.query(track("Cinema - Skrillex Remix", "Benny Benassi")))
+        assertEquals("Alors on danse Stromae", TrackMatcher.query(track("Alors on danse - Radio Edit", "Stromae")))
+        assertFalse(accepted(track("Cinema - Skrillex Remix", "Benny Benassi"), track("Cinema (Laidback Luke Remix)", "Benny Benassi")))
+    }
+
+    @Test
+    fun `someone else's upload naming the artist needs the length to agree`() {
+        val creep = track("Creep", "Radiohead", durationMs = 239_000)
+        assertFalse(accepted(creep, track("Creep (RadioHead)", "Christian B", album = null, durationMs = 0)))
+        assertTrue(accepted(creep, track("Radiohead - Creep", "some uploader", album = null, durationMs = 238_000)))
+    }
+
+    @Test
+    fun `the same song is still found however a service writes it`() {
+        val same = listOf(
+            track("bad guy", "Billie Eilish") to track("Billie Eilish - bad guy", "Billie Eilish", durationMs = 0),
+            track("Billie Eilish - bad guy", "Billie Eilish") to track("bad guy", "Billie Eilish", durationMs = 0),
+            track("Ghosts N Stuff", "deadmau5") to track("Ghosts 'n' Stuff (feat. Rob Swire)", "deadmau5", durationMs = 0),
+            track("Under Pressure", "Queen, David Bowie") to track("Queen and David Bowie - Under Pressure (Official Video)", "Queen", durationMs = 0),
+            track("Father Stretch My Hands Pt. 1", "Kanye West") to track("Father Stretch My Hands, Pt. 1", "Kanye West", durationMs = 0),
+            track("Father Stretch My Hands Part 1", "Kanye West") to track("Father Stretch My Hands Pt. 1", "Kanye West", durationMs = 0),
+            track("Spring Day", "BTS") to track("봄날 (Spring Day)", "BTS", durationMs = 0),
+            track("(I Can't Get No) Satisfaction", "The Rolling Stones") to track("Satisfaction", "The Rolling Stones"),
+            track("Levels", "Avicii") to track("Levels (Original Mix)", "Avicii", durationMs = 0),
+            track("Here Comes the Sun - Remastered 2009", "The Beatles") to track("Here Comes The Sun (2019 Mix)", "The Beatles", durationMs = 0),
+            track("Alors on danse - Radio Edit", "Stromae") to track("Alors on danse", "Stromae", durationMs = 0),
+            track("Let It Go - From \"Frozen\"", "Idina Menzel") to track("Let It Go", "Idina Menzel", durationMs = 0),
+            track("STAY (with Justin Bieber)", "The Kid LAROI, Justin Bieber") to track("Stay", "The Kid LAROI", durationMs = 0),
+            track("Cinema - Skrillex Remix", "Benny Benassi, Skrillex") to track("Cinema (Skrillex Remix)", "Benny Benassi", durationMs = 0),
+            track("Layla - Acoustic", "Eric Clapton") to track("Layla (Acoustic Version)", "Eric Clapton", durationMs = 0),
+            track("Runnin'", "The Pharcyde") to track("Running", "The Pharcyde", durationMs = 0),
+            track("Innerbloom", "RÜFÜS DU SOL") to track("Innerbloom", "RUFUS DU SOL", durationMs = 0),
+        )
+        for ((wanted, found) in same) assertTrue(accepted(wanted, found), "${wanted.title} did not take ${found.title}")
+    }
 }
