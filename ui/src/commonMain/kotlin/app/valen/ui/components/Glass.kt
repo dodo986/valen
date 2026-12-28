@@ -109,6 +109,7 @@ val LocalBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 /** Records what this draws into [backdrop], and draws it as usual. */
 @Composable
 fun Modifier.backdropSource(backdrop: Backdrop): Modifier {
+    if (!GlassBlur.supported) return this
     val surfaceEpoch = app.valen.ui.rememberSurfaceEpoch()
     val layer = androidx.compose.runtime.key(surfaceEpoch) { rememberGraphicsLayer() }
     DisposableEffect(backdrop, layer) {

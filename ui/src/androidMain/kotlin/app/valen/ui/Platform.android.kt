@@ -26,6 +26,7 @@ import java.io.File
 
 @Composable
 actual fun rememberSurfaceEpoch(): Int {
+    if (!app.valen.ui.components.GlassBlur.supported) return 0
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val config = androidx.compose.ui.platform.LocalConfiguration.current
     var epoch by remember { androidx.compose.runtime.mutableIntStateOf(0) }

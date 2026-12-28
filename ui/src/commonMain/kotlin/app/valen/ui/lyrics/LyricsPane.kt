@@ -307,29 +307,27 @@ private fun TimedLyrics(
         }
     }
 
-    LaunchedEffect(active, following, soft) {
+    val lowEndStagger = app.valen.ui.theme.LocalLowEndDevice.current
+    val staggerEnabled = !soft && !lowEndStagger
+    LaunchedEffect(active, following, staggerEnabled) {
         if (!following) return@LaunchedEffect
         val targetRow = max(active, 0)
         val target = targetRow.toFloat()
         val jump = abs(target - pos.value)
-        if (soft || jump > 6f) stagger.clear()
+        if (!staggerEnabled || jump > 6f) stagger.clear()
         stagger.anchorRow = targetRow
         var prevY = yAt(pos.value)
         pos.animateTo(target, if (soft) Motion.soft() else Motion.lyricsRecenter()) {
             val nowY = yAt(value)
             val deltaY = nowY - prevY
             prevY = nowY
-            if (!soft && jump <= 6f && deltaY != 0f) {
+            if (staggerEnabled && jump <= 6f && deltaY != 0f) {
                 if (deltaY > 0f) {
                     val last = (targetRow + Motion.LyricsStaggerMaxRows + 2).coerceAtMost(rows.lastIndex)
-                    for (i in (targetRow + 1)..last) {
-                        stagger.holdBack(i, deltaY, maxLagPx)
-                    }
+                    stagger.holdBackRange(targetRow + 1, last, deltaY, maxLagPx)
                 } else {
                     val first = (targetRow - Motion.LyricsStaggerMaxRows - 2).coerceAtLeast(0)
-                    for (i in first until targetRow) {
-                        stagger.holdBack(i, deltaY, maxLagPx)
-                    }
+                    stagger.holdBackRange(first, targetRow - 1, deltaY, maxLagPx)
                 }
             }
         }
@@ -379,10 +377,12 @@ private fun TimedLyrics(
             // motion: it stays on under reduced motion too, so the stage never goes flat.
             val lead = max(active, 0)
             val lowEnd = app.valen.ui.theme.LocalLowEndDevice.current
-            val blurOn = LyricsBlur.supported && LocalElementBlur.current && !lowEnd
+            // Per-line animated RenderEffect blurs force simultaneous offscreen Gaussian passes on
+            // every frame during line transitions; Android uses crisp opacity depth-of-field instead.
+            val blurOn = LyricsBlur.supported && !app.valen.ui.isAndroid && LocalElementBlur.current && !lowEnd
             val blurReach = when {
                 !blurOn -> 0
-                compact || app.valen.ui.isAndroid -> 2
+                compact -> 2
                 else -> Motion.LyricBlurLines
             }
             rows.forEachIndexed { i, row ->

@@ -124,8 +124,12 @@ class SafeJsonFile(
                         false
                     }
                     if (!linked) {
-                        val prevBytes = file.readBytes()
-                        writeSync(bakTmp, prevBytes)
+                        file.inputStream().use { input ->
+                            FileOutputStream(bakTmp).use { output ->
+                                input.copyTo(output, bufferSize = 8192)
+                                output.flush()
+                            }
+                        }
                         applyOwnerFilePerms(bakTmp)
                     }
                     moveReplacing(bakTmp.toPath(), backup.toPath())

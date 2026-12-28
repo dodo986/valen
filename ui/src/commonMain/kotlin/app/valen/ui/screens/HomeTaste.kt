@@ -574,129 +574,137 @@ fun SyncHomeFeed(coordinator: PlaybackCoordinator) {
         feed.clearMixCache()
     }
 
-    val seed = listOf(slice.favouriteArtists, slice.favouriteSongs.map { it.key }, connectedProviders, slice.filterAiSlop)
-    LaunchedEffect(seed, log.plays / RemakeAfterPlays) {
+    val seed = remember(slice.favouriteArtists, slice.favouriteSongs, connectedProviders, slice.filterAiSlop) {
+        listOf(slice.favouriteArtists, slice.favouriteSongs.map { it.key }, connectedProviders, slice.filterAiSlop)
+    }
+    val playBucket = log.plays / RemakeAfterPlays
+    LaunchedEffect(seed, playBucket, tasteKey) {
         val readyTaste = feed.tasteFor(tasteKey, log, fullSettings, today, hour)
         val now = System.currentTimeMillis()
-        val fresh = now - feed.madeAt < StaleMs && log.plays - feed.madeAtPlays < RemakeAfterPlays
-        if (feed.madeFrom == seed && fresh && feed.forYou.isNotEmpty()) return@LaunchedEffect
-        if (feed.cachedArtists.isEmpty() && connectedProviders.isEmpty()) return@LaunchedEffect
-        feed.loading = true
-        val made = try {
-            runCatching {
-                coordinator.mixer().build(
-                    SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 20, discovery = 0.65f),
-                    readyTaste,
-                    avoid = feed.shown,
-                )
-            }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                emptyList()
-            }
-        } finally {
-            feed.loading = false
-        }
-        if (made.isNotEmpty()) {
-            feed.forYou = made
-            feed.rememberShown(made)
-            feed.madeFrom = seed
-            feed.madeAt = now
-            feed.madeAtPlays = log.plays
-        }
-    }
 
-    // Dedicated unheard discovery rail ("Fresh for your taste") — runs right alongside For You.
-    LaunchedEffect(seed, log.plays / RemakeAfterPlays) {
-        val readyTaste = feed.tasteFor(tasteKey, log, fullSettings, today, hour)
-        val now = System.currentTimeMillis()
-        val fresh = now - feed.freshMadeAt < StaleMs
-        if (feed.freshMadeFrom == seed && fresh && feed.freshDiscoveries.isNotEmpty()) return@LaunchedEffect
-        if (feed.cachedArtists.isEmpty() && connectedProviders.isEmpty()) return@LaunchedEffect
-        feed.freshLoading = true
-        val made = try {
-            runCatching {
-                coordinator.mixer().build(
-                    SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 18, discovery = 0.92f),
-                    readyTaste,
-                    avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) },
-                    excludeHeard = true,
-                )
-            }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                emptyList()
+        // 1. Primary "For you" shelf first, off the main thread.
+        val forYouFresh = now - feed.madeAt < StaleMs && log.plays - feed.madeAtPlays < RemakeAfterPlays
+        if ((feed.madeFrom != seed || !forYouFresh || feed.forYou.isEmpty()) &&
+            (feed.cachedArtists.isNotEmpty() || connectedProviders.isNotEmpty())
+        ) {
+            feed.loading = true
+            val made = try {
+                runCatching {
+                    coordinator.mixer().build(
+                        SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 20, discovery = 0.65f),
+                        readyTaste,
+                        avoid = feed.shown,
+                    )
+                }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    emptyList()
+                }
+            } finally {
+                feed.loading = false
             }
-        } finally {
-            feed.freshLoading = false
-        }
-        if (made.isNotEmpty()) {
-            feed.freshDiscoveries = made
-            feed.rememberShown(made)
-            feed.freshMadeFrom = seed
-            feed.freshMadeAt = now
-        }
-    }
-
-    // Unheard deep cuts from the listener's own favourite artists ("Beyond the hits").
-    val deepSeed = feed.cachedArtists.take(8)
-    LaunchedEffect(deepSeed) {
-        if (deepSeed.isEmpty() || feed.deepCutsMadeFrom == deepSeed) return@LaunchedEffect
-        feed.deepCutsLoading = true
-        val made = try {
-            runCatching {
-                coordinator.mixer().build(
-                    SmartSpec(
-                        sources = setOf(SmartSource.Artists),
-                        artists = deepSeed,
-                        size = 14,
-                        discovery = 0.35f,
-                    ),
-                    feed.tasteFor(tasteKey, log, fullSettings, today, hour),
-                    avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) } +
-                        feed.freshDiscoveries.map { recordingKey(it.title, it.artist) },
-                    excludeHeard = true,
-                )
-            }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                emptyList()
+            if (made.isNotEmpty()) {
+                feed.forYou = made
+                feed.rememberShown(made)
+                feed.madeFrom = seed
+                feed.madeAt = now
+                feed.madeAtPlays = log.plays
             }
-        } finally {
-            feed.deepCutsLoading = false
         }
-        if (made.isNotEmpty()) {
-            feed.deepCuts = made
-            feed.rememberShown(made)
-            feed.deepCutsMadeFrom = deepSeed
-        }
-    }
 
-    val top = feed.cachedArtists.take(6)
-    val seedArtist = if (top.isEmpty()) null else top[Math.floorMod(today, top.size.toLong()).toInt()]
-    LaunchedEffect(seedArtist) {
-        if (seedArtist == null || feed.moreLikeSeededKey == seedArtist) return@LaunchedEffect
-        val tracks = try {
-            runCatching {
-                coordinator.mixer().build(
-                    SmartSpec(
-                        sources = setOf(SmartSource.Artists),
-                        artists = listOf(seedArtist),
-                        size = 14,
-                        discovery = 0.78f,
-                    ),
-                    feed.tasteFor(tasteKey, log, fullSettings, today, hour),
-                    avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) } +
-                        feed.freshDiscoveries.map { recordingKey(it.title, it.artist) },
-                    excludeHeard = true,
-                )
-            }.getOrDefault(emptyList())
-        } catch (e: CancellationException) {
-            throw e
+        // 2. Dedicated unheard discovery rail ("Fresh for your taste") — runs sequentially after
+        //    For You so startup never fires 4 simultaneous mix/network storms on mobile CPUs.
+        val freshValid = now - feed.freshMadeAt < StaleMs
+        if ((feed.freshMadeFrom != seed || !freshValid || feed.freshDiscoveries.isEmpty()) &&
+            (feed.cachedArtists.isNotEmpty() || connectedProviders.isNotEmpty())
+        ) {
+            if (app.valen.ui.isAndroid) kotlinx.coroutines.delay(250L)
+            feed.freshLoading = true
+            val made = try {
+                runCatching {
+                    coordinator.mixer().build(
+                        SmartSpec(sources = setOf(SmartSource.Favourites, SmartSource.MostPlayed), size = 18, discovery = 0.92f),
+                        readyTaste,
+                        avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) },
+                        excludeHeard = true,
+                    )
+                }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    emptyList()
+                }
+            } finally {
+                feed.freshLoading = false
+            }
+            if (made.isNotEmpty()) {
+                feed.freshDiscoveries = made
+                feed.rememberShown(made)
+                feed.freshMadeFrom = seed
+                feed.freshMadeAt = System.currentTimeMillis()
+            }
         }
-        if (tracks.isNotEmpty()) {
-            feed.moreLikeArtist = seedArtist
-            feed.moreLikeAvatar = feed.artistArtwork[seedArtist] ?: coordinator.artists.kept(seedArtist)?.imageUrl
-            feed.moreLikeTracks = tracks
-            feed.moreLikeSeededKey = seedArtist
-            feed.rememberShown(tracks)
+
+        // 3. Unheard deep cuts from the listener's own favourite artists ("Beyond the hits").
+        val deepSeed = feed.cachedArtists.take(8)
+        if (deepSeed.isNotEmpty() && feed.deepCutsMadeFrom != deepSeed) {
+            if (app.valen.ui.isAndroid) kotlinx.coroutines.delay(250L)
+            feed.deepCutsLoading = true
+            val made = try {
+                runCatching {
+                    coordinator.mixer().build(
+                        SmartSpec(
+                            sources = setOf(SmartSource.Artists),
+                            artists = deepSeed,
+                            size = 14,
+                            discovery = 0.35f,
+                        ),
+                        readyTaste,
+                        avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) } +
+                            feed.freshDiscoveries.map { recordingKey(it.title, it.artist) },
+                        excludeHeard = true,
+                    )
+                }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    emptyList()
+                }
+            } finally {
+                feed.deepCutsLoading = false
+            }
+            if (made.isNotEmpty()) {
+                feed.deepCuts = made
+                feed.rememberShown(made)
+                feed.deepCutsMadeFrom = deepSeed
+            }
+        }
+
+        // 4. "More like {Artist}" shelf.
+        val top = feed.cachedArtists.take(6)
+        val seedArtist = if (top.isEmpty()) null else top[Math.floorMod(today, top.size.toLong()).toInt()]
+        if (seedArtist != null && feed.moreLikeSeededKey != seedArtist) {
+            if (app.valen.ui.isAndroid) kotlinx.coroutines.delay(250L)
+            val tracks = try {
+                runCatching {
+                    coordinator.mixer().build(
+                        SmartSpec(
+                            sources = setOf(SmartSource.Artists),
+                            artists = listOf(seedArtist),
+                            size = 14,
+                            discovery = 0.78f,
+                        ),
+                        readyTaste,
+                        avoid = feed.shown + feed.forYou.map { recordingKey(it.title, it.artist) } +
+                            feed.freshDiscoveries.map { recordingKey(it.title, it.artist) },
+                        excludeHeard = true,
+                    )
+                }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                throw e
+            }
+            if (tracks.isNotEmpty()) {
+                feed.moreLikeArtist = seedArtist
+                feed.moreLikeAvatar = feed.artistArtwork[seedArtist] ?: coordinator.artists.kept(seedArtist)?.imageUrl
+                feed.moreLikeTracks = tracks
+                feed.moreLikeSeededKey = seedArtist
+                feed.rememberShown(tracks)
+            }
         }
     }
 }

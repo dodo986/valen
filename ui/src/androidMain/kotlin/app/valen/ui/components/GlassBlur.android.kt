@@ -8,20 +8,20 @@ import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
 
 /**
- * Android blurs a layer from 12 (API 31). Below 12 the glass falls back to its near-opaque fill,
- * since an unblurred page behind chrome is unreadable.
+ * Android uses [GlassSurface]'s tinted frosted fill + specular rim/sheen without recording the
+ * entire full-screen `Wall` into a `GraphicsLayer` and feeding it through a sibling `RenderEffect`
+ * blur chain on every scroll/animation frame.
  *
- * Uses Android's built-in static blur + saturation `RenderEffect` chain (no AGSL `RuntimeShader`
- * lens refraction pass on mobile): built once per blur/vibrancy pair, zero native uniform mutation
- * while RenderThread draws, and dramatically lower fragment load on Mali/Adreno GPUs.
+ * Full-screen `backdropSource` recording broke Android HWUI's partial-damage caching (re-recording
+ * and double-drawing the whole viewport on every scroll pixel and idle tick) and caused native
+ * RenderThread stalls/crashes on Mali, Adreno, and Exynos GPUs across surface/lifecycle changes.
+ * Desktop (Skia) retains live blurred backdrop glass.
  */
 internal actual object GlassBlur {
-    actual val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    // 4x downscale cuts mobile GPU blur fillrate by 16x vs native res;
-    // behind a 30dp Gaussian blur high-frequency detail is already gone so the look is identical.
+    actual val supported: Boolean = false
     actual val downscale: Float = 4f
 
-    actual fun effect(): GlassEffect? = if (supported) AndroidGlassEffect() else null
+    actual fun effect(): GlassEffect? = null
 }
 
 /**

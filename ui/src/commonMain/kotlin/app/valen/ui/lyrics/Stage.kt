@@ -41,6 +41,18 @@ internal class LyricsStagger(rowCount: Int) {
         moving.value = true
     }
 
+    fun holdBackRange(first: Int, last: Int, px: Float, maxLagPx: Float) {
+        if (px == 0f || first > last) return
+        val lo = first.coerceAtLeast(0)
+        val hi = last.coerceAtMost(lags.lastIndex)
+        if (lo > hi) return
+        for (row in lo..hi) {
+            lags[row] = (lags[row] + px).coerceIn(-maxLagPx, maxLagPx)
+        }
+        version.intValue++
+        moving.value = true
+    }
+
     fun clear() {
         var changed = false
         for (i in lags.indices) {

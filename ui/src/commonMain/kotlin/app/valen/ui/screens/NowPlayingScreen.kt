@@ -2208,15 +2208,25 @@ private fun StageWhisperLine(
         androidx.compose.runtime.derivedStateOf {
             val pos = position.value
             val lines = lyrics.lines
-            var match: String? = null
-            for (i in lines.indices) {
-                val l = lines[i]
-                if (pos >= l.startMs && (pos <= l.endMs + 400L || i == lines.lastIndex || pos < lines[i + 1].startMs)) {
-                    match = l.text.trim().takeIf { it.isNotEmpty() }
-                    break
+            var lo = 0
+            var hi = lines.lastIndex
+            var candidate = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                if (lines[mid].startMs <= pos) {
+                    candidate = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
                 }
             }
-            match
+            if (candidate < 0) return@derivedStateOf null
+            val l = lines[candidate]
+            if (pos <= l.endMs + 400L || candidate == lines.lastIndex || pos < lines[candidate + 1].startMs) {
+                l.text.trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
         }
     }
     val shown = activeLine ?: return
@@ -2358,7 +2368,6 @@ private fun BedsideNightstand(
             )
         }
         // Quiet 2dp running-paint progress hairline at the bottom edge.
-        val progress = if (durationMs > 0L) (position.value.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
         androidx.compose.foundation.Canvas(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -2367,6 +2376,7 @@ private fun BedsideNightstand(
                 .height(2.dp)
                 .graphicsLayer { alpha = dim },
         ) {
+            val progress = if (durationMs > 0L) (position.value.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
             val r = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
             drawRoundRect(ValenColors.Fill, cornerRadius = r)
             if (progress > 0f) {
