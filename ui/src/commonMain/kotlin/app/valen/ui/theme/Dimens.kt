@@ -78,6 +78,12 @@ object Layout {
     val sidebarWidth = 236.dp
     val railWidth = 68.dp
     val topBarHeight = 58.dp
+
+    /** The window's own buttons where Valen draws them (Windows): the sizes Windows gives its own. */
+    val captionHeight = 32.dp
+    val captionButtonWidth = 46.dp
+    val captionIcon = 16.dp
+    val captionIconSmall = 13.dp
     val studioRibbonHeight = 56.dp
     val unifiedNavHeight = 72.dp
     val dockHeight = 72.dp
@@ -139,7 +145,7 @@ object Glass {
 data class Chrome(
     /** Width taken on the left by the side panel or rail, including its inset. */
     val start: Dp = 0.dp,
-    /** Height taken at the top by the top bar or studio ribbon, including its inset. */
+    /** Height taken at the top: the window's own buttons ([caption]), and a bar with its inset. */
     val top: Dp = 0.dp,
     /** Height taken at the bottom by the dock, or the phone's mini player and tab bar. */
     val bottom: Dp = 0.dp,
@@ -148,6 +154,13 @@ data class Chrome(
     val compact: Boolean = true,
     /** True in the middle desktop width band (700–999dp), independent of [start]. */
     val rail: Boolean = false,
-)
+    /** True with the top bar or the studio ribbon across the top; [top] alone may be only [caption]. */
+    val bar: Boolean = false,
+    /** The strip the window's buttons sit in, where Valen draws them ([Layout.captionHeight]). */
+    val caption: Dp = 0.dp,
+) {
+    /** Space above a page's first line, [bare] being what it leaves with nothing up there. */
+    fun firstLine(bare: Dp): Dp = if (bar) top + Space.step6 else maxOf(bare, top + Space.step2)
+}
 
 val LocalChrome = compositionLocalOf { Chrome() }

@@ -418,28 +418,34 @@ private fun windowRun(cli: Cli) {
                     runCatching { play(b.coordinator, Cli.PlayRequest.parse(raw)) }
                 }
             }
-            if (ready == null) {
-                Starting(status)
-            } else {
-                val beatTap = remember { DesktopAudioBeatTap() }
-                DisposableEffect(beatTap) {
-                    onDispose { beatTap.dispose() }
-                }
-                androidx.compose.runtime.CompositionLocalProvider(app.valen.ui.components.LocalAudioBeat provides beatTap) {
-                    ValenApp(
-                        ready.coordinator,
-                        ready.playlists,
-                        cli.route.name,
-                        cli.query,
-                        keys = keys,
-                        miniPlayerOpen = miniPlayerOpen,
-                        onToggleMiniPlayer = {
-                            val host = miniHost ?: miniHostRef.get()
-                            if (host != null) {
-                                miniPlayerOpen = host.toggle()
-                            }
-                        },
-                    )
+            val caption = rememberWindowsCaption(
+                window,
+                maximized = windowState.placement == androidx.compose.ui.window.WindowPlacement.Maximized,
+            )
+            WithCaption(caption) {
+                if (ready == null) {
+                    Starting(status)
+                } else {
+                    val beatTap = remember { DesktopAudioBeatTap() }
+                    DisposableEffect(beatTap) {
+                        onDispose { beatTap.dispose() }
+                    }
+                    androidx.compose.runtime.CompositionLocalProvider(app.valen.ui.components.LocalAudioBeat provides beatTap) {
+                        ValenApp(
+                            ready.coordinator,
+                            ready.playlists,
+                            cli.route.name,
+                            cli.query,
+                            keys = keys,
+                            miniPlayerOpen = miniPlayerOpen,
+                            onToggleMiniPlayer = {
+                                val host = miniHost ?: miniHostRef.get()
+                                if (host != null) {
+                                    miniPlayerOpen = host.toggle()
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

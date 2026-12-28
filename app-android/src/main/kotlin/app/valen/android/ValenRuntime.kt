@@ -262,7 +262,7 @@ object ValenRuntime {
             NativePlayback(sharedExo.lease(), scope, cache = songs) { id, quality -> soundcloudAudio.resolve(id, quality) },
             soundcloudAudio,
             session = {
-                val header = scHost.header(AndroidSignIn.SC_ORIGIN)
+                val header = AndroidSignIn.soundcloudCookies { scHost.header(it) }
                 AndroidSignIn.oauthToken(header)?.let { access ->
                     SoundcloudSession(access, AndroidSignIn.oauthRefreshToken(header))
                 }

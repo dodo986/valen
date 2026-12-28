@@ -30,9 +30,9 @@ class SoundcloudAccountTest {
     private var refreshed: SoundcloudSession? = null
     private var refreshCount = 0
 
-    private fun jwt(expSeconds: Long): String {
+    private fun jwt(expSeconds: Long, client: String? = null): String {
         fun enc(text: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
-        return enc("""{"alg":"none"}""") + "." + enc("""{"exp":$expSeconds}""") + "."
+        return enc("""{"alg":"none"}""") + "." + enc(if (client == null) """{"exp":$expSeconds}""" else """{"exp":$expSeconds,"client_id":"$client"}""") + "."
     }
 
     private fun audio(answer: (Request) -> Pair<Int, String>, persist: (suspend (SoundcloudSession) -> Unit)? = { refreshed = it }) =
@@ -92,6 +92,18 @@ class SoundcloudAccountTest {
         assertTrue(form.contains("grant_type=refresh_token"))
         assertTrue(form.contains("refresh_token=refresh-1"))
         assertTrue(form.contains("client_id=$clientId"))
+    }
+
+    /** A phone signs in on m.soundcloud.com, another client than the desktop site's. */
+    @Test
+    fun `a session is renewed as the client its token was issued to`() = runBlocking {
+        val source = audio({ answerApi(it, onePlaylist) })
+
+        source.accountPlaylists(SoundcloudSession(jwt(nowMs / 1000 - 10, client = "mobile-client"), "refresh-1"))
+
+        val body = requests.single { it.url.host == "secure.soundcloud.com" }.body!!
+        val form = okio.Buffer().also { body.writeTo(it) }.readUtf8()
+        assertTrue(form.contains("client_id=mobile-client"))
     }
 
     @Test

@@ -24,6 +24,15 @@ fun recordingKey(title: String, artist: String): String =
     "${normaliseTitle(title)}|${normaliseArtist(artist)}"
 
 /**
+ * What the copies of one song on several services share when they are shown as one row. Stricter
+ * than [recordingKey], which drops brackets: the row plays from whichever service comes first, so
+ * "Love Story" and "Love Story (Taylor's Version)" under one key would change song with the order.
+ */
+internal fun copyKey(track: Track): String =
+    recordingKey(track.title, track.artist) + "|" +
+        SongTitle.of(track.title, TrackMatcher.splitArtists(track.artist)).variant
+
+/**
  * The song behind a title: marketing and take-words aside. "Song (slowed)", "Song - Live" and
  * "Song (Official Audio)" all come back as "song", so a cover can be recognised by its title even
  * when it never says "cover". Used for generated lists only, never to merge a queue.

@@ -382,7 +382,7 @@ fun NowPlayingScreen(
                 modifier = Modifier.fillMaxSize(),
             )
             // Keep top-right utility controls (or bottom-right when a top bar exists), phone close chevron, and cast sheet consistent over Room.
-            val moveToolsDown = !chrome.compact && chrome.top > 0.dp
+            val moveToolsDown = !chrome.compact && chrome.bar
             BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(start = chrome.start)) {
                 val side = maxWidth >= 820.dp && maxWidth >= maxHeight
                 if (track != null) {
@@ -555,12 +555,15 @@ fun NowPlayingScreen(
                 )
             }
         }
-        val moveToolsDown = !chrome.compact && chrome.top > 0.dp
+        val moveToolsDown = !chrome.compact && chrome.bar
+        // Under a bar the stage begins below it; the window's own buttons only take its corner, and
+        // the picture runs up behind them.
+        val corner = if (chrome.bar) 0.dp else chrome.top
         androidx.compose.runtime.CompositionLocalProvider(app.valen.ui.components.LocalRepaintSpot provides spot) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = chrome.start, top = chrome.top, bottom = chrome.bottom)
+                .padding(start = chrome.start, top = chrome.top - corner, bottom = chrome.bottom)
                 .graphicsLayer {
                     val dy = stageGestures.offsetY.value
                     if (dy > 0f) {
@@ -620,10 +623,10 @@ fun NowPlayingScreen(
                             videoStream = videoStream,
                             preferCover = preferCover,
                             onPreferCoverChange = { preferCover = it },
-                            topInset = if (chrome.top > 0.dp) Space.step4 else Space.step12,
+                            topInset = if (chrome.bar) Space.step4 else corner + Space.step12,
                             bottomInset = if (moveToolsDown) Space.step12 else Space.step5,
                             rightGutter = chrome.gutter,
-                            roundTopStart = chrome.start > 0.dp && chrome.top > 0.dp,
+                            roundTopStart = chrome.start > 0.dp && chrome.bar,
                             slide = slide,
                         )
 
@@ -696,7 +699,7 @@ fun NowPlayingScreen(
                         .align(if (moveToolsDown) Alignment.BottomEnd else Alignment.TopEnd)
                         .padding(
                             end = chrome.gutter - Space.step2,
-                            top = if (moveToolsDown) 0.dp else Space.step2,
+                            top = if (moveToolsDown) 0.dp else corner + Space.step2,
                             bottom = if (moveToolsDown) Space.step3 else 0.dp,
                         ),
                 )
@@ -710,7 +713,7 @@ fun NowPlayingScreen(
                     iconSize = 28.dp,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = chrome.gutter - Space.step2, top = Space.step2),
+                        .padding(start = chrome.gutter - Space.step2, top = corner + Space.step2),
                 )
             }
             if (showCast) {
@@ -730,7 +733,7 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .align(if (side) (if (moveToolsDown) Alignment.BottomEnd else Alignment.TopEnd) else Alignment.BottomCenter)
                             .padding(
-                                top = if (side && !moveToolsDown) Space.step12 else Space.step4,
+                                top = if (side && !moveToolsDown) corner + Space.step12 else Space.step4,
                                 end = if (side) chrome.gutter else Space.step4,
                                 start = Space.step4,
                                 bottom = if (side && moveToolsDown) Space.step12 else Space.step4,

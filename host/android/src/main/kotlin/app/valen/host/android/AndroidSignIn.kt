@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import android.content.Context
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebView
 import app.myspoti.web.parseCookieHeader
 import app.valen.core.ProviderId
@@ -232,7 +233,7 @@ class AndroidSignIn private constructor(
                         title = "Sign in to YouTube Music",
                         url = YTM_SIGN_IN_URL,
                         finished = { url -> url.startsWith(YTM_ORIGIN) },
-                        signedIn = { header -> sapisid(header) != null },
+                        signedIn = { jar -> sapisid(jar.getCookie(YTM_ORIGIN)) != null },
                         done = { ok ->
                             if (ok) signIn.markConnected() else signIn.cancelConnect()
                             AndroidSignInHub.close(ProviderId.YOUTUBE_MUSIC)
@@ -245,7 +246,7 @@ class AndroidSignIn private constructor(
             return signIn
         }
 
-        /** SoundCloud: the oauth_token cookie of soundcloud.com is the account. */
+        /** SoundCloud: the oauth_token cookie of its site is the account ([soundcloudCookies]). */
         fun soundcloud(host: HiddenPageHost, scope: CoroutineScope): AndroidSignIn {
             lateinit var signIn: AndroidSignIn
             signIn = AndroidSignIn(
@@ -257,15 +258,15 @@ class AndroidSignIn private constructor(
                         provider = ProviderId.SOUNDCLOUD,
                         title = "Sign in to SoundCloud",
                         url = SC_SIGN_IN_URL,
-                        finished = { url -> url.startsWith(SC_ORIGIN) && !url.contains("/signin") },
-                        signedIn = { header -> oauthToken(header) != null },
+                        finished = ::soundcloudSignInLeft,
+                        signedIn = { jar -> soundcloudCookies { jar.getCookie(it) } != null },
                         done = { ok ->
                             if (ok) signIn.markConnected() else signIn.cancelConnect()
                             AndroidSignInHub.close(ProviderId.SOUNDCLOUD)
                         },
                     ))
                 },
-                probe = { if (oauthToken(host.header(SC_ORIGIN)) != null) SessionState.Connected(null) else SessionState.SignedOut },
+                probe = { if (soundcloudCookies { host.header(it) } != null) SessionState.Connected(null) else SessionState.SignedOut },
                 signOut = { host.clear() },
             )
             return signIn
@@ -290,6 +291,24 @@ class AndroidSignIn private constructor(
         fun oauthRefreshToken(cookieHeader: String?): String? =
             parseCookieHeader(cookieHeader)["oauth_refresh_token"]?.takeIf { it.isNotBlank() }
 
+        /**
+         * The cookie header holding SoundCloud's session, from whichever of its sites has one. A
+         * phone is sent to m.soundcloud.com, whose oauth_token is a cookie of that host alone:
+         * soundcloud.com never shows it. soundcloud.com is asked first, as a renewed session is
+         * written there and is newer than the one the sign-in left on the mobile site.
+         */
+        inline fun soundcloudCookies(cookiesOf: (String) -> String?): String? {
+            for (site in SC_SITES) {
+                val header = cookiesOf(site)
+                if (oauthToken(header) != null) return header
+            }
+            return null
+        }
+
+        /** Whether [url] is SoundCloud's own site, desktop or mobile, past its sign-in pages. */
+        internal fun soundcloudSignInLeft(url: String): Boolean =
+            SC_SITES.any { url.startsWith("$it/") } && !url.contains("/signin")
+
         const val YTM_ORIGIN = "https://music.youtube.com"
         const val YTM_SIGN_IN_URL = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true" +
             "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
@@ -300,7 +319,9 @@ class AndroidSignIn private constructor(
 
         const val SC_ORIGIN = "https://soundcloud.com"
         const val SC_SIGN_IN_URL = "https://soundcloud.com/signin"
-        val SC_SESSION_URLS = listOf(SC_ORIGIN, "https://api-v2.soundcloud.com", "https://api.soundcloud.com", "https://secure.soundcloud.com")
+        const val SC_MOBILE_ORIGIN = "https://m.soundcloud.com"
+        val SC_SITES = listOf(SC_ORIGIN, SC_MOBILE_ORIGIN)
+        val SC_SESSION_URLS = SC_SITES + listOf("https://api-v2.soundcloud.com", "https://api.soundcloud.com", "https://secure.soundcloud.com")
 
         /** The Web Player's own view, shown full screen; Spotify's page is the sign-in page then. */
         private fun spotifyRequest(host: WebPlayerHost, signIn: AndroidSignIn) = SignInRequest(
@@ -325,7 +346,7 @@ class AndroidSignIn private constructor(
             title: String,
             url: String,
             finished: (String) -> Boolean,
-            signedIn: (String?) -> Boolean,
+            signedIn: (CookieManager) -> Boolean,
             done: (Boolean) -> Unit,
         ): SignInRequest {
             var view: WebView? = null

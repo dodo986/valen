@@ -194,6 +194,12 @@ class ArtistDirectory(
     private val profiles = LinkedHashMap<String, Pair<ArtistProfile, Long>>()
     private val lock = Any()
 
+    /**
+     * What a page or a release is kept under: both are put together in the person's order of
+     * services, so what an earlier order made is not an answer once the order has changed.
+     */
+    private fun ordered(key: String): String = priority().joinToString(",") { it.name } + "|" + key
+
     private fun rank(p: ProviderId): Int = priority().indexOf(p).let { if (it < 0) 99 else it }
 
     /** Artists named like [query] on every service, one entry per artist, the exact name first. */
@@ -293,9 +299,10 @@ class ArtistDirectory(
         knownTitles: Set<String> = emptySet(),
     ): ArtistView {
         val key = artistKey(name)
-        if (!fresh && knownTitles.isEmpty()) cached(pages, key, PAGE_KEEP_MS)?.let { return it }
+        val keep = ordered(key)
+        if (!fresh && knownTitles.isEmpty()) cached(pages, keep, PAGE_KEEP_MS)?.let { return it }
         if (!fresh && knownTitles.isNotEmpty()) {
-            cached(pages, key, PAGE_KEEP_MS)?.let { existing ->
+            cached(pages, keep, PAGE_KEEP_MS)?.let { existing ->
                 val matchesKnown = existing.popular.any { songTitleKey(it.title) in knownTitles }
                 if (matchesKnown) return existing
             }
@@ -329,7 +336,7 @@ class ArtistDirectory(
             throw IllegalStateException(missing.values.firstOrNull() ?: "No service here has an artist called $name")
         }
         val view = merge(profiles.sortedBy { rank(it.first) }.map { it.second }, missing)
-        remember(pages, key, view)
+        remember(pages, keep, view)
         return view
     }
 
@@ -387,7 +394,7 @@ class ArtistDirectory(
     }
 
     /** The page of [name] when it is still kept: what a page coming back shows at once. */
-    fun kept(name: String): ArtistView? = cached(pages, artistKey(name), PAGE_KEEP_MS)
+    fun kept(name: String): ArtistView? = cached(pages, ordered(artistKey(name)), PAGE_KEEP_MS)
 
     /**
      * The page of one service's artist, by that service's own id: no name search, so a different
@@ -406,14 +413,14 @@ class ArtistDirectory(
 
     /** The songs of [release] when a copy of them is still kept. */
     fun keptTracks(release: MergedRelease): ReleaseTracks? =
-        release.copies.sortedBy { rank(it.provider) }.firstNotNullOfOrNull { cached(releases, "${it.provider.name}:${it.id}", PAGE_KEEP_MS) }
+        release.copies.sortedBy { rank(it.provider) }.firstNotNullOfOrNull { cached(releases, ordered("${it.provider.name}:${it.id}"), PAGE_KEEP_MS) }
 
     /** The songs of [release], from the first copy that answers (the preferred one first). */
     suspend fun tracks(release: MergedRelease): ReleaseTracks {
         val ordered = release.copies.sortedBy { rank(it.provider) }
         var failure: Exception? = null
         for (copy in ordered) {
-            val id = "${copy.provider.name}:${copy.id}"
+            val id = ordered("${copy.provider.name}:${copy.id}")
             cached(releases, id, PAGE_KEEP_MS)?.let { return it }
             val catalog = catalogs().firstOrNull { it.provider == copy.provider } ?: continue
             try {
@@ -466,7 +473,7 @@ class ArtistDirectory(
         for (i in 0 until longest) {
             for (p in profiles) {
                 val t = p.topTracks.getOrNull(i) ?: continue
-                copies.getOrPut(recordingKey(t.title, t.artist)) { mutableListOf() } += t
+                copies.getOrPut(copyKey(t)) { mutableListOf() } += t
             }
         }
         val popular = copies.values.map { group ->

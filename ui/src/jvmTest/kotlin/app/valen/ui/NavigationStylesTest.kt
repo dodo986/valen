@@ -1,9 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -27,6 +36,11 @@ import app.valen.core.SessionState
 import app.valen.core.SettingsStore
 import app.valen.core.StageChromeMode
 import app.valen.core.Track
+import app.valen.ui.components.CaptionButton
+import app.valen.ui.components.LocalWindowCaption
+import app.valen.ui.components.WindowButtons
+import app.valen.ui.components.WindowCaption
+import app.valen.ui.theme.Layout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -109,6 +123,73 @@ class NavigationStylesTest {
                     }
                 }
             }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** The strip the window is dragged by (Windows) takes every press: nothing else may need one there. */
+    @Test
+    fun nothingToPressIsUnderTheWindowsOwnButtons() {
+        val (scope, coordinator, playlists) = makeEnv()
+        val placed = mutableMapOf<CaptionButton, Rect>()
+        val pressed = mutableListOf<CaptionButton>()
+        val caption = WindowCaption(onPress = { pressed += it }, onPlaced = { button, at -> placed[button] = at })
+        val own = setOf("Minimise", "Maximise", "Close")
+        val strip = Layout.captionHeight.value
+        try {
+            runBlocking {
+                val song = Track(ProviderId.SOUNDCLOUD, "t1", "Midnight Signal", "Neon Coast", durationMs = 200_000L)
+                coordinator.play(song, listOf(song))
+            }
+            for (style in NavigationStyle.entries) {
+                coordinator.setNavigationStyle(style)
+                // Every place on a wide window and a narrow one; the other styles where they differ.
+                val first = style == NavigationStyle.entries.first()
+                val sizes = listOf(Size(1600f, 900f), Size(420f, 844f))
+                val routes = listOf("home", "now-playing", "search", "playlists", "queue", "settings", "import")
+                for (size in if (first) sizes else sizes.take(1)) {
+                    for (route in if (first) routes else routes.take(2)) {
+                        placed.clear()
+                        runSkikoComposeUiTest(size = size) {
+                            mainClock.autoAdvance = false
+                            setContent {
+                                CompositionLocalProvider(LocalWindowCaption provides caption) {
+                                    Box(Modifier.fillMaxSize()) {
+                                        ValenApp(
+                                            coordinator = coordinator,
+                                            playlists = playlists,
+                                            startRoute = route,
+                                            suppressWhatsNew = true,
+                                        )
+                                        WindowButtons(caption, Modifier.align(Alignment.TopEnd))
+                                    }
+                                }
+                            }
+                            settle()
+                            val under = onAllNodes(hasClickAction()).fetchSemanticsNodes().filter { node ->
+                                val at = node.boundsInRoot
+                                // A big one may reach into the strip while a whole target of it is left below.
+                                at.height > 0f && at.top < strip && at.bottom - strip < 44f &&
+                                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().none { it in own && at.top == 0f }
+                            }
+                            assertTrue(under.isEmpty()) {
+                                "$style $route at $size: " + under.joinToString { "${it.config} ${it.boundsInRoot}" }
+                            }
+                            assertEquals(CaptionButton.entries.toSet(), placed.keys)
+                            assertEquals(size.width, placed.getValue(CaptionButton.Close).right)
+                        }
+                    }
+                }
+            }
+            runSkikoComposeUiTest(size = Size(400f, 200f)) {
+                setContent { WindowButtons(caption) }
+                onNodeWithContentDescription("Maximise").performClick()
+                caption.maximized = true
+                onNodeWithContentDescription("Restore").performClick()
+                onNodeWithContentDescription("Close").performClick()
+            }
+            assertEquals(listOf(CaptionButton.Maximize, CaptionButton.Maximize, CaptionButton.Close), pressed)
         } finally {
             scope.cancel()
         }

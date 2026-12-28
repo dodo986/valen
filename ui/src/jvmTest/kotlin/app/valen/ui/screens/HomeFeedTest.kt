@@ -64,4 +64,18 @@ class HomeFeedTest {
         assertTrue(feed.artistArtwork.isEmpty())
         assertTrue(feed.cachedDailyMixes.isNotEmpty())
     }
+
+    @Test
+    fun `a new order of services makes the shelves again, the same order does not`() {
+        val feed = HomeFeed()
+        val order = listOf(ProviderId.SPOTIFY, ProviderId.YOUTUBE_MUSIC)
+        feed.follow(order)
+        feed.deepCutsMadeFrom = listOf("Artist")
+        feed.moreLikeSeededKey = "Artist"
+        feed.follow(order.toList())
+        assertEquals("Artist", feed.moreLikeSeededKey)
+        feed.follow(order.reversed())
+        assertNull(feed.deepCutsMadeFrom)
+        assertNull(feed.moreLikeSeededKey)
+    }
 }

@@ -366,24 +366,33 @@ object Capture {
             val syncRemote = app.valen.ui.sync.SyncRemoteSheetState().apply {
                 if (System.getenv("VALEN_CAPTURE_SYNC")?.equals("sheet", ignoreCase = true) == true) show()
             }
+            // VALEN_CAPTURE_CAPTION=1 (or a button's name, hovered) draws the window's own buttons,
+            // as on Windows.
+            val caption = System.getenv("VALEN_CAPTURE_CAPTION")?.let { which ->
+                app.valen.ui.components.WindowCaption(onPress = {}, onPlaced = { _, _ -> }).apply {
+                    hovered = app.valen.ui.components.CaptionButton.entries.firstOrNull { it.name.equals(which, ignoreCase = true) }
+                }
+            }
             val scene = ImageComposeScene(
                 width = width,
                 height = height,
                 density = Density(1f),
             ) {
-                ValenApp(
-                    coordinator = coordinator,
-                    playlists = playlists,
-                    startRoute = shownRoute.value,
-                    startQuery = query,
-                    songMenu = songMenu,
-                    pageMemory = pageMemory,
-                    recap = recap,
-                    keys = keys,
-                    whatsNew = whatsNew,
-                    syncRemote = syncRemote,
-                    suppressWhatsNew = !showWhatsNew,
-                )
+                WithCaption(caption) {
+                    ValenApp(
+                        coordinator = coordinator,
+                        playlists = playlists,
+                        startRoute = shownRoute.value,
+                        startQuery = query,
+                        songMenu = songMenu,
+                        pageMemory = pageMemory,
+                        recap = recap,
+                        keys = keys,
+                        whatsNew = whatsNew,
+                        syncRemote = syncRemote,
+                        suppressWhatsNew = !showWhatsNew,
+                    )
+                }
             }
             try {
                 // One frame composes the tree, then the scene is drawn repeatedly while the real

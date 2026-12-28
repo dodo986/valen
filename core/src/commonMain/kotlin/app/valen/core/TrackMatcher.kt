@@ -39,10 +39,20 @@ object TrackMatcher {
     /** Within this many seconds of the source, a result is the same recording (Mochy's value). */
     const val CLOSE_SECONDS = 3.0
 
+    /** Within this many seconds an upload by somebody else can still be the song (a short intro). */
+    private const val UPLOAD_SECONDS = 8.0
+
     private const val VERSION_PENALTY = 0.3
 
-    /** A live-album mismatch is held just above the fallback line and never above this cap. */
-    private const val LIVE_ALBUM_CAP = 0.55
+    /**
+     * What is close but not the song (a live album, "Pt. 2" for "Pt. 1", another song with half the
+     * same words) is held just above the fallback line and never above this cap, so it can be
+     * listed as a weak answer and is never taken as the song.
+     */
+    private const val NOT_THE_SONG_CAP = 0.55
+
+    /** An artist below this is only the same one when the length agrees. */
+    private const val SURE_ARTIST = 0.75
 
     /** One candidate and how well it fits, best first for a "choose another version" list. */
     data class Rated(val track: Track, val score: Double)
@@ -55,10 +65,15 @@ object TrackMatcher {
     fun ranked(source: Track, found: List<Track>): List<Rated> =
         found.map { Rated(it, score(source, it)) }.sortedByDescending { it.score }
 
-    /** The query that finds this song: the title without advertising, then the lead artist. */
+    /**
+     * The query that finds this song: the title without advertising, whose take it is when it is
+     * somebody's ("Taylor's Version", "Skrillex Remix"), then the lead artist.
+     */
     fun query(source: Track): String {
-        val artist = splitArtists(source.artist).firstOrNull().orEmpty()
-        return "${cleanTitleForSearch(source.title)} $artist".trim()
+        val artists = splitArtists(source.artist)
+        val title = cleanTitleForSearch(source.title)
+        val takes = SongTitle.of(source.title, artists).takeText.filterNot { title.contains(it, ignoreCase = true) }
+        return (listOf(title) + takes + artists.firstOrNull().orEmpty()).joinToString(" ").trim()
     }
 
     fun score(source: Track, candidate: Track): Double {
@@ -74,37 +89,57 @@ object TrackMatcher {
             targetArtists.maxOf { target -> candidateArtists.maxOfOrNull { similarity(target, it) } ?: 0.0 }
         }
 
+        val gap = lengthGap(source, candidate)
+        // Whether everything that only nearly agrees is still the song.
+        var same = artistScore >= SURE_ARTIST || targetArtists.isEmpty() || (gap != null && gap <= CLOSE_SECONDS)
+
         // A video titled "Artist - Song (official video)" names the artist in the title instead.
-        if (artistScore < 0.6 && targetArtists.any { it.isNotEmpty() && candidateTitle.contains(it) }) {
+        if (artistScore < 0.6 && targetArtists.any { " $candidateTitle ".contains(" $it ") }) {
             artistScore = 0.8
+            // Anyone can write the artist's name in a title, and covers do: the length has to agree.
+            same = gap != null && gap <= UPLOAD_SECONDS
             titleScore = max(
                 titleScore,
                 similarity(targetTitle, targetArtists.fold(candidateTitle) { acc, a -> acc.replace(a, " ") }.trim()),
             )
         }
 
-        val durationScore = durationScore(source.durationMs, candidate.durationMs)
+        val durationScore = durationScore(gap)
 
         // A remix, live take or sped-up edit the source did not ask for (or a version the source
         // did ask for and this is not) is a different recording: no weighting can make it the
         // same song, so it is refused outright rather than merely marked down.
-        val rawTarget = " ${normalizeText(source.title)} "
-        val rawCandidate = " ${normalizeText(candidate.title)} "
-        val versionMismatch = VERSION_WORDS.any { word ->
-            rawCandidate.contains(" $word ") != rawTarget.contains(" $word ")
-        }
-        if (versionMismatch) return 0.0
+        val targetKinds = versionsIn(source.title)
+        if (targetKinds != versionsIn(candidate.title)) return 0.0
 
         if (titleScore < MIN_TITLE) return 0.0
         if (targetArtists.isNotEmpty() && artistScore < MIN_ARTIST) return 0.0
+
+        // Alike is not the same: the words that name the song decide, not how much text is shared.
+        val names = splitArtists(source.artist) + splitArtists(candidate.artist)
+        val wanted = SongTitle.of(source.title, names)
+        val offered = SongTitle.of(candidate.title, names)
+        val sameness = wanted.sameness(offered, gap)
+        if (sameness > 0.0) titleScore = sameness
+        same = same && sameness > 0.0 && wanted.sameTake(offered, gap, sharedKind = targetKinds.isNotEmpty())
+
         val album = albumScore(source.album, candidate.album)
         val total = titleScore * 0.5 + artistScore * 0.25 + durationScore * 0.25 +
             album + albumPresenceScore(candidate)
         // A live or tour album the source is not on is strong evidence of a different take, but
         // not proof (the upload may be the studio recording on a live compilation), so it is held
         // below the accept line instead of refused outright.
-        return if (album < 0) total.coerceAtMost(LIVE_ALBUM_CAP) else total
+        return if (album < 0 || !same) total.coerceAtMost(NOT_THE_SONG_CAP) else total
     }
+
+    private fun versionsIn(title: String): Set<String> {
+        val raw = " ${normalizeText(title)} ".replace(" rmx ", " remix ")
+        return VERSION_WORDS.filterTo(mutableSetOf()) { raw.contains(" $it ") }
+    }
+
+    /** How far apart two lengths are in seconds, or null when a service left one out. */
+    private fun lengthGap(a: Track, b: Track): Double? =
+        if (a.durationMs <= 0 || b.durationMs <= 0) null else abs(a.durationMs - b.durationMs) / 1000.0
 
     /** A small lift for the same album, and a penalty for a live or tour album the source is not on. */
     private fun albumScore(sourceAlbum: String?, candidateAlbum: String?): Double {
@@ -121,17 +156,15 @@ object TrackMatcher {
     private fun albumPresenceScore(candidate: Track): Double =
         if (!candidate.album.isNullOrBlank()) 0.05 else 0.0
 
-    private fun durationScore(sourceMs: Long, candidateMs: Long): Double {
-        if (sourceMs <= 0 || candidateMs <= 0) return 0.5
-        val diff = abs(sourceMs / 1000.0 - candidateMs / 1000.0)
-        return when {
+    private fun durationScore(diff: Double?): Double =
+        when {
+            diff == null -> 0.5
             diff <= CLOSE_SECONDS -> 1.0
             diff <= 8 -> 0.6
             diff <= 20 -> 0.1
             diff <= 60 -> -0.3
             else -> -1.0
         }
-    }
 
     fun splitArtists(artist: String): List<String> =
         artist.replace('\u00A0', ' ')
@@ -180,7 +213,7 @@ object TrackMatcher {
         val jaccard = intersection.toDouble() / (tokensA.size + tokensB.size - intersection)
         val compactA = a.replace(" ", "")
         val compactB = b.replace(" ", "")
-        val edit = 1.0 - levenshtein(compactA, compactB).toDouble() / max(compactA.length, compactB.length)
+        val edit = spelling(a, b)
         val containment = if (compactA.length >= 3 && compactB.length >= 3 &&
             (compactA.contains(compactB) || compactB.contains(compactA))
         ) {
@@ -189,6 +222,14 @@ object TrackMatcher {
             0.0
         }
         return maxOf(jaccard, edit, containment)
+    }
+
+    /** How alike two titles are letter by letter, spaces aside: 1 for the same, 0 for nothing. */
+    internal fun spelling(a: String, b: String): Double {
+        val compactA = a.replace(" ", "")
+        val compactB = b.replace(" ", "")
+        val longest = max(compactA.length, compactB.length)
+        return if (longest == 0) 0.0 else 1.0 - levenshtein(compactA, compactB).toDouble() / longest
     }
 
     private fun levenshtein(a: String, b: String): Int {
@@ -213,6 +254,8 @@ object TrackMatcher {
         "nightcore", "reverb", "8d", "stage", "dance practice", "practice", "performance", "fancam",
         "concert", "rehearsal", "reaction", "1 hour", "hour", "loop", "extended",
         "japanese", "korean", "english", "chinese",
+        "demo", "reprise", "interlude", "intro", "outro", "skit", "acapella", "a cappella", "unplugged", "orchestral",
+        "piano", "mashup", "medley", "bootleg", "parody", "tribute", "type beat", "bass boosted",
     )
     private val LIVE_ALBUM_WORDS = listOf("live", "tour", "concert", "unplugged", "session", "sessions")
 

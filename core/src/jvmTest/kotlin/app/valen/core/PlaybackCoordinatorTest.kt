@@ -1218,6 +1218,60 @@ class PlaybackCoordinatorTest {
     }
 
     @Test
+    fun `a new order of services never turns a search row into another version`() = runTest {
+        fun service(id: ProviderId, title: String): MusicProvider = object : MusicProvider by FakeProvider(id) {
+            override val session = MutableStateFlow<SessionState>(SessionState.Connected("u"))
+            override suspend fun search(query: String, limit: Int) = listOf(Track(id, "$id-1", title, "Taylor Swift"))
+        }
+        val coordinator = PlaybackCoordinator(
+            listOf(
+                service(ProviderId.SPOTIFY, "Love Story (Taylor’s Version)"),
+                service(ProviderId.YOUTUBE_MUSIC, "Love Story"),
+            ),
+            backgroundScope, settings(),
+        )
+        for (order in listOf(listOf(ProviderId.SPOTIFY, ProviderId.YOUTUBE_MUSIC), listOf(ProviderId.YOUTUBE_MUSIC, ProviderId.SPOTIFY))) {
+            coordinator.setPriority(order)
+            assertEquals(order, coordinator.unifiedSearch("love story").tracks.map { it.provider })
+        }
+    }
+
+    @Test
+    fun `switching service finds the song itself, or says it is not there`() = runTest {
+        val wanted = Track(ProviderId.SPOTIFY, "sp-1", "Stretch (Pt. 1)", "Kanye West", album = "Pablo", durationMs = 135_000)
+        val second = Track(ProviderId.SPOTIFY, "sp-2", "Stretch (Pt. 2)", "Kanye West", album = "Pablo", durationMs = 134_000)
+        // As YouTube Music's search answers: the other half first, and no lengths.
+        val other = Track(ProviderId.YOUTUBE_MUSIC, "yt-2", "Stretch Pt. 2", "Kanye West", album = "Pablo")
+        val same = Track(ProviderId.YOUTUBE_MUSIC, "yt-1", "Stretch Pt. 1", "Kanye West", album = "Pablo")
+        var answers = listOf(other)
+        val spotify = FakeProvider(ProviderId.SPOTIFY).also { it.connect() }
+        val ytm = object : MusicProvider by FakeProvider(ProviderId.YOUTUBE_MUSIC) {
+            val inner = FakeProvider(ProviderId.YOUTUBE_MUSIC)
+            override val player = inner.player
+            override val events = inner.events
+            override suspend fun search(query: String, limit: Int): List<Track> = answers
+            override suspend fun play(track: Track, startMs: Long) = inner.play(track, startMs)
+            override suspend fun pause() = inner.pause()
+            override suspend fun stop() = inner.stop()
+            override suspend fun setVolume(volume: Float) = inner.setVolume(volume)
+        }
+        val coordinator = PlaybackCoordinator(listOf(spotify, ytm), backgroundScope, settings())
+        coordinator.play(wanted, listOf(wanted, second))
+
+        coordinator.switchPlaybackSource(ProviderId.YOUTUBE_MUSIC)
+        assertNull(ytm.inner.played, "the other half of the song is another song")
+        assertTrue(coordinator.notice.value?.contains("Not found on YouTube Music") == true)
+
+        answers = listOf(other, same)
+        coordinator.switchPlaybackSource(ProviderId.YOUTUBE_MUSIC)
+        assertEquals("yt-1", ytm.inner.played?.id)
+        // The two halves share a recording key: the answer for one must not be given for the other.
+        coordinator.play(second, listOf(second))
+        coordinator.switchPlaybackSource(ProviderId.YOUTUBE_MUSIC)
+        assertEquals("yt-2", ytm.inner.played?.id)
+    }
+
+    @Test
     fun `playVia routes a signed-out Spotify playlist through YouTube Music`() = runTest {
         val spotify = FakeProvider(ProviderId.SPOTIFY) // SignedOut by default
         val ytm = object : MusicProvider by FakeProvider(ProviderId.YOUTUBE_MUSIC) {

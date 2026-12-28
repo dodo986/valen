@@ -223,7 +223,7 @@ class HiddenPageHost(
         activity: Context,
         signInUrl: String,
         finished: (String) -> Boolean,
-        signedIn: (String?) -> Boolean,
+        signedIn: (CookieManager) -> Boolean,
         done: (Boolean) -> Unit,
         popup: SoundCloudPopup?,
     ): WebView = loginWindow(activity).apply {
@@ -237,7 +237,7 @@ class HiddenPageHost(
                     if (reported || !finished(url)) return
                     val c = cookies()
                     // Never logged: the cookies are the account's session.
-                    val connected = signedIn(c.getCookie(origin))
+                    val connected = signedIn(c)
                     // SoundCloud can visit its callback before the opener receives the result.
                     if (popup != null && !connected) return
                     reported = true
