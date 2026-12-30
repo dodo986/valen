@@ -334,8 +334,10 @@ fun KineticText(
                 val result = layout
                 val stroke = if (underline != null && result != null) {
                     val last = result.lineCount - 1
-                    val width = result.getLineRight(last).coerceAtMost(size.width)
-                    markerStroke(text.hashCode(), width, result.getLineBaseline(last) + 9.dp.toPx(), 3.dp.toPx())
+                    val left = result.getLineLeft(last).coerceAtLeast(0f)
+                    val right = result.getLineRight(last).coerceAtMost(size.width)
+                    val width = (right - left).coerceAtLeast(0f)
+                    markerStroke(text.hashCode(), left, width, result.getLineBaseline(last) + 9.dp.toPx(), 3.dp.toPx())
                 } else {
                     null
                 }
@@ -509,10 +511,10 @@ private fun DrawScope.drawMarker(
  * thin flick back under it, a sprinkle of overspray at its start, and one drip. Seeded by the
  * words, so a title is always underlined the same way.
  */
-private fun Density.markerStroke(seed: Int, width: Float, y: Float, wobble: Float): MarkerStroke {
+private fun Density.markerStroke(seed: Int, left: Float, width: Float, y: Float, wobble: Float): MarkerStroke {
     val random = Random(seed)
-    val length = width * (0.58f + random.nextFloat() * 0.24f)
-    val start = Offset(-2.dp.toPx(), y + random.nextFloat() * wobble)
+    val length = width * (0.74f + random.nextFloat() * 0.18f)
+    val start = Offset(left - 2.dp.toPx(), y + random.nextFloat() * wobble)
     val phase = random.nextFloat() * 2f * PI.toFloat()
     val main = Path().apply {
         moveTo(start.x, start.y)

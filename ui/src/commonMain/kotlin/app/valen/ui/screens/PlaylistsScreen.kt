@@ -43,7 +43,7 @@ import app.valen.ui.menu.MenuOrigin
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import kotlinx.coroutines.delay
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Radio
 import app.valen.ui.components.ScrollPage
 import app.valen.ui.components.PageScrollbar
 import app.valen.ui.components.pageScrollbar
@@ -308,7 +308,7 @@ private fun PlaylistList(
     val actions: @Composable () -> Unit = {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
             PrimaryButton(label = "New playlist", icon = Icons.Rounded.Add, onClick = { creating = true }, enabled = !creating, small = true)
-            QuietButton(label = "New mix", icon = Icons.Rounded.AutoAwesome, onClick = onMix, small = true)
+            QuietButton(label = "New mix", icon = Icons.Rounded.Radio, onClick = onMix, small = true)
             QuietButton(label = "Import", onClick = onImport, small = true)
         }
     }
@@ -1071,7 +1071,7 @@ private fun PlaylistDetail(
                                 var remaking by remember(playlist.id) { mutableStateOf(false) }
                                 QuietButton(
                                     label = if (remaking) "Making…" else "Make again",
-                                    icon = Icons.Rounded.AutoAwesome,
+                                    icon = Icons.Rounded.Refresh,
                                     enabled = !remaking,
                                     onClick = {
                                         remaking = true

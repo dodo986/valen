@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.nav
 
+import app.valen.ui.theme.Layout
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -882,7 +884,7 @@ internal fun MinimalStagePill(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(Layout.hitTarget)
                                     .pressScale(crateSource)
                                     .tap(onClick = { expanded = false; onOpenCrate() }, shape = CircleShape, rest = Color.Transparent, source = crateSource)
                                     .semantics { contentDescription = "Open quick lists" },
@@ -896,17 +898,18 @@ internal fun MinimalStagePill(
                                 expanded = false
                                 model.onNavigate(Route.Settings)
                             },
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(Layout.hitTarget),
                         )
+                        val closeSource = rememberInteraction()
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable { expanded = false }
+                                .size(Layout.hitTarget)
+                                .pressScale(closeSource)
+                                .tap(onClick = { expanded = false }, shape = CircleShape, rest = Color.Transparent, source = closeSource)
                                 .semantics { contentDescription = "Collapse navigation" },
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = ValenColors.Text3, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = ValenColors.Text2, modifier = Modifier.size(16.dp))
                         }
                     }
                 }

@@ -38,7 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
@@ -589,9 +589,9 @@ private fun Beta5OverviewPage(
             )
         } else {
             Beta5Highlight(
-                icon = Icons.Rounded.AutoAwesome,
+                icon = Icons.Rounded.Speed,
                 title = "Faster Android & haptics",
-                body = "Background SmartMixer builds, tactile haptics across controls, and zero jank frosted chrome on phones.",
+                body = "Background SmartMixer builds, tactile haptics across controls, and smoother frosted chrome on phones.",
                 target = ShowcasePage.Listening,
             )
         },
@@ -637,29 +637,6 @@ private fun Beta5OverviewPage(
                     }
                 }
             }
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.step2),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(Radii.rowShape)
-                .background(ValenColors.Primary.copy(alpha = 0.08f))
-                .border(1.dp, ValenColors.Primary.copy(alpha = 0.20f), Radii.rowShape)
-                .padding(horizontal = Space.step4, vertical = Space.step3),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.AutoAwesome,
-                contentDescription = null,
-                tint = ValenColors.Primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = "Tap any card or chapter above to preview and configure new features live. Everything stays editable in Settings.",
-                style = MaterialTheme.typography.bodySmall,
-                color = ValenColors.Text,
-            )
         }
     }
 }

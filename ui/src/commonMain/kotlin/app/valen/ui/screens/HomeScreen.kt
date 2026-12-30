@@ -266,7 +266,7 @@ fun HomeScreen(
         dailyMixes.firstOrNull { it.kind == app.valen.core.HomeMixKind.TimeOfDay } ?: dailyMixes.firstOrNull()
     }
     val quickItems = remember(saved, accountRefs, log, dailyMixes, artists, feed.artistArtwork) {
-        HomeEngine.quickAccess(
+        val raw = HomeEngine.quickAccess(
             saved = saved,
             accountRefs = accountRefs,
             log = log,
@@ -275,6 +275,9 @@ fun HomeScreen(
             artistArtwork = feed.artistArtwork,
             limit = 8,
         )
+        // Avoid repeating Daily Mix tiles in Quick Access when Made for you already shows them below.
+        val nonMix = raw.filterNot { it is QuickAccessItem.Mix }
+        if (nonMix.size >= 2) nonMix else raw
     }
 
     fun playPlaylist(playlist: Playlist) {

@@ -512,16 +512,17 @@ internal fun QuickListsPopout(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = if (mp >= 0.05f) {
-                                            Modifier.clickable(interactionSource = rememberInteraction(), indication = null) {
-                                                runCatching { filterFocus.requestFocus() }
-                                            }
+                                            Modifier.tap(
+                                                onClick = { runCatching { filterFocus.requestFocus() } },
+                                                shape = CircleShape,
+                                            )
                                         } else {
                                             Modifier
                                         },
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Search,
-                                            contentDescription = null,
+                                            contentDescription = if (mp >= 0.05f) "Filter playlists" else null,
                                             tint = searchTint,
                                             modifier = Modifier.size(if (mp < 0.05f) 18.dp else 17.dp),
                                         )

@@ -545,25 +545,23 @@ private fun PipLyricRow(
 
 @Composable
 private fun PipUntimedLyrics(lyrics: Lyrics) {
-    val scroll = rememberScrollState()
-    Column(
+    androidx.compose.foundation.lazy.LazyColumn(
         verticalArrangement = Arrangement.spacedBy(Space.step3),
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(horizontal = Space.step4, vertical = Space.step3),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = Space.step4,
+            end = Space.step4,
+            top = Space.step3,
+            bottom = Space.step6,
+        ),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        lyrics.lines.forEach { line ->
+        items(lyrics.lines.size, key = { i -> "pip_untimed_$i" }) { i ->
             Text(
-                text = line.text,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                ),
+                text = lyrics.lines[i].text,
+                style = MaterialTheme.typography.titleMedium,
                 color = Color.White.copy(alpha = 0.88f),
             )
         }
-        Spacer(Modifier.height(Space.step5))
     }
 }
 

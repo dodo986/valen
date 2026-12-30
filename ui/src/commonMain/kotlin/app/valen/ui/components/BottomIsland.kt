@@ -5,27 +5,29 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -186,8 +188,11 @@ fun BottomIsland(
                 }
             },
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            val playerZoneHeight = Layout.islandPlayerHeight + Layout.islandSeamHeight
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(if (track != null) ValenColors.Background.copy(alpha = 0.24f) else Color.Transparent),
+        ) {
             val zoneVisible by remember(shown != null) { derivedStateOf { shown != null && expand.value > 0.005f } }
             if (shown != null && zoneVisible) {
                 Box(
@@ -196,17 +201,17 @@ fun BottomIsland(
                         .fillMaxWidth()
                         .layout { measurable, constraints ->
                             val e = expand.value.coerceAtLeast(0f)
-                            val h = (playerZoneHeight.toPx() * e).roundToInt().coerceAtLeast(0)
-                            val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                            val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
+                            val h = (placeable.height * e).roundToInt().coerceAtLeast(0)
                             layout(placeable.width, h) { placeable.place(0, 0) }
                         }
                         .clipToBounds(),
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .requiredHeight(playerZoneHeight),
-                    ) {
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(if (track != null) ValenColors.Background.copy(alpha = 0.24f) else Color.Transparent),
+        ) {
                         IslandPlayerRow(
                             track = shown,
                             detail = detailOverride ?: shown.artist,
@@ -231,7 +236,7 @@ fun BottomIsland(
                                 val e = expand.value.coerceAtLeast(0f)
                                 val clamped = e.coerceIn(0f, 1f)
                                 alpha = ((e - 0.28f) / 0.57f).coerceIn(0f, 1f)
-                                translationY = (1f - clamped) * 10.dp.toPx()
+                                translationY = (1f - clamped) * 8.dp.toPx()
                             },
                         )
                         IslandSeam(
@@ -283,16 +288,20 @@ private fun IslandPlayerRow(
     }
 
     val pullLipReady by remember(pullCommitPx) { derivedStateOf { pullUpPx.value >= pullCommitPx } }
-    val pullLipColor by animateColorAsState(
-        targetValue = if (pullLipReady) ValenColors.Primary else ValenColors.GlassSpecular.copy(alpha = 0.28f),
+    val pullProgress by remember(pullCommitPx) {
+        derivedStateOf { (pullUpPx.value / pullCommitPx.coerceAtLeast(1f)).coerceIn(0f, 1f) }
+    }
+    val pullCueColor by animateColorAsState(
+        targetValue = if (pullLipReady) ValenColors.Primary else ValenColors.Text2,
         animationSpec = Motion.press(),
-        label = "pullLipColor",
+        label = "pullCueColor",
     )
 
     Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
-            .height(Layout.islandPlayerHeight)
+            .heightIn(min = Layout.islandPlayerHeight)
             .clipToBounds()
             .flightDoor(flights)
             .onSizeChanged { swipe.width = it.width.toFloat() }
@@ -366,15 +375,22 @@ private fun IslandPlayerRow(
                 }
             },
     ) {
-        // Subtle specular pull-up lip centered at the top rim of the glass island.
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 4.dp)
-                .width(if (pullLipReady) 34.dp else 26.dp)
-                .height(2.5.dp)
-                .background(pullLipColor, Radii.pillShape),
-        )
+        // State-driven pull-up cue: appears only while the user drags upward to open the stage.
+        if (pullProgress > 0.08f) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = null,
+                tint = pullCueColor,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 1.dp)
+                    .size(16.dp)
+                    .graphicsLayer {
+                        alpha = ((pullProgress - 0.08f) / 0.45f).coerceIn(0f, 1f)
+                        translationY = (1f - pullProgress) * 4.dp.toPx()
+                    },
+            )
+        }
 
         val peekDir by remember(canSkipNext, canSkipPrevious) {
             derivedStateOf {
@@ -421,17 +437,20 @@ private fun IslandPlayerRow(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(start = Space.step4, end = Space.step2),
+                .fillMaxWidth()
+                .padding(start = Space.step3, end = Space.step1, top = Space.step2, bottom = Space.step2),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
+                    .heightIn(min = Layout.hitTarget)
                     .graphicsLayer {
                         translationX = swipe.offset.value
                         alpha = 1f - 0.85f * swipe.reach(swipe.width * 0.6f)
+                    }
+                    .semantics {
+                        contentDescription = "Open Now Playing: ${track.title} by $detail"
                     }
                     .tap(
                         onClick = onOpen,
@@ -443,20 +462,13 @@ private fun IslandPlayerRow(
                     )
                     .padding(end = Space.step1),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(Radii.coverShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), Radii.coverShape),
-                ) {
-                    PlayerCover(url = track.artworkUrl, size = 40.dp, playing = isPlaying)
-                }
+                PlayerCover(url = track.artworkUrl, size = 38.dp, playing = isPlaying)
                 SongLines(
                     track = track,
                     detail = detail,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = Space.step3),
+                        .padding(start = Space.step2),
                 )
             }
             Row(
@@ -466,14 +478,43 @@ private fun IslandPlayerRow(
                 },
             ) {
                 androidx.compose.runtime.key(track.key) {
-                    LiquidHeart(liked = liked, onToggle = onToggleLike, iconSize = 20.dp)
+                    LiquidHeart(liked = liked, onToggle = onToggleLike, iconSize = 19.dp)
                 }
                 if (isBuffering) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(Layout.hitTarget)) {
                         LiquidWait(modifier = Modifier.size(20.dp))
                     }
                 } else {
-                    PlayToggle(isPlaying = isPlaying, onToggle = onToggle, iconSize = 28.dp, size = Layout.hitTarget)
+                    val playSource = rememberInteraction()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(Layout.hitTarget)
+                            .pressScale(playSource)
+                            .tap(
+                                onClick = {
+                                    haptics.play(HapticCue.GlassTap)
+                                    onToggle()
+                                },
+                                shape = CircleShape,
+                                source = playSource,
+                            ),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(ValenColors.Primary),
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = ValenColors.OnPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
                 SkipTap(
                     icon = Icons.Rounded.SkipNext,
@@ -481,7 +522,8 @@ private fun IslandPlayerRow(
                     onClick = onNext,
                     forward = true,
                     enabled = canSkipNext,
-                    iconSize = 24.dp,
+                    tint = ValenColors.Text2,
+                    iconSize = 22.dp,
                     size = Layout.hitTarget,
                 )
             }

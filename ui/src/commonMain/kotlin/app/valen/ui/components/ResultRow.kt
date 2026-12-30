@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -99,7 +99,7 @@ fun ResultRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(Layout.rowHeight)
+            .heightIn(min = Layout.rowHeight)
             .onPlaced { rowAt[0] = it }
             .then(if (menu != null) Modifier.songMenuOnRightClick(track, menu) else Modifier)
             .tap(
@@ -113,7 +113,7 @@ fun ResultRow(
                 },
                 onIntent = LocalWarm.current.let { warm -> { warm(track) } },
             )
-            .padding(start = Space.step2),
+            .padding(start = Space.step2, top = Space.step2, bottom = Space.step2),
     ) {
         StatefulCover(
             url = track.artworkUrl,

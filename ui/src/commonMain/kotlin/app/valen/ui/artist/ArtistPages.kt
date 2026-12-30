@@ -38,7 +38,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -397,7 +397,7 @@ private fun ArtistHero(
                     onClick = onShuffle,
                 )
                 HeroGlassAction(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = Icons.Rounded.Radio,
                     label = if (mixing) "Making mix" else "Mix",
                     enabled = !mixing,
                     loading = mixing,

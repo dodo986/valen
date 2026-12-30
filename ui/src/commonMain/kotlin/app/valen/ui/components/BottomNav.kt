@@ -1,28 +1,32 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected as semanticsSelected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,7 +78,7 @@ fun BottomNav(
 ) {
     GlassSurface(
         shape = Radii.pillShape,
-        modifier = modifier.height(Layout.bottomNavHeight),
+        modifier = modifier.heightIn(min = Layout.bottomNavHeight),
     ) {
         BottomNavRow(current = current, onNavigate = onNavigate, onRetap = onRetap)
     }
@@ -172,11 +176,11 @@ internal fun BottomNavRow(
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier
             .fillMaxWidth()
-            .height(Layout.bottomNavHeight)
-            .padding(Space.step2)
+            .heightIn(min = Layout.bottomNavHeight)
+            .padding(horizontal = Space.step2, vertical = 6.dp)
             .pointerInput(items, current) {
                 var activeIndex = selected
                 detectHorizontalDragGestures(
@@ -245,14 +249,16 @@ internal fun BottomNavRow(
                     }
                 },
                 // In the row's own coordinates, which are the ones its droplet is drawn in.
-                modifier = Modifier.onPlaced {
-                    val rect = it.boundsInParent()
-                    val prev = bounds[index]
-                    if (prev == null || abs(prev.left - rect.left) >= 1f || abs(prev.right - rect.right) >= 1f) {
-                        bounds[index] = rect
-                        if (index == selected) boundsVersion++
-                    }
-                },
+                modifier = Modifier
+                    .weight(1f)
+                    .onPlaced {
+                        val rect = it.boundsInParent()
+                        val prev = bounds[index]
+                        if (prev == null || abs(prev.left - rect.left) >= 1f || abs(prev.right - rect.right) >= 1f) {
+                            bounds[index] = rect
+                            if (index == selected) boundsVersion++
+                        }
+                    },
             )
         }
     }
@@ -285,12 +291,16 @@ private fun BottomNavItem(
         }
     }
     val source = rememberInteraction()
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    val shortLabel = if (route == Route.NowPlaying) "Playing" else route.label
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .fillMaxHeight()
-            .widthIn(min = 52.dp)
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = route.label
+                semanticsSelected = selected
+            }
             .pressScale(source)
             .tap(
                 onClick = onClick,
@@ -299,32 +309,39 @@ private fun BottomNavItem(
                 role = Role.Tab,
                 source = source,
             )
-            .padding(horizontal = Space.step3),
+            .padding(horizontal = Space.step1, vertical = Space.step2),
     ) {
         Icon(
             imageVector = route.icon,
-            contentDescription = if (selected) null else route.label,
+            contentDescription = null,
             tint = ink,
             modifier = Modifier
-                .size(24.dp)
+                .size(21.dp)
                 .graphicsLayer {
                     val s = iconPop.value
                     scaleX = s
                     scaleY = s
                 },
         )
-        AnimatedVisibility(
-            visible = selected,
-            enter = if (reduced) fadeIn(Motion.fade()) else expandHorizontally(Motion.chrome()) + fadeIn(Motion.standard()),
-            exit = if (reduced) fadeOut(Motion.fade()) else shrinkHorizontally(Motion.chrome()) + fadeOut(Motion.exit()),
-        ) {
-            Text(
-                text = route.label,
-                style = MaterialTheme.typography.labelLarge,
-                color = ValenColors.OnContainer,
-                maxLines = 1,
-                modifier = Modifier.padding(start = Space.step2),
-            )
-        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = shortLabel,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Box(
+            modifier = Modifier
+                .width(14.dp)
+                .height(2.dp)
+                .background(
+                    color = if (selected) ValenColors.Primary else Color.Transparent,
+                    shape = Radii.pillShape,
+                ),
+        )
     }
 }

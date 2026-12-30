@@ -39,8 +39,8 @@ object ValenColors {
     val OnContainer: Color get() = scheme.onContainer
 
     val Text = Color(0xFFFFFFFF)
-    val Text2 = Color(0x9EFFFFFF)
-    val Text3 = Color(0x61FFFFFF)
+    val Text2 = Color(0xB5FFFFFF)
+    val Text3 = Color(0x85FFFFFF)
 
     /** Ink on a white control (the primary button, a selected chip). */
     val OnLight = Color(0xFF000000)

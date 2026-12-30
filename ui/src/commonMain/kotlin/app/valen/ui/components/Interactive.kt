@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -267,6 +268,7 @@ private class ValenTapIndicationNode(
     private var hoverIntentJob: Job? = null
     private var alphaAnim: Animatable<Float, *>? = null
     private var overlayAlpha = 0f
+    private var focused = false
     private var pressOrigin: Offset = Offset.Unspecified
     private var pressWeight = 0f
 
@@ -311,8 +313,20 @@ private class ValenTapIndicationNode(
                             if (hovers == 0) hoverIntentJob?.cancel()
                         }
                     }
-                    is FocusInteraction.Focus -> focuses++
-                    is FocusInteraction.Unfocus -> focuses = (focuses - 1).coerceAtLeast(0)
+                    is FocusInteraction.Focus -> {
+                        focuses++
+                        if (!focused) {
+                            focused = true
+                            invalidateDraw()
+                        }
+                    }
+                    is FocusInteraction.Unfocus -> {
+                        focuses = (focuses - 1).coerceAtLeast(0)
+                        if (focuses == 0 && focused) {
+                            focused = false
+                            invalidateDraw()
+                        }
+                    }
                     else -> return@collect
                 }
                 if (!enabled) return@collect
@@ -334,6 +348,7 @@ private class ValenTapIndicationNode(
         hoverIntentJob?.cancel()
         hoverIntentJob = null
         overlayAlpha = 0f
+        focused = false
     }
 
     private fun animateAlpha(target: Float) {
@@ -356,6 +371,19 @@ private class ValenTapIndicationNode(
 
     override fun ContentDrawScope.draw() {
         val a = overlayAlpha.coerceIn(0f, 1f)
+        val drawFocusRing = enabled && focused
+        var outline: Outline? = null
+        if ((a > 0.001f || drawFocusRing) && shape !== RectangleShape) {
+            outline = if (cachedSize == size && cachedDirection == layoutDirection && cachedOutline != null) {
+                cachedOutline!!
+            } else {
+                shape.createOutline(size, layoutDirection, this).also {
+                    cachedSize = size
+                    cachedDirection = layoutDirection
+                    cachedOutline = it
+                }
+            }
+        }
         if (a > 0.001f) {
             val localized = pressWeight > 0f && pressOrigin != Offset.Unspecified && size.minDimension >= 40.dp.toPx()
             val brush = if (localized) {
@@ -373,19 +401,20 @@ private class ValenTapIndicationNode(
             if (shape === RectangleShape) {
                 if (brush != null) drawRect(brush) else drawRect(fill)
             } else {
-                val outline = if (cachedSize == size && cachedDirection == layoutDirection && cachedOutline != null) {
-                    cachedOutline!!
-                } else {
-                    shape.createOutline(size, layoutDirection, this).also {
-                        cachedSize = size
-                        cachedDirection = layoutDirection
-                        cachedOutline = it
-                    }
-                }
-                if (brush != null) drawOutline(outline, brush) else drawOutline(outline, fill)
+                val shapeOutline = outline!!
+                if (brush != null) drawOutline(shapeOutline, brush) else drawOutline(shapeOutline, fill)
             }
         }
         drawContent()
+        if (drawFocusRing) {
+            val stroke = Stroke(width = 2.dp.toPx())
+            val ringColor = ValenColors.Primary
+            if (shape === RectangleShape) {
+                drawRect(color = ringColor, style = stroke)
+            } else {
+                drawOutline(outline = outline!!, color = ringColor, style = stroke)
+            }
+        }
     }
 }
 

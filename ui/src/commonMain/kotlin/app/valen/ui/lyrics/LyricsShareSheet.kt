@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.ui.lyrics
 
+import app.valen.ui.components.tap
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1357,27 +1359,29 @@ private fun StudioControls(
             }
             if (indexedLines.isEmpty()) {
                 Text(
-                    "No synced lines found yet — the poster will feature the title and taped cover.",
+                    "No synced lines found yet. The poster will feature the title and taped cover.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ValenColors.Text3,
                 )
             } else {
-                Column(
+                androidx.compose.foundation.lazy.LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 200.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .heightIn(max = 200.dp),
                 ) {
-                    indexedLines.forEach { (idx, line) ->
+                    items(indexedLines.size, key = { i -> "poster_line_${indexedLines[i].first}" }) { i ->
+                        val (idx, line) = indexedLines[i]
                         val chosen = idx in selectedIndices
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(Radii.rowShape)
-                                .background(if (chosen) Color.White.copy(alpha = 0.09f) else Color.Transparent)
-                                .clickable { onToggleLine(idx) }
+                                .tap(
+                                    onClick = { onToggleLine(idx) },
+                                    shape = Radii.rowShape,
+                                    rest = if (chosen) Color.White.copy(alpha = 0.09f) else Color.Transparent,
+                                )
                                 .padding(horizontal = Space.step2, vertical = Space.step2),
                         ) {
                             Box(

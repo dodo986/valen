@@ -637,14 +637,7 @@ private fun StreetPosterPipBody(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(posterSide)
-                            .graphicsLayer { rotationZ = tilt }
-                            .shadow(
-                                elevation = 20.dp,
-                                shape = RoundedCornerShape(6.dp),
-                                clip = false,
-                                ambientColor = accent.copy(alpha = 0.42f),
-                                spotColor = Color.Black.copy(alpha = 0.85f),
-                            ),
+                            .graphicsLayer { rotationZ = tilt },
                     ) {
                         Posters(
                             item = track,
@@ -828,13 +821,11 @@ private fun VinylDeckPipBody(
                                 )
                             }
                             Text(
-                                text = if (isPlaying) "33⅓ RPM" else "HOLD",
+                                text = if (isPlaying) "33⅓ rpm" else "Paused",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    letterSpacing = 0.08.em,
                                     fontWeight = FontWeight.SemiBold,
                                 ),
-                                color = if (isPlaying) accent else Color.White.copy(alpha = 0.5f),
+                                color = if (isPlaying) accent else Color.White.copy(alpha = 0.62f),
                             )
                         }
                         if (config.showTime) {
@@ -1053,11 +1044,9 @@ private fun StreamHudPipBody(
                         ) {
                             PulsingDot(playing = isPlaying, accent = accent, timeState = pulseTime)
                             Text(
-                                text = if (isPlaying) "NOW PLAYING" else "PAUSED",
+                                text = if (isPlaying) "Now playing" else "Paused",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.1.em,
+                                    fontWeight = FontWeight.SemiBold,
                                 ),
                                 color = Color.White,
                             )
@@ -1094,13 +1083,12 @@ private fun StreamHudPipBody(
                         Box(
                             modifier = Modifier
                                 .size(artSide)
-                                .shadow(14.dp, RoundedCornerShape(14.dp), spotColor = accent.copy(alpha = 0.45f))
-                                .clip(RoundedCornerShape(14.dp))
-                                .border(1.5.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
+                                .clip(Radii.coverShape)
+                                .border(1.dp, ValenColors.GlassEdge, Radii.coverShape),
                         ) {
                             Artwork(
                                 url = track.artworkUrl,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = Radii.coverShape,
                                 contentDescription = track.title,
                                 measure = true,
                                 animate = true,

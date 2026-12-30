@@ -367,6 +367,8 @@ private fun WideHeroBody(
                 hovered = cardHovered,
                 compact = false,
             )
+            Spacer(Modifier.height(Space.step2))
+            HeroMetaLine(stats = stats)
             Spacer(Modifier.height(if (rail) Space.step5 else Space.step6))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -378,15 +380,6 @@ private fun WideHeroBody(
                     size = if (rail) 50.dp else 56.dp,
                 )
                 QuietButton(label = "Open player", small = rail, onClick = onOpen)
-            }
-        }
-
-        Column(
-            verticalArrangement = Arrangement.spacedBy(if (rail) Space.step3 else Space.step4),
-            modifier = Modifier.padding(end = if (rail) Space.step5 else Space.step8),
-        ) {
-            stats.forEach { stat ->
-                HeroStatBlock(stat = stat, compact = rail)
             }
         }
 
@@ -422,16 +415,7 @@ private fun CompactHeroBody(
             .fillMaxWidth()
             .padding(Space.step5),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Box(Modifier.weight(1f)) {
-                HeroSourceLine(track = track, isPlaying = isPlaying, compact = true)
-            }
-            Spacer(Modifier.width(Space.step2))
-            QuietButton(label = "Open player", small = true, onClick = onOpen)
-        }
+        HeroSourceLine(track = track, isPlaying = isPlaying, compact = true)
         Spacer(Modifier.height(Space.step3))
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -442,31 +426,15 @@ private fun CompactHeroBody(
                 track = track,
                 isPlaying = isPlaying,
                 durationMs = durationMs,
-                coverSize = 136.dp,
-                ringPad = 20.dp,
+                coverSize = 104.dp,
+                ringPad = 14.dp,
                 compact = true,
                 onOpen = onOpen,
                 onLongClick = onLongClick,
             )
-            Spacer(Modifier.width(Space.step5))
+            Spacer(Modifier.width(Space.step4))
             Column(
-                verticalArrangement = Arrangement.spacedBy(Space.step3),
                 modifier = Modifier.weight(1f),
-            ) {
-                stats.forEach { stat ->
-                    HeroStatBlock(stat = stat, compact = true)
-                }
-            }
-        }
-        Spacer(Modifier.height(Space.step4))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = Space.step3),
             ) {
                 KineticText(
                     text = track.title,
@@ -482,14 +450,46 @@ private fun CompactHeroBody(
                     hovered = false,
                     compact = true,
                 )
+                Spacer(Modifier.height(Space.step2))
+                HeroMetaLine(stats = stats.take(2))
             }
+        }
+        Spacer(Modifier.height(Space.step4))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.step3),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             HeroPlayButton(
                 isPlaying = isPlaying,
                 onToggle = onToggle,
-                size = 56.dp,
+                size = 48.dp,
             )
+            QuietButton(label = "Open player", small = true, onClick = onOpen)
         }
     }
+}
+
+@Composable
+private fun HeroMetaLine(stats: List<HeroStat>, modifier: Modifier = Modifier) {
+    val line = remember(stats) {
+        stats.joinToString("  ·  ") { stat ->
+            when (stat.label) {
+                "Queue" -> "Queue ${stat.value}"
+                "Duration", "Length" -> stat.value
+                "Source" -> stat.value
+                else -> "${stat.value} ${stat.label.lowercase()}"
+            }
+        }
+    }
+    Text(
+        text = line,
+        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+        color = ValenColors.Text2,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -879,6 +879,7 @@ private fun CircularGraffitiArtwork(
                 }
                 .background(ValenColors.Background.copy(alpha = 0.35f), CircleShape)
                 .border(1.dp, ValenColors.GlassEdge, CircleShape)
+                .semantics { contentDescription = "Open Now Playing for ${track.title}" }
                 .tap(onClick = onOpen, onLongClick = onLongClick, shape = CircleShape, source = coverSource),
         ) {
             Artwork(

@@ -9,10 +9,11 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Link
@@ -27,6 +28,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import app.valen.ui.theme.Motion
@@ -50,6 +53,8 @@ fun LinkField(
     /** The glyph at the start: a link by default (a key for an id, say). */
     icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Rounded.Link,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val source = rememberInteraction()
     val focused by source.collectIsFocusedAsState()
     val edge by animateColorAsState(
@@ -61,12 +66,12 @@ fun LinkField(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .typing()
             .clip(Radii.pillShape)
             .background(ValenColors.Fill)
             .border(1.dp, edge, Radii.pillShape)
-            .padding(start = Space.step5, end = Space.step5),
+            .padding(horizontal = Space.step5, vertical = Space.step2),
     ) {
         Icon(
             imageVector = icon,
@@ -98,6 +103,12 @@ fun LinkField(
                 ),
                 cursorBrush = SolidColor(ValenColors.Text),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    },
+                ),
                 interactionSource = source,
                 modifier = Modifier
                     .fillMaxWidth()

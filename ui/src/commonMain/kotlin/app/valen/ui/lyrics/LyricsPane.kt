@@ -1209,34 +1209,38 @@ private val BLOCKS = listOf(0.78f, 0.62f, 0.88f, 0.5f, 0.7f, 0.58f)
 /** Words with no timing: a page to read, scrolled by hand. */
 @Composable
 private fun UntimedLyrics(lyrics: Lyrics, compact: Boolean) {
-    val scrollState = rememberScrollState()
-    Column(
-        Modifier
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    androidx.compose.foundation.lazy.LazyColumn(
+        state = listState,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(top = Space.step4, bottom = Space.step16),
+        verticalArrangement = Arrangement.spacedBy(Space.step2),
+        modifier = Modifier
             .fillMaxSize()
             .fadeEdges(top = 0.04f, bottom = 0.16f)
-            .touchDragScroll(scrollState, Orientation.Vertical)
-            .verticalScroll(scrollState)
-            .padding(top = Space.step4, bottom = Space.step16),
+            .touchDragScroll(listState, Orientation.Vertical),
     ) {
-        Text(
-            text = "These words are not timed to the song.",
-            style = MaterialTheme.typography.bodySmall,
-            color = ValenColors.Text3,
-        )
-        Spacer(Modifier.height(Space.step4))
-        lyrics.lines.forEach { line ->
+        item(key = "untimed_note") {
             Text(
-                text = line.text,
+                text = "These words are not timed to the song.",
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text3,
+                modifier = Modifier.padding(bottom = Space.step2),
+            )
+        }
+        items(lyrics.lines.size, key = { i -> "untimed_$i" }) { i ->
+            Text(
+                text = lyrics.lines[i].text,
                 style = if (compact) LyricType.plain.copy(fontSize = LyricType.backing.fontSize) else LyricType.plain,
                 color = ValenColors.Text,
             )
-            Spacer(Modifier.height(Space.step2))
         }
-        LyricsCredit(
-            source = lyrics.source,
-            url = lyrics.sourceUrl,
-            modifier = Modifier.padding(top = Space.step4),
-        )
+        item(key = "untimed_credit") {
+            LyricsCredit(
+                source = lyrics.source,
+                url = lyrics.sourceUrl,
+                modifier = Modifier.padding(top = Space.step4),
+            )
+        }
     }
 }
 

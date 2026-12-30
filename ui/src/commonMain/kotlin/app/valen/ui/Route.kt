@@ -6,11 +6,11 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AddLink
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
@@ -47,7 +47,7 @@ enum class Route(val label: String) {
             Import -> Icons.Rounded.AddLink
             Settings -> Icons.Rounded.Settings
             Profile -> Icons.Rounded.AccountCircle
-            Mix -> Icons.Rounded.AutoAwesome
+            Mix -> Icons.Rounded.Radio
             About -> Icons.Rounded.Info
             Sound -> Icons.Rounded.GraphicEq
             Artist -> Icons.Rounded.Person

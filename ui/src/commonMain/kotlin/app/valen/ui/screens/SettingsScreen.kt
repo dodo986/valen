@@ -55,7 +55,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
@@ -280,7 +281,7 @@ private val SettingsSearchIndex = listOf(
     SettingsSearchEntry("Lyrics & Pen marks", SettingsPart.Playback, "lyrics stage pen marks moving words sparse standard frequent", section = "Lyrics"),
     SettingsSearchEntry("Translate lyrics language", SettingsPart.Playback, "translate translation language code", section = "Lyrics"),
     SettingsSearchEntry("Crossfade & DJ Crossmix", SettingsPart.Customizability, "crossfade crossmix overlap gapless transition auto manual"),
-    SettingsSearchEntry("Color presets & Cover colour", SettingsPart.Customizability, "colour color pink preset accent palette theme", section = "Color presets"),
+    SettingsSearchEntry("Colour presets & Cover colour", SettingsPart.Customizability, "colour color pink preset accent palette theme", section = "Colour presets"),
     SettingsSearchEntry("Now Playing layout & Music videos", SettingsPart.Customizability, "now playing stage immersive classic room crt tv vhs music video"),
     SettingsSearchEntry("Navigation bar & layout", SettingsPart.Customizability, "navigation sidebar topbar top bar dock rail studio frame auto hide peek crate quick search"),
     SettingsSearchEntry("Motion speed & Element blur", SettingsPart.Customizability, "motion speed animation blur glass performance", section = "Motion & blur"),
@@ -1217,7 +1218,7 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
 
 private enum class CustomizabilitySub(val title: String) {
     Crossfade("Crossfade"),
-    Color("Color"),
+    Color("Colour"),
     NowPlaying("Now Playing"),
     Navigation("Navigation"),
 }
@@ -1265,7 +1266,7 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
                 modifier = Modifier.arrive(2),
             )
             CustomizabilitySubCard(
-                title = "Color",
+                title = "Colour",
                 summary = colorSummary,
                 icon = Icons.Rounded.Palette,
                 badgeTint = if (settings.coverColour) ValenColors.Primary else androidx.compose.ui.graphics.Color(settings.colorPreset.seedHex),
@@ -1275,7 +1276,7 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
             CustomizabilitySubCard(
                 title = "Now Playing",
                 summary = npSummary,
-                icon = Icons.Rounded.AutoAwesome,
+                icon = Icons.Rounded.Album,
                 badgeTint = ValenColors.Primary,
                 onClick = { subName = CustomizabilitySub.NowPlaying.name },
                 modifier = Modifier.arrive(4),
@@ -1423,7 +1424,7 @@ private fun ColorSubcategory(coordinator: PlaybackCoordinator) {
         options = listOf(false, true),
         selected = settings.coverColour,
         onSelect = { coordinator.setCoverColour(it) },
-        label = { if (it) "From the cover" else "Preset color" },
+        label = { if (it) "From the cover" else "Preset colour" },
         modifier = Modifier.arrive(2),
     )
 
@@ -1434,7 +1435,7 @@ private fun ColorSubcategory(coordinator: PlaybackCoordinator) {
     ) {
         Column {
             Spacer(Modifier.height(Space.step5))
-            SectionHeader(title = "Color presets")
+            SectionHeader(title = "Colour presets")
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(Space.step2),
                 verticalArrangement = Arrangement.spacedBy(Space.step2),
@@ -1793,7 +1794,7 @@ private fun AboutPart(
     val whatsNew = app.valen.ui.update.LocalWhatsNew.current
     Row(horizontalArrangement = Arrangement.spacedBy(Space.step2), modifier = Modifier.arrive(2)) {
         QuietButton(label = "Who made Valen", icon = Icons.Rounded.Info, onClick = onAbout)
-        QuietButton(label = "What's new", icon = Icons.Rounded.AutoAwesome, onClick = whatsNew::show)
+        QuietButton(label = "What's new", icon = Icons.Rounded.NewReleases, onClick = whatsNew::show)
     }
 
     coordinator.updates?.let { updates ->

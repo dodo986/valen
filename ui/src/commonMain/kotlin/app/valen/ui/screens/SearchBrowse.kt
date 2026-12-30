@@ -33,12 +33,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -145,6 +145,7 @@ data class CategoryBrowseData(
     val loading: Boolean = false,
     /** What it was asked with (the services and their order); another one makes it stale. */
     val asked: Any? = null,
+    val error: String? = null,
 )
 
 /**
@@ -680,6 +681,7 @@ fun SearchCategoryView(
     onEnqueue: (Track) -> Unit,
     onOpenPlaylist: (ServicePlaylist) -> Unit,
     modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
 ) {
     val compact = LocalChrome.current.compact
     val baseSurface = ValenColors.Surface
@@ -772,9 +774,18 @@ fun SearchCategoryView(
         when {
             data.loading && data.tracks.isEmpty() -> SkeletonRows(count = 6)
 
+            data.error != null && data.tracks.isEmpty() && data.playlists.isEmpty() -> EmptyState(
+                title = "Couldn't load ${category.title}",
+                body = data.error,
+                actionLabel = if (onRetry != null) "Try again" else null,
+                onAction = onRetry,
+            )
+
             data.tracks.isEmpty() && data.playlists.isEmpty() -> EmptyState(
                 title = "Nothing loaded for ${category.title}",
                 body = "Try playing a mix or searching a different term.",
+                actionLabel = if (onRetry != null) "Try again" else null,
+                onAction = onRetry,
             )
 
             else -> {
@@ -939,7 +950,7 @@ fun searchCategoryIcon(key: String): ImageVector = when (key) {
     "graphic_eq" -> Icons.Rounded.GraphicEq
     "blur_on" -> Icons.Rounded.BlurOn
     "album" -> Icons.Rounded.Album
-    "auto_awesome" -> Icons.Rounded.AutoAwesome
+    "auto_awesome" -> Icons.Rounded.Explore
     "music_note" -> Icons.Rounded.MusicNote
     "piano" -> Icons.Rounded.Piano
     "whatshot" -> Icons.Rounded.Whatshot

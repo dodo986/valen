@@ -24,7 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -429,7 +430,7 @@ private fun PlaylistMainPage(
             )
         }
         val badge = when {
-            liveSaved?.smart != null -> Icons.Rounded.AutoAwesome
+            liveSaved?.smart != null -> Icons.Rounded.Radio
             serviceProvider != null -> serviceProvider.glyph()
             else -> null
         }
@@ -607,7 +608,7 @@ private fun PlaylistMainPage(
         val smartSpec = liveSaved?.smart
         if (smartSpec != null) {
             add {
-                MenuRow(Icons.Rounded.AutoAwesome, "Make again", onClick = {
+                MenuRow(Icons.Rounded.Refresh, "Make again", onClick = {
                     scope.launch {
                         val songs = runCatching { coordinator.mixer().build(smartSpec, coordinator.taste()) }.getOrDefault(emptyList())
                         if (songs.isNotEmpty()) {

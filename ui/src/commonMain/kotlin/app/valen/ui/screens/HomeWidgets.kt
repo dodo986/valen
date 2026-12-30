@@ -54,18 +54,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
@@ -536,7 +537,7 @@ fun WideIdleHero(
                     )
                     QuietButton(
                         label = "Surprise me",
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = Icons.Rounded.Shuffle,
                         enabled = !building,
                         onClick = onSurprise,
                     )
@@ -554,7 +555,7 @@ fun WideIdleHero(
                     )
                     QuietButton(
                         label = if (building) "Making mix" else "Start a mix",
-                        icon = if (building) null else Icons.Rounded.AutoAwesome,
+                        icon = if (building) null else Icons.Rounded.Radio,
                         enabled = !building,
                         onClick = onPlayLead,
                     )
@@ -616,19 +617,21 @@ fun PhoneIdleHero(
                         .weight(1f)
                         .padding(end = Space.step3),
                 ) {
-                    Text(
-                        text = buildAnnotatedString {
-                            withStyle(SpanStyle(color = ValenColors.Text2)) {
-                                append(if (hasTaste) "For your $periodWord  ·  " else "One search  ·  ")
-                            }
-                            append(if (hasTaste) leadMix?.seeds?.firstOrNull() ?: "Mix" else "All services")
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = ValenColors.Text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(Space.step1))
+                    if (hasTaste) {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = ValenColors.Text2)) {
+                                    append("For your $periodWord  ·  ")
+                                }
+                                append(leadMix?.seeds?.firstOrNull() ?: "Mix")
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ValenColors.Text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(Space.step1))
+                    }
                     Text(
                         text = if (hasTaste && leadMix != null) leadMix.title else "Press play on something new",
                         style = MaterialTheme.typography.headlineMedium,
@@ -641,7 +644,7 @@ fun PhoneIdleHero(
                         text = if (hasTaste && leadMix != null) {
                             leadMix.subtitle
                         } else {
-                            "Search or jump straight into a mix."
+                            "YouTube Music and SoundCloud play without an account."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = ValenColors.Text2,
@@ -670,35 +673,29 @@ fun PhoneIdleHero(
                     )
                     QuietButton(
                         label = "Surprise me",
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = Icons.Rounded.Shuffle,
                         small = true,
                         enabled = !building,
                         onClick = onSurprise,
                     )
-                    Spacer(Modifier.weight(1f))
                     if (building) {
+                        Spacer(Modifier.weight(1f))
                         LiquidWait(modifier = Modifier.size(18.dp))
-                    } else {
-                        IconTap(
-                            icon = Icons.Rounded.Search,
-                            label = "Search every service",
-                            onClick = onSearch,
-                            tint = ValenColors.Text,
-                        )
                     }
                 } else {
                     PrimaryButton(
-                        label = "Search",
-                        icon = Icons.Rounded.Search,
-                        small = true,
-                        onClick = onSearch,
-                    )
-                    QuietButton(
                         label = if (building) "Making" else "Start a mix",
-                        icon = if (building) null else Icons.Rounded.AutoAwesome,
+                        icon = if (building) null else Icons.Rounded.PlayArrow,
                         small = true,
                         enabled = !building,
                         onClick = onPlayLead,
+                    )
+                    QuietButton(
+                        label = "Surprise me",
+                        icon = Icons.Rounded.Shuffle,
+                        small = true,
+                        enabled = !building,
+                        onClick = onSurprise,
                     )
                     if (building) {
                         Spacer(Modifier.weight(1f))
@@ -726,14 +723,15 @@ fun HomeQuickGrid(
 ) {
     if (items.isEmpty()) return
     val compact = LocalChrome.current.compact
-    val cols = when {
+    val maxCols = when {
         compact -> 2
         rail -> 3
         else -> 4
     }
-    // Keep quick access compact above the fold: 2x2 on phones, 1 clean row on desktop.
-    val maxTiles = if (compact) 4 else cols
+    // Keep quick access compact above the fold: 2x2 on phones, 1 balanced row on desktop.
+    val maxTiles = if (compact) 4 else maxCols
     val visible = items.take(maxTiles)
+    val cols = if (compact) maxCols else visible.size.coerceIn(1, maxCols)
     val rows = remember(visible, cols) { visible.chunked(cols) }
     Column(
         verticalArrangement = Arrangement.spacedBy(Space.step2),
@@ -851,7 +849,7 @@ private fun QuickAccessTile(
             ) {
                 Icon(
                     imageVector = when (item.actionId) {
-                        "new-mix" -> Icons.Rounded.AutoAwesome
+                        "new-mix" -> Icons.Rounded.Radio
                         "import" -> Icons.Rounded.LibraryAdd
                         else -> Icons.Rounded.Search
                     },
@@ -921,17 +919,26 @@ private fun MixThumbnail(recipe: HomeMixRecipe, size: Dp) {
             iconSize = 22.dp,
             modifier = Modifier.size(size),
         )
-        else -> Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(size).background(ValenColors.Container),
-        ) {
-            Tag(
-                ink = ValenColors.Primary,
-                mist = ValenColors.Primary,
-                initial = true,
-                animate = false,
-                modifier = Modifier.width(size * 0.44f),
-            )
+        else -> {
+            val baseSurface = ValenColors.Surface
+            val hue = (((recipe.id.hashCode() and 0x7FFFFFFF) * 137) % 360).toFloat()
+            val (lead, tail) = remember(hue, baseSurface) {
+                app.valen.ui.theme.Tonal.cardWash(hue, 0.85f, baseSurface)
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(size)
+                    .background(Brush.linearGradient(listOf(lead, tail))),
+            ) {
+                Tag(
+                    ink = ValenColors.Text.copy(alpha = 0.42f),
+                    mist = ValenColors.Primary.copy(alpha = 0.28f),
+                    initial = true,
+                    animate = false,
+                    modifier = Modifier.width(size * 0.40f),
+                )
+            }
         }
     }
 }
@@ -975,7 +982,7 @@ fun MoodRibbon(
                         onClick = onOpenSound,
                     )
                     StudioPill(
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = Icons.Rounded.Radio,
                         label = "Smart mix",
                         accent = false,
                         onClick = onOpenMix,
@@ -1045,7 +1052,7 @@ fun MoodRibbon(
                     height = 44.dp,
                 )
                 StudioPill(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = Icons.Rounded.Radio,
                     label = "Smart mix",
                     accent = false,
                     onClick = onOpenMix,
@@ -1167,7 +1174,11 @@ fun ListeningPulseRibbon(
                 horizontalArrangement = Arrangement.spacedBy(Space.step2),
             ) {
                 Text(
-                    text = if (pulse.weekMs >= 60_000L) "${listenedFor(pulse.weekMs)} this week" else "${pulse.totalPlays} plays this week",
+                    text = when {
+                        pulse.weekMs >= 60_000L -> "${listenedFor(pulse.weekMs)} this week"
+                        pulse.totalPlays == 1 -> "1 play this week"
+                        else -> "${pulse.totalPlays} plays this week"
+                    },
                     style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                     color = ValenColors.Text,
                     maxLines = 1,
@@ -1373,21 +1384,13 @@ fun TasteStarterWidget(
                     LiquidWait(modifier = Modifier.size(14.dp))
                 }
                 if (query.isNotEmpty()) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { query = "" }
-                            .semantics { contentDescription = "Clear artist search" },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = null,
-                            tint = ValenColors.Text2,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
+                    IconTap(
+                        icon = Icons.Rounded.Close,
+                        label = "Clear artist search",
+                        onClick = { query = "" },
+                        tint = ValenColors.Text2,
+                        iconSize = 16.dp,
+                    )
                 }
             }
         }
@@ -1728,7 +1731,7 @@ fun QuickStudioWidget(
         )
         Box(Modifier.fillMaxWidth().padding(horizontal = Space.step4).height(1.dp).background(ValenColors.Hairline))
         StudioRow(
-            icon = Icons.Rounded.AutoAwesome,
+            icon = Icons.Rounded.Radio,
             title = "New smart mix",
             detail = "Build by seeds & discovery",
             accent = false,
@@ -1852,32 +1855,6 @@ private fun DailyMixCard(
                 .border(1.dp, ValenColors.Hairline, Radii.cardShape),
         ) {
             MixThumbnail(recipe = recipe, size = size)
-            // Subtle top-left corner stamp instead of heavy bottom scrim + neon bar.
-            val badge = recipe.number
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(Space.step2)
-                    .clip(Radii.pillShape)
-                    .background(ValenColors.CoverScrim)
-                    .padding(horizontal = Space.step2, vertical = 3.dp),
-            ) {
-                if (badge != null) {
-                    Text(
-                        text = badge,
-                        style = timeStyle().copy(color = ValenColors.Primary),
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (recipe.kind == HomeMixKind.Discovery) Icons.Rounded.AutoAwesome else Icons.Rounded.NightsStay,
-                        contentDescription = null,
-                        tint = ValenColors.Primary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-            }
             if (building) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -2296,7 +2273,7 @@ private fun iconForKey(key: String): ImageVector = when (key) {
     "bolt" -> Icons.Rounded.Bolt
     "nightlight" -> Icons.Rounded.NightsStay
     "favorite" -> Icons.Rounded.Favorite
-    "auto_awesome" -> Icons.Rounded.AutoAwesome
+    "auto_awesome" -> Icons.Rounded.Explore
     "graphic_eq" -> Icons.Rounded.GraphicEq
     "blur_on" -> Icons.Rounded.BlurOn
     "album" -> Icons.Rounded.Album

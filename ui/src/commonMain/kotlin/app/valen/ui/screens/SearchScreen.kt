@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -41,11 +42,13 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -259,9 +262,11 @@ fun SearchScreen(
         }
     }.collectAsState(coordinator.stats.log.value)
     val focus = remember { FocusRequester() }
+    var searchRetry by remember { mutableIntStateOf(0) }
+    var categoryRetry by remember { mutableIntStateOf(0) }
 
     val trimmed = state.query.trim()
-    val question = Triple(trimmed, state.enabled, priority)
+    val question = Pair(Triple(trimmed, state.enabled, priority), searchRetry)
     LaunchedEffect(question) {
         when {
             trimmed.isEmpty() -> {
@@ -274,7 +279,7 @@ fun SearchScreen(
             }
             state.answered != question -> {
                 state.answer = null
-                delay(DebounceMs)
+                if (searchRetry == 0) delay(DebounceMs)
                 state.answer = coordinator.unifiedSearch(trimmed, state.enabled, priority)
                 state.answered = question
                 state.recordQuery(trimmed)
@@ -285,10 +290,18 @@ fun SearchScreen(
 
     // A keyboard is already under the hands on a wide window; on a phone it would cover the page.
     if (!chrome.compact) {
-        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            runCatching { focus.requestFocus() }
+        }
     }
     // Asked from the keyboard, on any width (a phone with a keyboard plugged in asked for it too).
-    LaunchedEffect(state.focusAsk) { if (state.focusAsk > 0) runCatching { focus.requestFocus() } }
+    LaunchedEffect(state.focusAsk) {
+        if (state.focusAsk > 0) {
+            withFrameNanos {}
+            runCatching { focus.requestFocus() }
+        }
+    }
 
     // Back closes an open Mood/Genre category before leaving Search.
     SystemBack(enabled = state.selectedCategory != null) { state.selectedCategory = null }
@@ -301,19 +314,25 @@ fun SearchScreen(
 
     // Load tracks & playlists when a Mood/Genre category is opened.
     val activeCategory = state.selectedCategory
-    LaunchedEffect(activeCategory?.id, state.enabled, priority) {
+    LaunchedEffect(activeCategory?.id, state.enabled, priority, categoryRetry) {
         val cat = activeCategory ?: return@LaunchedEffect
         val existing = state.categoryContent[cat.id]
         // Kept only for the services and the order it was asked with: each row plays from one of them.
         val asked = state.enabled to priority
-        if (existing != null && !existing.loading && existing.tracks.isNotEmpty() && existing.asked == asked) return@LaunchedEffect
+        if (existing != null && !existing.loading && existing.tracks.isNotEmpty() && existing.asked == asked && existing.error == null) return@LaunchedEffect
         state.categoryContent[cat.id] = CategoryBrowseData(loading = true)
         coroutineScope {
+            var trackError: String? = null
             val tracksDeferred = async {
                 runCatching {
-                    coordinator.unifiedSearch(cat.searchQuery, state.enabled, priority).hits.map { it.track }
+                    val result = coordinator.unifiedSearch(cat.searchQuery, state.enabled, priority)
+                    if (result.hits.isEmpty() && result.errors.isNotEmpty()) {
+                        trackError = result.errors.entries.joinToString("; ") { (p, r) -> "${p.label}: $r" }
+                    }
+                    result.hits.map { it.track }
                 }.getOrElse { e ->
                     if (e is CancellationException) throw e
+                    trackError = e.message ?: "Check your connection and try again."
                     emptyList()
                 }
             }
@@ -332,6 +351,7 @@ fun SearchScreen(
                 playlists = loadedPlaylists,
                 loading = false,
                 asked = asked,
+                error = if (loadedTracks.isEmpty() && loadedPlaylists.isEmpty()) trackError else null,
             )
             if (state.categoryArt[cat.id].isNullOrEmpty()) {
                 val covers = (loadedPlaylists.mapNotNull { it.artworkUrl } + loadedTracks.mapNotNull { it.artworkUrl })
@@ -526,11 +546,10 @@ fun SearchScreen(
                                 color = ValenColors.Text2,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text(
-                                text = "Clear",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ValenColors.Text3,
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
+                                    .heightIn(min = Layout.hitTarget)
                                     .tap(
                                         onClick = {
                                             state.recentQueries = emptyList()
@@ -538,8 +557,14 @@ fun SearchScreen(
                                         },
                                         shape = app.valen.ui.theme.Radii.pillShape,
                                     )
-                                    .padding(horizontal = Space.step2, vertical = 2.dp),
-                            )
+                                    .padding(horizontal = Space.step3),
+                            ) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ValenColors.Text2,
+                                )
+                            }
                         }
                         Spacer(Modifier.height(Space.step1))
                         Row(
@@ -689,6 +714,10 @@ fun SearchScreen(
                                             onPlayTrack = { track, tracks -> scope.launch { coordinator.play(track, tracks, from = cat.title) } },
                                             onEnqueue = { coordinator.enqueue(it) },
                                             onOpenPlaylist = { list -> browser.open(BrowsePage.Listing(list)) },
+                                            onRetry = {
+                                                state.categoryContent.remove(cat.id)
+                                                categoryRetry++
+                                            },
                                         )
                                         PageBottom()
                                     }
@@ -749,6 +778,7 @@ fun SearchScreen(
                                             onOpenArtist = { artist -> browser.open(BrowsePage.Artist(artist.name, artist.copies)) },
                                             onOpenAlbum = { release -> browser.open(BrowsePage.Album(release)) },
                                             onOpenPlaylist = { list -> browser.open(BrowsePage.Listing(list)) },
+                                            onRetry = { searchRetry++ },
                                         )
                                         PageBottom()
                                     }
@@ -833,11 +863,10 @@ fun SearchScreen(
                                                 color = ValenColors.Text2,
                                                 modifier = Modifier.weight(1f),
                                             )
-                                            Text(
-                                                text = "Clear",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = ValenColors.Text3,
+                                            Box(
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
+                                                    .heightIn(min = Layout.hitTarget)
                                                     .tap(
                                                         onClick = {
                                                             state.recentQueries = emptyList()
@@ -845,8 +874,14 @@ fun SearchScreen(
                                                         },
                                                         shape = app.valen.ui.theme.Radii.pillShape,
                                                     )
-                                                    .padding(horizontal = Space.step2, vertical = 2.dp),
-                                            )
+                                                    .padding(horizontal = Space.step3),
+                                            ) {
+                                                Text(
+                                                    text = "Clear",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = ValenColors.Text2,
+                                                )
+                                            }
                                         }
                                         Spacer(Modifier.height(Space.step1))
                                         Row(
@@ -931,6 +966,10 @@ fun SearchScreen(
                                         onPlayTrack = { track, tracks -> scope.launch { coordinator.play(track, tracks, from = cat.title) } },
                                         onEnqueue = { coordinator.enqueue(it) },
                                         onOpenPlaylist = { list -> browser.open(BrowsePage.Listing(list)) },
+                                        onRetry = {
+                                            state.categoryContent.remove(cat.id)
+                                            categoryRetry++
+                                        },
                                     )
                                 }
 
@@ -977,6 +1016,7 @@ fun SearchScreen(
                                         onOpenArtist = { artist -> browser.open(BrowsePage.Artist(artist.name, artist.copies)) },
                                         onOpenAlbum = { release -> browser.open(BrowsePage.Album(release)) },
                                         onOpenPlaylist = { list -> browser.open(BrowsePage.Listing(list)) },
+                                        onRetry = { searchRetry++ },
                                     )
                                 }
                             }
@@ -1016,6 +1056,7 @@ private fun SearchResultsContent(
     onOpenArtist: (ArtistResult) -> Unit,
     onOpenAlbum: (MergedRelease) -> Unit,
     onOpenPlaylist: (ServicePlaylist) -> Unit,
+    onRetry: () -> Unit = {},
 ) {
     val reduced = LocalReducedMotion.current
     val hits = answer?.hits.orEmpty()
@@ -1120,10 +1161,19 @@ private fun SearchResultsContent(
 
     if (hits.isEmpty()) {
         Spacer(Modifier.height(Space.step4))
-        EmptyState(
-            title = "No match for “$trimmed”",
-            body = "None of the services you selected has a song by that name. Check the spelling, or search more services.",
-        )
+        if (answer.errors.isNotEmpty()) {
+            EmptyState(
+                title = "Couldn't reach your services",
+                body = "Check your connection or try searching again.",
+                actionLabel = "Try again",
+                onAction = onRetry,
+            )
+        } else {
+            EmptyState(
+                title = "No match for “$trimmed”",
+                body = "None of the services you selected has a song by that name. Check the spelling, or search more services.",
+            )
+        }
     } else {
         Column(
             modifier = Modifier

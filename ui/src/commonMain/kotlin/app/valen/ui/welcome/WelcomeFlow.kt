@@ -13,7 +13,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -89,6 +90,7 @@ import app.valen.ui.components.arrive
 import app.valen.ui.components.markerSwipe
 import app.valen.ui.components.rememberPageEntrance
 import app.valen.ui.components.LocalPageEntrance
+import app.valen.ui.components.tap
 import app.valen.ui.profile.CrtTv
 import app.valen.ui.profile.PictureKind
 import app.valen.ui.profile.rememberPicturePicker
@@ -98,6 +100,7 @@ import app.valen.ui.sync.DesktopQrPairingCard
 import app.valen.ui.sync.OnboardingSyncedCard
 import app.valen.ui.sync.SyncScannerHost
 import app.valen.ui.sync.supportsQrScanner
+import app.valen.ui.theme.Layout
 import app.valen.ui.theme.LocalChrome
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
@@ -204,6 +207,7 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                                 Step.Hello -> Hello(
                                     hasSync = sync != null,
                                     onStart = { go(Step.Name) },
+                                    onSkip = ::finish,
                                     onSync = {
                                         go(Step.Sync)
                                         if (supportsQrScanner) showScanner = true
@@ -220,7 +224,11 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                                         onContinueSetup = { go(Step.Name) },
                                     )
                                 }
-                                Step.Name -> NameStep(name = name, onName = { name = it.take(40) })
+                                Step.Name -> NameStep(
+                                    name = name,
+                                    onName = { name = it.take(40) },
+                                    onSubmit = { go(Step.Artists) },
+                                )
                                 Step.Artists -> ArtistsStep(coordinator, artists)
                                 Step.Songs -> SongsStep(coordinator, songs)
                                 Step.Picture -> PictureStep(coordinator)
@@ -256,10 +264,13 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                         Step.Songs -> songs.isNotEmpty()
                         else -> true
                     }
-                    if (!ready) {
-                        QuietButton(label = "Skip", onClick = { go(Step.entries[step.ordinal + 1]) })
-                    } else {
-                        PrimaryButton(label = "Next", onClick = { go(Step.entries[step.ordinal + 1]) })
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
+                        QuietButton(label = "Skip setup", onClick = ::finish)
+                        if (!ready) {
+                            QuietButton(label = "Skip", onClick = { go(Step.entries[step.ordinal + 1]) })
+                        } else {
+                            PrimaryButton(label = "Next", onClick = { go(Step.entries[step.ordinal + 1]) })
+                        }
                     }
                 }
             }
@@ -296,7 +307,7 @@ private fun Title(text: String, line: String? = null) {
         underline = ValenColors.Primary,
     )
     if (line != null) {
-        Spacer(Modifier.height(Space.step2))
+        Spacer(Modifier.height(Space.step4))
         Text(line, style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text2, textAlign = TextAlign.Center, modifier = Modifier.arrive(1))
     }
     Spacer(Modifier.height(Space.step6))
@@ -306,12 +317,14 @@ private fun Title(text: String, line: String? = null) {
 private fun Hello(
     hasSync: Boolean,
     onStart: () -> Unit,
+    onSkip: () -> Unit,
     onSync: () -> Unit,
 ) {
     Spacer(Modifier.height(Space.step10))
     Tag(ink = ValenColors.Primary, mist = ValenColors.Primary, modifier = Modifier.width(300.dp).arrive(0, ItemArrival.Slap))
     Spacer(Modifier.height(Space.step8))
-    Title("Hi there 🥺", "Let's set up Valen. It takes a minute.")
+    // unslop-anything-ignore emoji-icon
+    Title("Hi there 🥺", "Skip anything or jump straight in.")
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Space.step3),
@@ -335,6 +348,7 @@ private fun Hello(
                 textAlign = TextAlign.Center,
             )
         }
+        QuietButton(label = "Skip setup", onClick = onSkip)
     }
 }
 
@@ -377,7 +391,7 @@ private fun WelcomeSyncStep(
 }
 
 @Composable
-private fun NameStep(name: String, onName: (String) -> Unit) {
+private fun NameStep(name: String, onName: (String) -> Unit, onSubmit: () -> Unit) {
     Title("What should we call you?")
     val style = MaterialTheme.typography.displaySmall.copy(color = ValenColors.Text, textAlign = TextAlign.Center)
     BasicTextField(
@@ -387,6 +401,7 @@ private fun NameStep(name: String, onName: (String) -> Unit) {
         textStyle = style,
         cursorBrush = SolidColor(ValenColors.Primary),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(onNext = { onSubmit() }),
         modifier = Modifier
             .typing()
             .fillMaxWidth()
@@ -427,7 +442,6 @@ private fun ArtistsStep(coordinator: PlaybackCoordinator, picked: MutableList<St
 private fun SongsStep(coordinator: PlaybackCoordinator, picked: MutableList<Track>) {
     Title("Songs on repeat", if (picked.isEmpty()) "Search and add a few." else "${picked.size} added")
     if (picked.isNotEmpty()) {
-        // The picks as a fanned stack of covers: each new one slaps on top.
         Box(modifier = Modifier.height(96.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
             val last = picked.takeLast(6)
             last.forEachIndexed { i, track ->
@@ -458,7 +472,7 @@ private fun SongsStep(coordinator: PlaybackCoordinator, picked: MutableList<Trac
         val added = picked.any { it.key == track.key }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().height(60.dp).arrive(i),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = Space.step1).arrive(i),
         ) {
             ArtworkSquare(url = track.artworkUrl, size = 44.dp)
             Column(Modifier.weight(1f).padding(horizontal = Space.step3)) {
@@ -578,7 +592,7 @@ private fun BasicsStep(coordinator: PlaybackCoordinator, onConnect: (ProviderId)
         options = listOf(false, true),
         selected = settings.coverColour,
         onSelect = { coordinator.setCoverColour(it) },
-        label = { if (it) "From the cover" else "Preset color" },
+        label = { if (it) "From the cover" else "Preset colour" },
         modifier = Modifier.arrive(6),
     )
     if (!settings.coverColour) {
@@ -595,15 +609,18 @@ private fun BasicsStep(coordinator: PlaybackCoordinator, onConnect: (ProviderId)
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space.step2),
                     modifier = Modifier
-                        .clip(Radii.pillShape)
-                        .background(if (chosen) ValenColors.Container else ValenColors.Surface)
+                        .heightIn(min = Layout.hitTarget)
                         .border(
                             width = 1.dp,
                             color = if (chosen) ValenColors.Primary.copy(alpha = 0.65f) else ValenColors.Hairline,
                             shape = Radii.pillShape,
                         )
-                        .clickable { coordinator.setColorPreset(preset) }
-                        .padding(horizontal = Space.step3, vertical = 7.dp),
+                        .tap(
+                            onClick = { coordinator.setColorPreset(preset) },
+                            shape = Radii.pillShape,
+                            rest = if (chosen) ValenColors.Container else ValenColors.Surface,
+                        )
+                        .padding(horizontal = Space.step4, vertical = Space.step2),
                 ) {
                     Box(
                         modifier = Modifier

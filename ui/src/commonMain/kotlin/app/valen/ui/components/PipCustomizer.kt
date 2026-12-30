@@ -28,7 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lyrics
@@ -177,10 +177,7 @@ internal fun PipCustomizerOverlay(
                         ) {
                             Text(
                                 text = "Studio",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.03).em,
-                                ),
+                                style = MaterialTheme.typography.headlineSmall,
                                 color = ValenColors.Text,
                             )
                             Tag(
@@ -215,7 +212,6 @@ internal fun PipCustomizerOverlay(
                         onClick = onDismiss,
                         tint = ValenColors.Text2,
                         iconSize = 18.dp,
-                        size = 32.dp,
                     )
                 }
 
@@ -310,7 +306,7 @@ internal fun PipCustomizerOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier
-                                .height(26.dp)
+                                .height(32.dp)
                                 .pressScale(source)
                                 .clip(Radii.pillShape)
                                 .markerSwipe(active = autoSelected, color = accent.copy(alpha = 0.28f), seed = 313)
@@ -319,16 +315,18 @@ internal fun PipCustomizerOverlay(
                                     color = if (autoSelected) accent.copy(alpha = 0.8f) else ValenColors.Hairline,
                                     shape = Radii.pillShape,
                                 )
-                                .clickable(interactionSource = source, indication = null) {
-                                    onUpdateConfig(config.copy(accentOverride = null))
-                                }
-                                .padding(horizontal = 10.dp),
+                                .tap(
+                                    onClick = { onUpdateConfig(config.copy(accentOverride = null)) },
+                                    shape = Radii.pillShape,
+                                    source = source,
+                                )
+                                .padding(horizontal = 12.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                                imageVector = Icons.Rounded.Palette,
                                 contentDescription = null,
                                 tint = if (autoSelected) accent else ValenColors.Text2,
-                                modifier = Modifier.size(12.dp),
+                                modifier = Modifier.size(14.dp),
                             )
                             Text(
                                 text = "Cover",
@@ -346,7 +344,7 @@ internal fun PipCustomizerOverlay(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .size(30.dp)
                                     .pressScale(dotSource)
                                     .clip(CircleShape)
                                     .background(swatch)
@@ -355,16 +353,18 @@ internal fun PipCustomizerOverlay(
                                         color = if (selected) Color.White else Color.White.copy(alpha = 0.18f),
                                         shape = CircleShape,
                                     )
-                                    .clickable(interactionSource = dotSource, indication = null) {
-                                        onUpdateConfig(config.copy(accentOverride = preset))
-                                    },
+                                    .tap(
+                                        onClick = { onUpdateConfig(config.copy(accentOverride = preset)) },
+                                        shape = CircleShape,
+                                        source = dotSource,
+                                    ),
                             ) {
                                 if (selected) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = preset.label,
                                         tint = Color.Black,
-                                        modifier = Modifier.size(13.dp),
+                                        modifier = Modifier.size(14.dp),
                                     )
                                 }
                             }
@@ -451,27 +451,12 @@ private fun NotebookSection(
     accent: Color,
     content: @Composable () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(4.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.85f)),
-            )
-            Text(
-                text = title.uppercase(),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.10.em,
-                ),
-                color = ValenColors.Text2,
-            )
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.step2)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = ValenColors.Text2,
+        )
         content()
     }
 }
@@ -498,10 +483,10 @@ private fun StyleSketchCard(
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
             .pressScale(source)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Radii.coverShape)
             .background(if (selected) accent.copy(alpha = 0.13f) else ValenColors.Fill.copy(alpha = 0.55f))
-            .border(if (selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
+            .border(if (selected) 1.5.dp else 1.dp, borderColor, Radii.coverShape)
+            .tap(onClick = onClick, shape = Radii.coverShape, source = source)
             .padding(horizontal = 9.dp, vertical = 7.dp),
     ) {
         // Tiny schematic drawing of this deck style

@@ -86,7 +86,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Cast
@@ -405,7 +406,7 @@ fun NowPlayingScreen(
                         )
                         val songMenu = app.valen.ui.menu.LocalSongMenu.current
                         IconTap(
-                            icon = Icons.Rounded.AutoAwesome,
+                            icon = Icons.Rounded.Image,
                             label = "Lyric poster",
                             onClick = {
                                 songMenu.open(
@@ -2175,7 +2176,7 @@ private fun StageUtilityBar(
             )
             if (!compact) {
                 IconTap(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = Icons.Rounded.Image,
                     label = "Lyric poster",
                     onClick = {
                         songMenu.open(
@@ -2233,7 +2234,7 @@ private fun StageUtilityBar(
                 )
             } else {
                 IconTap(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = Icons.Rounded.Tune,
                     label = if (extrasOpen) "Hide stage tools" else "Stage tools",
                     onClick = {
                         haptics.play(app.valen.ui.util.HapticCue.GlassTap)
@@ -2262,7 +2263,7 @@ private fun StageUtilityBar(
                         .padding(horizontal = Space.step2),
                 ) {
                     IconTap(
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = Icons.Rounded.Image,
                         label = "Lyric poster",
                         onClick = {
                             extrasOpen = false

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -436,6 +437,8 @@ fun ValenApp(
                         Box(
                             Modifier
                                 .fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.safeDrawing)
+                                .imePadding()
                                 .then(if (recordWelcomeBackdrop) Modifier.backdropSource(welcomeBackdrop) else Modifier),
                         ) {
                             CompositionLocalProvider(LocalChrome provides welcomeChrome) {
@@ -802,7 +805,7 @@ private fun WideApp(
 
     val backdrop = remember { Backdrop() }
     CompositionLocalProvider(LocalChrome provides chrome) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         Wall(backdrop) {
             Pages(route) { shown ->
                 Screen(

@@ -14,10 +14,11 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -34,6 +35,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import app.valen.ui.theme.LocalReducedMotion
@@ -58,6 +61,8 @@ fun SearchField(
     loading: Boolean = false,
 ) {
     val reduced = LocalReducedMotion.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val source = rememberInteraction()
     val focused by source.collectIsFocusedAsState()
     val edge by animateColorAsState(
@@ -84,12 +89,12 @@ fun SearchField(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .typing()
             .clip(Radii.pillShape)
             .background(fill)
             .border(1.dp, edge, Radii.pillShape)
-            .padding(start = Space.step5, end = Space.step1),
+            .padding(start = Space.step5, end = Space.step1, top = Space.step1, bottom = Space.step1),
     ) {
         Icon(
             imageVector = Icons.Rounded.Search,
@@ -123,6 +128,12 @@ fun SearchField(
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = ValenColors.Text),
                 cursorBrush = SolidColor(ValenColors.Text),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    },
+                ),
                 interactionSource = source,
                 modifier = Modifier
                     .fillMaxWidth()

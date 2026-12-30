@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import app.valen.ui.components.pageScrollbar
 import app.valen.ui.components.rememberPageList
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ClearAll
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
@@ -39,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -80,6 +83,7 @@ import app.valen.ui.theme.ValenColors
 import app.valen.ui.util.HapticCue
 import app.valen.ui.util.LocalHaptics
 import app.valen.ui.util.queueSummary
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -109,6 +113,14 @@ fun QueueScreen(
 
     var dragKey by remember { mutableStateOf<String?>(null) }
     var dragTravel by remember { mutableStateOf(0f) }
+    var clearedUpNext by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    LaunchedEffect(clearedUpNext) {
+        if (clearedUpNext.isNotEmpty()) {
+            delay(8_000L)
+            clearedUpNext = emptyList()
+        }
+    }
     val rowPx = with(LocalDensity.current) { QueueRowHeight.toPx() }
 
     fun dragDelta(delta: Float) {
@@ -172,7 +184,7 @@ fun QueueScreen(
                     color = ValenColors.Text2,
                     modifier = Modifier.padding(top = Space.step1, bottom = Space.step2),
                 )
-                val hasActions = upNext.isNotEmpty() || playlists != null || scrolledDown
+                val hasActions = upNext.isNotEmpty() || clearedUpNext.isNotEmpty() || playlists != null || scrolledDown
                 if (hasActions) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(Space.step2),
@@ -199,8 +211,23 @@ fun QueueScreen(
                                 icon = Icons.Rounded.ClearAll,
                                 small = true,
                                 onClick = {
+                                    clearedUpNext = upNext.toList()
                                     haptics.play(HapticCue.PaintDrain)
                                     coordinator.clearUpNext()
+                                },
+                            )
+                        }
+                        if (clearedUpNext.isNotEmpty()) {
+                            QuietButton(
+                                label = "Undo clear",
+                                icon = Icons.AutoMirrored.Rounded.Undo,
+                                small = true,
+                                onClick = {
+                                    val restore = clearedUpNext
+                                    clearedUpNext = emptyList()
+                                    haptics.play(HapticCue.PaintDip)
+                                    restore.forEach { coordinator.enqueue(it) }
+                                    coordinator.confirm("Restored ${restore.size} ${if (restore.size == 1) "song" else "songs"}")
                                 },
                             )
                         }
@@ -394,14 +421,30 @@ fun QueueScreen(
                                         color = ValenColors.Text,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    QuietButton(
-                                        label = "Clear",
-                                        small = true,
-                                        onClick = {
-                                            haptics.play(HapticCue.PaintDrain)
-                                            coordinator.clearHistory()
-                                        },
-                                    )
+                                    if (confirmClearHistory) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
+                                            QuietButton(
+                                                label = "Clear history",
+                                                small = true,
+                                                onClick = {
+                                                    confirmClearHistory = false
+                                                    haptics.play(HapticCue.PaintDrain)
+                                                    coordinator.clearHistory()
+                                                },
+                                            )
+                                            QuietButton(
+                                                label = "Keep",
+                                                small = true,
+                                                onClick = { confirmClearHistory = false },
+                                            )
+                                        }
+                                    } else {
+                                        QuietButton(
+                                            label = "Clear",
+                                            small = true,
+                                            onClick = { confirmClearHistory = true },
+                                        )
+                                    }
                                 }
                             }
                             val keyedHistory = uniqueQueueItems(history, "queue_history")
@@ -549,9 +592,9 @@ private fun NowLeading(track: Track, playing: Boolean, accent: Color, onToggle: 
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(80.dp)
+            .heightIn(min = 80.dp)
             .tap(onClick = onToggle, shape = Radii.cardShape, rest = ValenColors.Surface)
-            .padding(start = Space.step2, end = Space.step5),
+            .padding(start = Space.step2, end = Space.step5, top = Space.step2, bottom = Space.step2),
     ) {
         ArtworkSquare(url = track.artworkUrl, size = 64.dp, shape = Radii.rowShape, measure = true)
         Column(
