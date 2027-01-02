@@ -7,6 +7,10 @@ package app.valen.android
 
 import android.content.Context
 import android.view.ViewGroup
+import app.valen.core.LIKED_PLAYLIST_ID
+import app.valen.core.OFFLINE_PLAYLIST_ID
+import app.valen.core.Playlist
+import app.valen.core.RadioStation
 import app.valen.core.FileBackupController
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.PlaylistCatalog
@@ -21,6 +25,8 @@ import app.valen.core.SettingsStore
 import app.valen.core.SyncPlatform
 import app.valen.sync.WifiSyncEngine
 import app.valen.host.android.AndroidPlayback
+import app.valen.host.android.AutoBrowseTree
+import app.valen.host.android.AutoMediaTarget
 import app.valen.host.android.engine.NativeSpotifyAudio
 import app.valen.host.android.AndroidSignIn
 import app.valen.host.android.HiddenPageHost
@@ -33,10 +39,14 @@ import app.valen.audio.cast.LanCastController
 import app.valen.audio.scrobble.Audioscrobbler
 import app.valen.audio.scrobble.ScrobbleQueue
 import app.valen.audio.scrobble.ScrobbleTimer
+import app.valen.audio.RadioBrowserClient
 import app.valen.audio.SharedAudioPlayer
 import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
+import app.valen.audio.SponsorBlockClient
+import app.valen.audio.TagEditorService
 import app.valen.audio.YoutubeAudio
+import app.valen.providers.lyrics.HybridLyricsRomanizer
 import app.valen.audio.YoutubeVideoResolver
 import app.valen.audio.DiskAudioCache
 import app.valen.audio.StreamFetcher
@@ -155,6 +165,7 @@ object ValenRuntime {
         }
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             AndroidPlayback.trimMemory()
+            ValenWidgetProvider.clearArtworkCache()
         }
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             val snap = coordinator.snapshot.value
@@ -375,20 +386,12 @@ object ValenRuntime {
             cast = LanCastController(http, scope),
             videoResolver = YoutubeVideoResolver(http),
             sync = wifiSync,
+            lyricsRomanizer = HybridLyricsRomanizer(http),
+            sponsorBlock = SponsorBlockClient(http),
+            radio = RadioBrowserClient(http),
+            folders = local,
+            tagEditor = TagEditorService(http),
         )
-        workScope.launch {
-            var lastKey: String? = null
-            var lastPlaying: Boolean? = null
-            coordinator.snapshot.collect { snap ->
-                val key = snap?.track?.key
-                val playing = snap?.isPlaying
-                if (key != lastKey || playing != lastPlaying) {
-                    lastKey = key
-                    lastPlaying = playing
-                    runCatching { ValenWidgetProvider.pushUpdate(app) }
-                }
-            }
-        }
         updater.start(coordinator.settings.map { it.updates })
         val library = PlaylistLibrary(
             PlaylistStore(File(app.filesDir, "playlists.json"), async = true),
@@ -444,6 +447,188 @@ object ValenRuntime {
 
             override fun skipToIndex(index: Int) {
                 scope.launch { runCatching { coordinator.skipTo(index) } }
+            }
+        }
+
+        val lastAutoSearch = java.util.concurrent.ConcurrentHashMap<String, Track>()
+        AndroidPlayback.autoBridge = object : AndroidPlayback.AutoBridge {
+            override fun playlists(): List<Playlist> = library.playlists.value
+
+            override fun likedTracks(): List<Track> = library.get(LIKED_PLAYLIST_ID)?.tracks.orEmpty()
+
+            override fun offlineTracks(): List<Track> = library.get(OFFLINE_PLAYLIST_ID)?.tracks.orEmpty()
+
+            override fun savedRadioStations(): List<RadioStation> = coordinator.settings.value.savedRadioStations
+
+            override fun recentTracks(): List<Track> = recentTracksFrom(coordinator.stats.log.value)
+
+            override suspend fun search(query: String): List<Track> {
+                val results = runCatching { coordinator.unifiedSearch(query).tracks }.getOrDefault(emptyList())
+                if (results.isNotEmpty()) {
+                    lastAutoSearch.clear()
+                    results.forEach { t -> lastAutoSearch["${t.provider.name}:${t.id}"] = t }
+                }
+                return results
+            }
+
+            override suspend fun playMediaId(mediaId: String) {
+                when (val target = AutoBrowseTree.decode(mediaId)) {
+                    is AutoMediaTarget.QueueItem -> {
+                        val queue = coordinator.queue.value
+                        if (target.index in queue.indices) {
+                            coordinator.skipTo(target.index)
+                        }
+                    }
+                    is AutoMediaTarget.PlaylistItem -> {
+                        val pl = library.get(target.playlistId) ?: return
+                        val track = pl.tracks.getOrNull(target.index) ?: return
+                        coordinator.play(track, pl.tracks, from = pl.name)
+                    }
+                    is AutoMediaTarget.LikedItem -> {
+                        val tracks = likedTracks()
+                        val track = tracks.getOrNull(target.index) ?: return
+                        coordinator.play(track, tracks, from = "Liked songs")
+                    }
+                    is AutoMediaTarget.OfflineItem -> {
+                        val tracks = offlineTracks()
+                        val track = tracks.getOrNull(target.index) ?: return
+                        coordinator.play(track, tracks, from = "Offline")
+                    }
+                    is AutoMediaTarget.RecentItem -> {
+                        val tracks = recentTracks()
+                        val track = tracks.getOrNull(target.index) ?: return
+                        coordinator.play(track, tracks, from = "Recently played")
+                    }
+                    is AutoMediaTarget.RadioItem -> {
+                        val station = savedRadioStations().firstOrNull { it.id == target.stationId } ?: return
+                        coordinator.playRadioStation(station)
+                    }
+                    is AutoMediaTarget.SearchItem -> {
+                        val key = "${target.provider.name}:${target.trackId}"
+                        val cached = lastAutoSearch[key]
+                            ?: coordinator.queue.value.firstOrNull { it.provider == target.provider && it.id == target.trackId }
+                            ?: library.allKnownTracks().firstOrNull { it.provider == target.provider && it.id == target.trackId }
+                            ?: recentTracks().firstOrNull { it.provider == target.provider && it.id == target.trackId }
+                        if (cached != null) {
+                            val contextTracks = lastAutoSearch.values.toList().takeIf { cached in it } ?: listOf(cached)
+                            coordinator.play(cached, contextTracks)
+                        }
+                    }
+                    null -> Unit
+                }
+            }
+
+            override suspend fun playSearchQuery(query: String) {
+                val trimmed = query.trim()
+                if (trimmed.isEmpty()) {
+                    if (coordinator.snapshot.value?.track != null) {
+                        coordinator.resume()
+                    } else {
+                        val fallback = likedTracks().ifEmpty { recentTracks() }
+                        fallback.firstOrNull()?.let { coordinator.play(it, fallback) }
+                    }
+                    return
+                }
+                val matchingStation = savedRadioStations().firstOrNull {
+                    it.name.equals(trimmed, ignoreCase = true)
+                }
+                if (matchingStation != null) {
+                    coordinator.playRadioStation(matchingStation)
+                    return
+                }
+                val matchingPlaylist = library.playlists.value.firstOrNull {
+                    it.name.equals(trimmed, ignoreCase = true) && it.tracks.isNotEmpty()
+                }
+                if (matchingPlaylist != null) {
+                    coordinator.play(matchingPlaylist.tracks.first(), matchingPlaylist.tracks, from = matchingPlaylist.name)
+                    return
+                }
+                val found = search(trimmed)
+                val first = found.firstOrNull() ?: return
+                coordinator.play(first, found)
+            }
+
+            override fun toggleLike() {
+                val track = coordinator.snapshot.value?.track ?: return
+                scope.launch {
+                    runCatching { library.toggleLiked(track) }
+                    AndroidPlayback.notifyAutoStateChanged()
+                    AndroidPlayback.notifyBrowseChanged(AutoBrowseTree.LIKED_ID)
+                    runCatching { ValenWidgetProvider.pushUpdate(app) }
+                }
+            }
+
+            override fun toggleShuffle() {
+                coordinator.setShuffle(!coordinator.settings.value.shuffle)
+                AndroidPlayback.notifyAutoStateChanged()
+            }
+
+            override fun cycleRepeat() {
+                coordinator.cycleRepeat()
+                AndroidPlayback.notifyAutoStateChanged()
+            }
+
+            override fun isCurrentLiked(): Boolean {
+                val track = coordinator.snapshot.value?.track ?: return false
+                return library.isLiked(track)
+            }
+
+            override fun isShuffleEnabled(): Boolean = coordinator.settings.value.shuffle
+        }
+
+        // Home screen widgets: immediate update on track, play/pause, like, or queue change;
+        // throttled (~5s) progress updates while actively playing so we never spam RemoteViews.
+        workScope.launch {
+            var lastKey: String? = null
+            var lastPlaying: Boolean? = null
+            var lastLiked: Boolean? = null
+            var lastQueueSig: Int = 0
+            var lastPushAtMs: Long = 0L
+            combine(
+                coordinator.snapshot,
+                coordinator.queue,
+                coordinator.index,
+                library.playlists,
+            ) { snap, queue, idx, _ ->
+                WidgetStateTuple(snap, queue, idx)
+            }.collect { (snap, queue, idx) ->
+                if (!ValenWidgetProvider.hasAnyWidgets(app)) return@collect
+                val track = snap?.track
+                val key = track?.key
+                val playing = snap?.isPlaying == true
+                val liked = track != null && library.isLiked(track)
+                val nextKeysSig = (idx * 31) +
+                    (queue.getOrNull(idx + 1)?.key.hashCode() * 7) +
+                    (queue.getOrNull(idx + 2)?.key.hashCode() * 3) +
+                    queue.getOrNull(idx + 3)?.key.hashCode()
+                val now = android.os.SystemClock.elapsedRealtime()
+                val structural = key != lastKey || playing != lastPlaying || liked != lastLiked || nextKeysSig != lastQueueSig
+                val progressDue = playing && (now - lastPushAtMs) >= WIDGET_PROGRESS_INTERVAL_MS
+                if (structural || progressDue) {
+                    lastKey = key
+                    lastPlaying = playing
+                    lastLiked = liked
+                    lastQueueSig = nextKeysSig
+                    lastPushAtMs = now
+                    runCatching { ValenWidgetProvider.pushUpdate(app, progressOnly = !structural) }
+                }
+            }
+        }
+
+        // Keep Android Auto browse hierarchy live when library or saved radio stations change.
+        workScope.launch {
+            library.playlists.collect {
+                AndroidPlayback.notifyBrowseChanged(AutoBrowseTree.ROOT_ID)
+                AndroidPlayback.notifyBrowseChanged(AutoBrowseTree.LIKED_ID)
+                AndroidPlayback.notifyBrowseChanged(AutoBrowseTree.PLAYLISTS_ID)
+                AndroidPlayback.notifyBrowseChanged(AutoBrowseTree.OFFLINE_ID)
+                AndroidPlayback.notifyAutoStateChanged()
+            }
+        }
+        workScope.launch {
+            coordinator.settings.map { it.savedRadioStations to it.shuffle }.distinctUntilChanged().collect {
+                AndroidPlayback.notifyBrowseChanged(AutoBrowseTree.RADIO_ID)
+                AndroidPlayback.notifyAutoStateChanged()
             }
         }
 
@@ -670,8 +855,41 @@ object ValenRuntime {
         }
     }
 
+    private data class WidgetStateTuple(
+        val snapshot: app.valen.core.PlayerSnapshot?,
+        val queue: List<Track>,
+        val index: Int,
+    )
+
+    private fun recentTracksFrom(log: app.valen.core.ListeningLog, limit: Int = 50): List<Track> {
+        val out = ArrayList<Track>(minOf(limit, 32))
+        val seen = HashSet<String>()
+        val daysDesc = log.daily.entries.sortedByDescending { it.key.toLongOrNull() ?: Long.MIN_VALUE }
+        for ((_, day) in daysDesc) {
+            for ((songKey, _) in day.songs.entries.sortedByDescending { it.value }) {
+                if (out.size >= limit) return out
+                if (seen.add(songKey)) {
+                    log.songs[songKey]?.track(songKey)?.let { out += it }
+                }
+            }
+        }
+        if (out.size < limit) {
+            val remaining = log.songs.entries
+                .filter { it.key !in seen }
+                .sortedByDescending { maxOf(it.value.first, it.value.ms) }
+            for ((songKey, listened) in remaining) {
+                if (out.size >= limit) break
+                listened.track(songKey)?.let { out += it }
+            }
+        }
+        return out
+    }
+
     /** The most a phone keeps of songs on disk (about 400 songs). */
     private const val SONG_CACHE_BYTES = 1_536L * 1024 * 1024
+
+    /** How often the home screen widget refreshes its progress bar while playing. */
+    private const val WIDGET_PROGRESS_INTERVAL_MS = 5_000L
 
     /** How long after start a signed-in account's Web Player is loaded. */
     private const val WEB_PLAYER_DELAY_MS = 4_000L

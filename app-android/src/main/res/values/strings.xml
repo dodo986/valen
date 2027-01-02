@@ -1,5 +1,8 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Valen</string>
     <string name="valen_close">Close</string>
+    <string name="widget_player_label">Valen Player</string>
+    <string name="widget_player_desc">Adaptive playback controls, progress, and up next queue</string>
+    <string name="widget_poster_label">Valen Cover</string>
+    <string name="widget_poster_desc">Full-bleed album artwork card with quick playback controls</string>
 </resources>

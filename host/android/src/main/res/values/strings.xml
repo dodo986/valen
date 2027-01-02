@@ -6,4 +6,8 @@
     <string name="valen_pause">Pause</string>
     <string name="valen_next">Next</string>
     <string name="valen_previous">Previous</string>
+    <string name="valen_like">Like</string>
+    <string name="valen_liked">Liked</string>
+    <string name="valen_shuffle">Shuffle</string>
+    <string name="valen_shuffle_on">Shuffle on</string>
 </resources>

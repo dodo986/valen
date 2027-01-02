@@ -66,12 +66,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Android Auto media app declaration -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <!-- The WebViews play; this service keeps the process in the foreground and owns the
-             notification, the lock screen and the headsets. -->
+             notification, the lock screen, headsets, and Android Auto media browsing. -->
         <service
             android:name="app.valen.host.android.PlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name="androidx.media.session.MediaButtonReceiver"
@@ -104,13 +113,26 @@
 
         <receiver
             android:name=".widget.ValenWidgetProvider"
-            android:exported="false">
+            android:exported="false"
+            android:label="@string/widget_player_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/valen_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.ValenPosterWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_poster_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/valen_poster_widget_info" />
         </receiver>
     </application>
 </manifest>

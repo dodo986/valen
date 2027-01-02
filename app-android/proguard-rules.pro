@@ -14,6 +14,8 @@
 -keep public class app.valen.android.UpdateReceiver
 -keep public class app.valen.host.android.PlaybackService
 -keep public class app.valen.host.android.DownloadService
+-keep public class app.valen.android.widget.ValenWidgetProvider
+-keep public class app.valen.android.widget.ValenPosterWidgetProvider
 
 # Keep kotlinx.serialization models and generated serializers.
 -keepattributes RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
