@@ -42,6 +42,8 @@ data class AudioState(
     val started: Boolean = false,
     /** The stream stopped moving while it should play (a dead connection): it needs opening again. */
     val stalled: Boolean = false,
+    /** Live measured audio telemetry reported by the active sink (codec, sample rate, bit depth, etc.). */
+    val signal: app.valen.core.AudioSignalInfo? = null,
 )
 
 /**
@@ -78,6 +80,9 @@ interface AudioPlayer {
 
     /** Valen's sound effects for this stream and the ones after it (already flat while they are off). */
     suspend fun setEffects(effects: app.valen.core.SoundEffects) {}
+
+    /** Enables or disables Valen's `-14 LUFS` cross-source loudness normalization live. */
+    fun setLoudnessNormalization(enabled: Boolean) {}
 
     /** Optionally queues the next stream for gapless transition when supported. */
     suspend fun prepareNext(stream: ResolvedStream) {}
@@ -209,6 +214,8 @@ class SharedAudioPlayer(
         override suspend fun setVolume(volume: Float) = delegate.setVolume(volume)
 
         override suspend fun setEffects(effects: app.valen.core.SoundEffects) = delegate.setEffects(effects)
+
+        override fun setLoudnessNormalization(enabled: Boolean) = delegate.setLoudnessNormalization(enabled)
 
         override suspend fun stop() {
             if (owner.compareAndSet(this, null)) {

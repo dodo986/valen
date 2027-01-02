@@ -135,6 +135,9 @@ class FfplayPlayer(
     private var reader: Job? = null
     private var earlyRetries = 0
     @Volatile private var mediaDurationMs = 0L
+    @Volatile private var streamContainer: String? = null
+    @Volatile private var streamBitrateKbps: Int? = null
+    @Volatile private var streamSignal: app.valen.core.AudioSignalInfo? = null
 
     // A Valen that is killed leaves no FFmpeg behind playing to an empty room.
     private val shutdownHook = Thread {
@@ -347,7 +350,10 @@ class FfplayPlayer(
                         cmd += outgoingStream.url
                         ProcessBuilder(cmd)
                             .redirectErrorStream(true)
-                            .also { it.environment().putAll(environment) }
+                            .also { pb ->
+                                applyDefaultLinuxAudioIdentity(pb.environment())
+                                pb.environment().putAll(environment)
+                            }
                             .start()
                     }.getOrNull()
                     fadingOutProcess = fadeOutProc
@@ -695,7 +701,7 @@ class FfplayPlayer(
             resultingArmedAt = null
             resultingArmedOverlap = 0
         }
-        val vol = (volume * 100).toInt().coerceIn(0, 100)
+        val vol = app.valen.core.VolumeCurve.ffplayPercent(volume)
         val command = ArrayList<String>(16)
         command += bin
         command += listOf(
@@ -733,7 +739,10 @@ class FfplayPlayer(
         anchorMs = atMs
         val proc = ProcessBuilder(command)
             .redirectErrorStream(true)
-            .also { it.environment().putAll(environment) }
+            .also { pb ->
+                applyDefaultLinuxAudioIdentity(pb.environment())
+                pb.environment().putAll(environment)
+            }
             .start()
         // Its output is its clock (the status line) and, otherwise, the only account of a stream it
         // refuses: the last lines are kept for the UI.
@@ -759,6 +768,12 @@ class FfplayPlayer(
                         streamStartOf(line)?.let {
                             streamStartSec = it
                             knownStreamStartSec = it
+                        }
+                        parseInputContainer(line)?.let { streamContainer = it }
+                        parseDurationBitrateKbps(line)?.let { streamBitrateKbps = it }
+                        parseAudioStreamSignal(line, streamContainer, streamBitrateKbps)?.let { sig ->
+                            streamSignal = sig
+                            _state.value = _state.value.copy(signal = sig)
                         }
                         // Cached songs and catalogue entries may have no duration. ffplay has
                         // already read the container: use that information without another lookup.
@@ -897,6 +912,7 @@ class FfplayPlayer(
                     buffering = buffering,
                     started = _state.value.started || started,
                     stalled = stalled,
+                    signal = streamSignal ?: _state.value.signal,
                 )
             }
         }
@@ -911,6 +927,9 @@ class FfplayPlayer(
         streamStartSec = Double.NaN
         starvedAtNanos = 0L
         starvedClock = Double.NaN
+        streamContainer = null
+        streamBitrateKbps = null
+        streamSignal = null
         openedAtNanos = System.nanoTime()
         movedAtNanos = openedAtNanos
     }
@@ -1021,6 +1040,159 @@ class FfplayPlayer(
         private val LEVEL = Regex("^\\[(quiet|panic|fatal|error|warning|info|verbose|debug|trace)\\] ?")
         private val START = Regex("Duration:.*?start:\\s*(-?\\d+(?:\\.\\d+)?)")
         private val DURATION = Regex("Duration:\\s*(\\d+):(\\d{2}):(\\d{2}(?:\\.\\d+)?)")
+        private val INPUT_CONTAINER = Regex("""Input #\d+,\s*([^,]+(?:,[^,]+)*?),\s*from\b""")
+        private val DURATION_BITRATE = Regex("""bitrate:\s*(\d+)\s*kb/s""", RegexOption.IGNORE_CASE)
+        private val AUDIO_STREAM = Regex("""Stream #\d+:\d+[^:]*:\s*Audio:\s*(.+)""")
+        private val SAMPLE_RATE = Regex("""(\d+)\s*Hz""", RegexOption.IGNORE_CASE)
+        private val BITRATE_KBPS = Regex("""(\d+)\s*kb/s""", RegexOption.IGNORE_CASE)
+        private val EXPLICIT_BIT_DEPTH = Regex("""\((\d+)\s*bit\)""", RegexOption.IGNORE_CASE)
+        private val SAMPLE_FMT = Regex("""^(u8|s16|s24|s32|s64|flt|dbl)p?\b""", RegexOption.IGNORE_CASE)
+        private val CHANNELS_NUM = Regex("""(\d+)\s*channels?""", RegexOption.IGNORE_CASE)
+
+        internal const val OUTPUT_SINK_LABEL = "ffplay · SDL audio"
+
+        internal fun parseInputContainer(line: String): String? {
+            val raw = INPUT_CONTAINER.find(line)?.groupValues?.get(1)?.trim()?.ifEmpty { return null } ?: return null
+            val lower = raw.lowercase()
+            return when {
+                "webm" in lower -> "WebM"
+                "matroska" in lower -> "Matroska"
+                "mp4" in lower || "m4a" in lower || "mov" in lower -> "MP4"
+                "mp3" in lower -> "MP3"
+                "flac" in lower -> "FLAC"
+                "ogg" in lower -> "Ogg"
+                "wav" in lower -> "WAV"
+                "aiff" in lower -> "AIFF"
+                "hls" in lower || "applehttp" in lower -> "HLS"
+                "mpegts" in lower -> "MPEG-TS"
+                "aac" in lower || "adts" in lower -> "ADTS"
+                else -> raw.substringBefore(',').trim().uppercase()
+            }
+        }
+
+        internal fun parseDurationBitrateKbps(line: String): Int? =
+            DURATION_BITRATE.find(line)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+
+        internal fun parseAudioStreamSignal(
+            line: String,
+            container: String? = null,
+            fallbackBitrateKbps: Int? = null,
+        ): app.valen.core.AudioSignalInfo? {
+            val detail = AUDIO_STREAM.find(line)?.groupValues?.get(1)?.trim()?.ifEmpty { return null } ?: return null
+            val parts = splitAudioFields(detail)
+            if (parts.isEmpty()) return null
+            val rawCodec = parts[0].substringBefore('(').trim().substringBefore(' ').trim()
+            val codec = app.valen.core.AudioSignalInfo.normalizeCodecName(rawCodec) ?: return null
+            var sampleRateHz: Int? = null
+            var channels: Int? = null
+            var sampleFormat: String? = null
+            var bitDepth: Int? = null
+            var bitrateKbps: Int? = null
+
+            for (idx in 1 until parts.size) {
+                val field = parts[idx].trim()
+                if (field.isEmpty()) continue
+                if (sampleRateHz == null) {
+                    SAMPLE_RATE.find(field)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }?.let {
+                        sampleRateHz = it
+                        continue
+                    }
+                }
+                if (bitrateKbps == null) {
+                    BITRATE_KBPS.find(field)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }?.let {
+                        bitrateKbps = it
+                        continue
+                    }
+                }
+                if (channels == null) {
+                    parseChannels(field)?.let {
+                        channels = it
+                        continue
+                    }
+                }
+                if (sampleFormat == null) {
+                    val fmtMatch = SAMPLE_FMT.find(field)
+                    if (fmtMatch != null) {
+                        val fmtToken = fmtMatch.value.lowercase()
+                        sampleFormat = fmtToken
+                        val explicitBits = EXPLICIT_BIT_DEPTH.find(field)?.groupValues?.get(1)?.toIntOrNull()
+                        bitDepth = explicitBits ?: bitDepthFromSampleFormat(fmtToken)
+                        continue
+                    }
+                }
+            }
+            if (bitDepth == null) {
+                bitDepth = bitDepthFromCodec(rawCodec)
+            }
+            val lossless = app.valen.core.AudioSignalInfo.isLosslessCodec(codec)
+            return app.valen.core.AudioSignalInfo(
+                codec = codec,
+                container = container,
+                bitrateKbps = bitrateKbps ?: fallbackBitrateKbps,
+                sampleRateHz = sampleRateHz,
+                bitDepth = bitDepth,
+                channels = channels,
+                sampleFormat = sampleFormat,
+                lossless = lossless,
+                outputSink = OUTPUT_SINK_LABEL,
+            )
+        }
+
+        internal fun bitDepthFromSampleFormat(sampleFmt: String?): Int? {
+            val fmt = sampleFmt?.trim()?.lowercase()?.removeSuffix("p") ?: return null
+            return when (fmt) {
+                "u8" -> 8
+                "s16" -> 16
+                "s24" -> 24
+                "s32", "flt" -> 32
+                "s64", "dbl" -> 64
+                else -> null
+            }
+        }
+
+        private fun bitDepthFromCodec(rawCodec: String): Int? {
+            val c = rawCodec.lowercase()
+            return when {
+                "s16" in c || "u16" in c -> 16
+                "s24" in c || "u24" in c -> 24
+                "s32" in c || "f32" in c -> 32
+                "u8" in c || "s8" in c -> 8
+                else -> null
+            }
+        }
+
+        private fun parseChannels(field: String): Int? {
+            val lower = field.lowercase().substringBefore('(').trim()
+            return when {
+                lower == "mono" -> 1
+                lower == "stereo" || lower == "downmix" -> 2
+                lower == "2.1" || lower == "3.0" -> 3
+                lower == "quad" || lower == "4.0" -> 4
+                lower == "5.0" -> 5
+                lower.startsWith("5.1") -> 6
+                lower.startsWith("6.1") -> 7
+                lower.startsWith("7.1") -> 8
+                else -> CHANNELS_NUM.find(lower)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+            }
+        }
+
+        private fun splitAudioFields(detail: String): List<String> {
+            val out = ArrayList<String>(6)
+            var depth = 0
+            var start = 0
+            for (i in detail.indices) {
+                when (detail[i]) {
+                    '(' -> depth++
+                    ')' -> if (depth > 0) depth--
+                    ',' -> if (depth == 0) {
+                        out += detail.substring(start, i)
+                        start = i + 1
+                    }
+                }
+            }
+            if (start <= detail.length) out += detail.substring(start)
+            return out
+        }
 
         /** How long effects must stay put before a playing stream is restarted with them. */
         private const val RESTART_SETTLE_MS = 220L
@@ -1168,6 +1340,20 @@ class FfplayPlayer(
             } else {
                 "$trimmed,$extra"
             }
+        }
+
+        /** Labels fallback `ffplay` streams as Valen (music role) on PipeWire / PulseAudio Linux. */
+        internal fun applyDefaultLinuxAudioIdentity(env: MutableMap<String, String>) {
+            if (!System.getProperty("os.name").orEmpty().lowercase().contains("linux")) return
+            env.putIfAbsent("SDL_APP_NAME", "Valen")
+            env.putIfAbsent("PULSE_PROP_application.name", "Valen")
+            env.putIfAbsent("PULSE_PROP_application.id", "app.valen")
+            env.putIfAbsent("PULSE_PROP_application.icon_name", "valen")
+            env.putIfAbsent("PULSE_PROP_media.role", "music")
+            env.putIfAbsent(
+                "PIPEWIRE_PROPS",
+                "{ application.name = Valen application.icon-name = valen application.id = app.valen media.role = Music }",
+            )
         }
     }
 }

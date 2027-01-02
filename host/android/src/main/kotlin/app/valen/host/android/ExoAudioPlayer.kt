@@ -9,6 +9,7 @@ import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -35,7 +36,10 @@ import app.valen.audio.AudioPlayer
 import app.valen.audio.AudioState
 import app.valen.audio.ResolvedStream
 import app.valen.audio.SoundDsp
+import app.valen.core.AudioSignalInfo
+import app.valen.core.SignalSourceType
 import app.valen.core.SoundEffects
+import app.valen.core.VolumeCurve
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +82,7 @@ class ExoAudioPlayer(
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
 
-    private val dsp = SoundDsp()
+    private val dsp = SoundDsp().apply { setNormalizeLoudness(true) }
     private val processor = DspProcessor(dsp)
 
     private val _state = MutableStateFlow(AudioState())
@@ -88,6 +92,11 @@ class ExoAudioPlayer(
     override val state: StateFlow<AudioState> = _state.asStateFlow()
     override val canSeek: Boolean = true
     override val takesEffects: Boolean = true
+
+    /** Live measured audio telemetry extracted from ExoPlayer's selected audio track. */
+    @Volatile
+    var currentSignal: AudioSignalInfo? = null
+        private set
 
     // Main thread only.
     private var exo: ExoPlayer? = null
@@ -135,6 +144,7 @@ class ExoAudioPlayer(
                 error = null
                 started = true
                 bufferingSince = 0L
+                currentSignal = extractSignalInfo(exo?.currentTracks, queued)
                 dsp.setTrackLoudness(queued.loudnessDb)
                 emit()
             }
@@ -142,10 +152,15 @@ class ExoAudioPlayer(
 
         override fun onTracksChanged(tracks: Tracks) {
             val p = exo ?: return
+            currentSignal = extractSignalInfo(tracks, stream)
             if (p.playbackState == Player.STATE_READY && !tracks.isEmpty && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO, true)) {
                 error = "Unsupported audio format"
                 opened?.complete(error)
                 opened = null
+                emit()
+                return
+            }
+            if (currentSignal != null) {
                 emit()
             }
         }
@@ -205,9 +220,9 @@ class ExoAudioPlayer(
             .build()
             .also {
                 it.addListener(listener)
-                it.volume = volume
+                it.volume = playerGain
                 it.playbackParameters = params
-                applyOffloadPreference(it, lastEffects.isFlat)
+                applyOffloadPreference(it, !dsp.active)
                 it.skipSilenceEnabled = lastEffects.skipSilence
             }
     }
@@ -250,6 +265,7 @@ class ExoAudioPlayer(
             volume = volume,
             started = started,
             stalled = bufferingSince != 0L && now - bufferingSince > stallAfterMs,
+            signal = currentSignal,
         )
     }
 
@@ -277,12 +293,13 @@ class ExoAudioPlayer(
             rampJob = null
             releaseFadingOut()
             val p = player()
-            p.volume = volume
+            p.volume = playerGain
             opened?.complete(null)
             val ready = CompletableDeferred<String?>()
             opened = ready
             this.stream = stream
             this.nextStream = null
+            currentSignal = null
             error = null
             started = false
             bufferingSince = 0L
@@ -327,6 +344,7 @@ class ExoAudioPlayer(
             opened = ready
             this.stream = stream
             this.nextStream = null
+            currentSignal = null
             error = null
             started = false
             bufferingSince = 0L
@@ -355,7 +373,7 @@ class ExoAudioPlayer(
                         val elapsed = (System.currentTimeMillis() - startAt).coerceAtLeast(0L)
                         val t = (elapsed.toFloat() / effectiveMs.toFloat()).coerceIn(0f, 1f)
                         val angle = t * (Math.PI / 2.0)
-                        val targetVol = volume
+                        val targetVol = playerGain
                         old.volume = (targetVol * kotlin.math.cos(angle)).toFloat()
                         if (exo === nextPlayer) {
                             nextPlayer.volume = (targetVol * kotlin.math.sin(angle)).toFloat()
@@ -367,7 +385,7 @@ class ExoAudioPlayer(
                     runCatching { old.stop() }
                     runCatching { old.release() }
                     if (fadingOut === old) fadingOut = null
-                    if (exo === nextPlayer) nextPlayer.volume = volume
+                    if (exo === nextPlayer) nextPlayer.volume = playerGain
                 }
             }
             ready
@@ -437,13 +455,13 @@ class ExoAudioPlayer(
                 if (exo !== p) return@launch
                 runCatching {
                     p.playWhenReady = false
-                    p.volume = volume
+                    p.volume = playerGain
                 }
                 emit()
             }
         } else {
             p.playWhenReady = false
-            p.volume = volume
+            p.volume = playerGain
             emit()
         }
     }
@@ -454,7 +472,7 @@ class ExoAudioPlayer(
         rampJob?.cancel()
         // After a failure the player sits idle: it is prepared again where it was.
         if (p.playbackState == Player.STATE_IDLE) { error = null; p.prepare() }
-        val target = volume
+        val target = playerGain
         p.volume = 0f
         p.playWhenReady = true
         emit()
@@ -466,7 +484,7 @@ class ExoAudioPlayer(
                 runCatching { p.volume = target * (step / 6f) }
             }
             if (exo !== p) return@launch
-            runCatching { p.volume = volume }
+            runCatching { p.volume = playerGain }
         }
     }
 
@@ -478,10 +496,17 @@ class ExoAudioPlayer(
         emit()
     }
 
+    private val playerGain: Float get() = VolumeCurve.amplitudeFor(volume)
+
     override suspend fun setVolume(volume: Float) = onMain {
         this.volume = volume.coerceIn(0f, 1f)
-        exo?.volume = this.volume
+        exo?.volume = playerGain
         emit()
+    }
+
+    override fun setLoudnessNormalization(enabled: Boolean) {
+        dsp.setNormalizeLoudness(enabled)
+        main.post { exo?.let { applyOffloadPreference(it, !dsp.active) } }
     }
 
     override suspend fun setEffects(effects: SoundEffects) {
@@ -494,7 +519,7 @@ class ExoAudioPlayer(
             exo?.let { p ->
                 p.playbackParameters = next
                 p.skipSilenceEnabled = e.skipSilence
-                applyOffloadPreference(p, e.isFlat)
+                applyOffloadPreference(p, !dsp.active)
             }
         }
     }
@@ -507,6 +532,7 @@ class ExoAudioPlayer(
         opened = null
         stream = null
         nextStream = null
+        currentSignal = null
         error = null
         started = false
         ticker?.cancel()
@@ -657,5 +683,129 @@ class ExoAudioPlayer(
             return listOfNotNull(e.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' '), cause)
                 .joinToString(": ")
         }
+
+        /** Extracts real [AudioSignalInfo] from ExoPlayer's currently selected audio [Tracks]. */
+        fun extractSignalInfo(tracks: Tracks?, stream: ResolvedStream?): AudioSignalInfo? {
+            if (tracks == null || tracks.isEmpty) return null
+            var selectedFormat: Format? = null
+            var fallbackFormat: Format? = null
+            for (group in tracks.groups) {
+                if (group.type != C.TRACK_TYPE_AUDIO) continue
+                for (i in 0 until group.length) {
+                    val fmt = group.getTrackFormat(i)
+                    if (group.isTrackSelected(i)) {
+                        selectedFormat = fmt
+                        break
+                    }
+                    if (fallbackFormat == null && group.isTrackSupported(i)) {
+                        fallbackFormat = fmt
+                    }
+                }
+                if (selectedFormat != null) break
+            }
+            val fmt = selectedFormat ?: fallbackFormat ?: return null
+            return signalFromFormat(
+                sampleMimeType = fmt.sampleMimeType,
+                containerMimeType = fmt.containerMimeType,
+                codecs = fmt.codecs,
+                bitrate = fmt.bitrate.takeIf { it > 0 }
+                    ?: fmt.averageBitrate.takeIf { it > 0 }
+                    ?: fmt.peakBitrate.takeIf { it > 0 },
+                sampleRate = fmt.sampleRate.takeIf { it > 0 },
+                channelCount = fmt.channelCount.takeIf { it > 0 },
+                pcmEncoding = fmt.pcmEncoding,
+                streamUrl = stream?.url,
+                loudnessDb = stream?.loudnessDb,
+            )
+        }
+
+        /** Pure format-to-[AudioSignalInfo] mapper (unit-testable without ExoPlayer runtime). */
+        internal fun signalFromFormat(
+            sampleMimeType: String?,
+            containerMimeType: String?,
+            codecs: String?,
+            bitrate: Int?,
+            sampleRate: Int?,
+            channelCount: Int?,
+            pcmEncoding: Int,
+            streamUrl: String? = null,
+            loudnessDb: Float? = null,
+        ): AudioSignalInfo {
+            val codec = resolveCodec(codecs, sampleMimeType)
+            val container = resolveContainer(containerMimeType, sampleMimeType, streamUrl)
+            val bitrateKbps = bitrate?.takeIf { it > 0 }?.let { ((it + 500) / 1000).coerceAtLeast(1) }
+            val bitDepth = resolveBitDepth(pcmEncoding)
+            val sampleFormat = resolveSampleFormat(pcmEncoding)
+            val lossless = AudioSignalInfo.isLosslessCodec(codec)
+            val sourceType = when {
+                streamUrl != null && isLocalUri(streamUrl) -> SignalSourceType.LOCAL_FILE
+                else -> SignalSourceType.STREAM
+            }
+            return AudioSignalInfo(
+                codec = codec,
+                container = container,
+                bitrateKbps = bitrateKbps,
+                sampleRateHz = sampleRate?.takeIf { it > 0 },
+                bitDepth = bitDepth,
+                channels = channelCount?.takeIf { it > 0 },
+                sampleFormat = sampleFormat,
+                lossless = lossless,
+                sourceType = sourceType,
+                outputSink = OUTPUT_SINK_LABEL,
+                loudnessDb = loudnessDb,
+            )
+        }
+
+        private fun resolveCodec(codecs: String?, sampleMimeType: String?): String? {
+            AudioSignalInfo.normalizeCodecName(codecs)?.let { return it }
+            return when (sampleMimeType?.lowercase()) {
+                MimeTypes.AUDIO_OPUS -> "Opus"
+                MimeTypes.AUDIO_AAC -> "AAC"
+                MimeTypes.AUDIO_FLAC -> "FLAC"
+                MimeTypes.AUDIO_ALAC -> "ALAC"
+                MimeTypes.AUDIO_MPEG, MimeTypes.AUDIO_MPEG_L1, MimeTypes.AUDIO_MPEG_L2 -> "MP3"
+                MimeTypes.AUDIO_VORBIS -> "Vorbis"
+                MimeTypes.AUDIO_RAW -> "PCM"
+                MimeTypes.AUDIO_WAV -> "WAV"
+                MimeTypes.AUDIO_AC3 -> "AC-3"
+                MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> "E-AC-3"
+                else -> AudioSignalInfo.normalizeCodecName(sampleMimeType?.substringAfter('/'))
+            }
+        }
+
+        private fun resolveContainer(containerMimeType: String?, sampleMimeType: String?, streamUrl: String?): String? {
+            if (streamUrl != null && isHls(streamUrl)) return "HLS"
+            val mime = containerMimeType?.lowercase() ?: sampleMimeType?.lowercase() ?: return null
+            return when {
+                "mp4" in mime || "m4a" in mime -> "MP4"
+                "webm" in mime -> "WebM"
+                "matroska" in mime || "mkv" in mime -> "MKV"
+                "ogg" in mime -> "Ogg"
+                "flac" in mime -> "FLAC"
+                "mpegurl" in mime || "m3u8" in mime -> "HLS"
+                "mpeg" in mime -> "MP3"
+                "wav" in mime -> "WAV"
+                else -> null
+            }
+        }
+
+        private fun resolveBitDepth(pcmEncoding: Int): Int? = when (pcmEncoding) {
+            C.ENCODING_PCM_8BIT -> 8
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> 16
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+            else -> null
+        }
+
+        private fun resolveSampleFormat(pcmEncoding: Int): String? = when (pcmEncoding) {
+            C.ENCODING_PCM_8BIT -> "8-bit PCM"
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> "16-bit PCM"
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "24-bit PCM"
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "32-bit PCM"
+            C.ENCODING_PCM_FLOAT -> "32-bit float"
+            else -> null
+        }
+
+        const val OUTPUT_SINK_LABEL = "ExoPlayer · AudioTrack"
     }
 }

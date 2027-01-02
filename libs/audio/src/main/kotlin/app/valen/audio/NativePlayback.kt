@@ -4,6 +4,9 @@ package app.valen.audio
 import app.valen.core.AudioQuality
 import app.valen.core.PlayerSnapshot
 import app.valen.core.ProviderEvent
+import app.valen.core.ProviderId
+import app.valen.core.RadioStation
+import app.valen.core.SignalSourceType
 import app.valen.core.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -116,6 +119,9 @@ class NativePlayback(
     /** The stream playing is the song kept on disk (it may be damaged). */
     private var fromDisk = false
 
+    /** Optional loudness reported by the resolved stream (YouTube loudnessDb / ReplayGain). */
+    @Volatile private var currentLoudnessDb: Float? = null
+
     /** Where the last reopen started, for telling a song that ends early from one that broke. */
     private var reopenedAt = -1L
 
@@ -146,8 +152,9 @@ class NativePlayback(
         } else {
             steadySince = 0L
         }
-        val duration = s.durationMs.takeIf { it > 0 } ?: track.durationMs
-        val known = duration > 0
+        val isLive = RadioStation.isLiveRadio(track)
+        val duration = if (isLive) 0L else (s.durationMs.takeIf { it > 0 } ?: track.durationMs)
+        val known = !isLive && duration > 0
         // Close to the end is the end: a reopen or a seek there that makes no sound, or a failure in
         // the last seconds, is the song running out rather than breaking.
         val atEnd = known && s.positionMs >= duration - EARLY_END_MS
@@ -174,7 +181,7 @@ class NativePlayback(
                 failOnce(track, s.positionMs, s.error ?: "${track.provider.label} stopped sending the song")
                 return
             }
-        } else if (s.ended && sounded && known && !isPreview && s.positionMs < duration - EARLY_END_MS &&
+        } else if (!isLive && s.ended && sounded && known && !isPreview && s.positionMs < duration - EARLY_END_MS &&
             !reopenNearEnd && recoveries < MAX_RECOVERIES
         ) {
             // An early end: the connection closed before the song was over.
@@ -189,16 +196,28 @@ class NativePlayback(
             endedFor = track.key
             _events.tryEmit(ProviderEvent.TrackEnded(track.key))
         }
+        val sourceType = when {
+            isLive -> SignalSourceType.LIVE_RADIO
+            track.provider == ProviderId.LOCAL -> SignalSourceType.LOCAL_FILE
+            fromDisk -> SignalSourceType.CACHED
+            else -> SignalSourceType.STREAM
+        }
+        val enrichedSignal = s.signal?.copy(
+            sourceType = sourceType,
+            loudnessDb = currentLoudnessDb ?: s.signal.loudnessDb,
+        )
         _snapshot.value = PlayerSnapshot(
             track = track,
             isPlaying = s.playing,
             isBuffering = s.buffering,
             positionMs = s.positionMs,
             durationMs = duration,
-            canSeek = player.canSeek,
+            canSeek = player.canSeek && !isLive,
             canSkip = true,
             volume = volume,
             error = if (ends) null else (s.error ?: lastError),
+            signal = enrichedSignal,
+            isLive = isLive,
         )
     }
 
@@ -229,7 +248,12 @@ class NativePlayback(
                 val stream = streamFor(idOf(track), fresh = true).copy(cacheKey = keyOf(track))
                 handing.withLock {
                     if (gen != generation.get() || current !== track) return@withLock
-                    synchronized(publishing) { reopenedAt = at; fromDisk = false; isPreview = stream.preview }
+                    synchronized(publishing) {
+                        reopenedAt = at
+                        fromDisk = false
+                        isPreview = stream.preview
+                        currentLoudnessDb = stream.loudnessDb
+                    }
                     playStream(stream.withDurationOf(track), at)
                 }
             } catch (e: CancellationException) {
@@ -323,6 +347,7 @@ class NativePlayback(
             sounded = false
             fromKept = false
             fromDisk = false
+            currentLoudnessDb = null
             reopenedAt = -1L
             steadySince = 0L
             failedThisPlay = false
@@ -333,15 +358,17 @@ class NativePlayback(
         }
         try {
             val at = startMs.coerceAtLeast(0L)
+            val isLive = RadioStation.isLiveRadio(track)
             _snapshot.value = PlayerSnapshot(
                 track = track,
                 isPlaying = false,
                 isBuffering = true,
                 positionMs = at,
-                durationMs = track.durationMs,
-                canSeek = player.canSeek,
+                durationMs = if (isLive) 0L else track.durationMs,
+                canSeek = player.canSeek && !isLive,
                 canSkip = true,
                 volume = volume,
+                isLive = isLive,
             )
             val id = idOf(track)
             val key = keyOf(track)
@@ -379,7 +406,12 @@ class NativePlayback(
             try {
                 handing.withLock {
                     if (gen != generation.get()) return
-                    synchronized(publishing) { fromKept = kept; fromDisk = offline != null; isPreview = stream.preview }
+                    synchronized(publishing) {
+                        fromKept = kept
+                        fromDisk = offline != null
+                        isPreview = stream.preview
+                        currentLoudnessDb = stream.loudnessDb
+                    }
                     try {
                         val resolved = stream.withDurationOf(track, fromCache = offline != null)
                         if (crossfadeMs > 0) {
@@ -396,6 +428,7 @@ class NativePlayback(
                         if (offline != null) cache?.forget(key)
                         synchronized(publishing) { fromKept = false; fromDisk = false }
                         val fresh = streamFor(id, fresh = true).copy(cacheKey = key)
+                        synchronized(publishing) { currentLoudnessDb = fresh.loudnessDb }
                         val resolvedFresh = fresh.withDurationOf(track)
                         if (crossfadeMs > 0) {
                             crossfadeStream(resolvedFresh, crossfadeMs, fadeOutAtMs, fadeOverlapMs, alignToPlan)
@@ -431,7 +464,7 @@ class NativePlayback(
     }
 
     private fun mayCache(track: Track, stream: ResolvedStream): Boolean =
-        maxOf(track.durationMs, stream.durationMs) <= MAX_CACHE_DURATION_MS
+        !RadioStation.isLiveRadio(track) && maxOf(track.durationMs, stream.durationMs) <= MAX_CACHE_DURATION_MS
 
     /** Looks the song likely next up ahead, and has the disk keep it, so it starts without a wait. */
     suspend fun prepare(track: Track) {
@@ -528,6 +561,8 @@ class NativePlayback(
 
     suspend fun setEffects(effects: app.valen.core.SoundEffects) = player.setEffects(effects)
 
+    fun setLoudnessNormalization(enabled: Boolean) = player.setLoudnessNormalization(enabled)
+
     suspend fun setVolume(value: Float) {
         volume = value.coerceIn(0f, 1f)
         player.setVolume(volume)
@@ -545,6 +580,7 @@ class NativePlayback(
         current = null
         lastError = null
         endedFor = null
+        currentLoudnessDb = null
         pausedAt = 0L
         fadeOutAtMs = null
         fadeOverlapMs = 0
@@ -627,16 +663,18 @@ class NativePlayback(
 
     private fun failed(track: Track, at: Long, message: String) {
         lastError = message
+        val isLive = RadioStation.isLiveRadio(track)
         _snapshot.value = PlayerSnapshot(
             track = track,
             isPlaying = false,
             isBuffering = false,
             positionMs = at,
-            durationMs = track.durationMs,
-            canSeek = player.canSeek,
+            durationMs = if (isLive) 0L else track.durationMs,
+            canSeek = player.canSeek && !isLive,
             canSkip = true,
             volume = volume,
             error = message,
+            isLive = isLive,
         )
         _events.tryEmit(ProviderEvent.Failed(message, track.key))
     }

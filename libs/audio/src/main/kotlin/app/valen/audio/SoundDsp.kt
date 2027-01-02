@@ -34,12 +34,14 @@ import kotlin.math.sin
 class SoundDsp {
     private val pending = java.util.concurrent.atomic.AtomicReference<SoundEffects?>(SoundEffects.FLAT)
     @Volatile private var wantFlat = true
+    @Volatile private var wantNormalize = false
     private var e: SoundEffects = SoundEffects.FLAT
     private var flat = true
 
     private var rate = 48_000
     private var channels = 2
 
+    private val leveler = LoudnessLeveler()
     private var filters: Array<Filter> = emptyArray()
     private var gain = 1f
     private var targetGain = 1f
@@ -92,6 +94,8 @@ class SoundDsp {
     fun configure(sampleRate: Int, channelCount: Int) {
         rate = sampleRate.coerceAtLeast(8_000)
         channels = channelCount.coerceIn(1, 2)
+        leveler.configure(rate, channels)
+        leveler.reset(trackLoudnessDb)
         // Everything is laid out again for the new rate: the newest settings if some are waiting.
         pending.compareAndSet(null, e)
         envelopeDb = -120f
@@ -107,6 +111,7 @@ class SoundDsp {
 
     /** Clears filter, echo, reverb, and envelope memory (e.g., on seek or flush). */
     fun reset() {
+        leveler.reset(trackLoudnessDb)
         filters.forEach { it.reset() }
         echoLine.forEach { it.fill(0f) }
         echoPos = 0
@@ -128,7 +133,13 @@ class SoundDsp {
     /** Optional per-track loudness metadata in dB (e.g. YouTube loudnessDb or ReplayGain). */
     fun setTrackLoudness(loudnessDb: Float?) {
         trackLoudnessDb = loudnessDb
+        leveler.setKnownLoudnessDb(loudnessDb)
         pending.compareAndSet(null, e)
+    }
+
+    /** Enables or disables Valen's `-14 LUFS` cross-source loudness normalization live. */
+    fun setNormalizeLoudness(enabled: Boolean) {
+        wantNormalize = enabled
     }
 
     /** New settings ([SoundEffects.effective] is taken here: off is flat). */
@@ -139,14 +150,19 @@ class SoundDsp {
     }
 
     /** Whether anything at all is done to the samples now (read on every buffer: no work in it). */
-    val active: Boolean get() = !wantFlat
+    val active: Boolean get() = !wantFlat || wantNormalize
 
     /**
      * Processes [frames] interleaved frames of [samples] in place ([channels] per frame, the
-     * values about ±1). Flat settings leave them exactly as they were.
+     * values about ±1). Flat settings leave them exactly as they were unless loudness unification
+     * is enabled.
      */
     fun process(samples: FloatArray, frames: Int) {
         pending.getAndSet(null)?.let { apply(it) }
+        val doNormalize = wantNormalize || e.normalizeVolume
+        if (doNormalize) {
+            leveler.process(samples, frames, applyGain = true)
+        }
         if (flat) return
         val n = channels
         for (f in 0 until frames) {
@@ -278,8 +294,8 @@ class SoundDsp {
         // A filter still in the chain keeps its memory, so a change in one band does not click in the others.
         val old = filters
         filters = list.map { f -> old.firstOrNull { it.same(f) }?.let { f.carryOn(it) } ?: f }.toTypedArray()
-        val normDb = if (s.normalizeVolume) (-(trackLoudnessDb ?: 0f)).coerceIn(-12f, 6f) else 0f
-        val preampDb = s.preamp + (if (parametric.enabled) parametric.preamp else 0f) + s.outputHeadroomDb(sr) + normDb
+        // Loudness normalization is handled by [leveler] before the EQ stage.
+        val preampDb = s.preamp + (if (parametric.enabled) parametric.preamp else 0f) + s.outputHeadroomDb(sr)
         targetGain = 10f.pow(preampDb / 20f)
         gainStep = (1f - exp(-1f / (0.012f * sr))).coerceIn(0.0005f, 0.05f)
         if (filters.isEmpty() && old.isEmpty()) gain = targetGain

@@ -9,7 +9,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,8 +20,10 @@ import android.net.wifi.WifiManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
@@ -30,6 +31,7 @@ import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.media.MediaBrowserServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import app.valen.core.PlayerSnapshot
 import app.valen.core.Track
@@ -50,7 +52,7 @@ import java.util.concurrent.TimeUnit
  * their audio) while it publishes the media session — notification, lock screen, Bluetooth buttons,
  * headsets — from the coordinator's snapshot and queue.
  */
-class PlaybackService : Service() {
+class PlaybackService : MediaBrowserServiceCompat() {
     private lateinit var session: MediaSessionCompat
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, err ->
@@ -67,6 +69,8 @@ class PlaybackService : Service() {
     private var lastRate = 1f
     private var lastQueue: List<Track>? = null
     private var lastIndex = -2
+    private var lastLiked: Boolean? = null
+    private var lastShuffle: Boolean? = null
     private var lastNotifiedCover: Bitmap? = null
     private var coverUrl: String? = null
     private var cover: Bitmap? = null
@@ -94,6 +98,7 @@ class PlaybackService : Service() {
                 .build())
             isActive = true
         }
+        sessionToken = session.sessionToken
         publishNow()
     }
 
@@ -119,7 +124,71 @@ class PlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onBind(intent: Intent?): android.os.IBinder? = null
+    override fun onGetRoot(
+        clientPackageName: String,
+        clientUid: Int,
+        rootHints: Bundle?,
+    ): BrowserRoot = BrowserRoot(AutoBrowseTree.ROOT_ID, AutoBrowseTree.rootExtras())
+
+    override fun onLoadChildren(
+        parentId: String,
+        result: Result<MutableList<MediaBrowserCompat.MediaItem>>,
+    ) {
+        result.detach()
+        scope.launch(Dispatchers.Default) {
+            val items = runCatching {
+                val data = currentAutoData()
+                AutoBrowseTree.childrenOf(parentId, data)
+                    .map { it.toMediaItem() }
+                    .toMutableList()
+            }.getOrElse { mutableListOf() }
+            runCatching { result.sendResult(items) }
+        }
+    }
+
+    override fun onSearch(
+        query: String,
+        extras: Bundle?,
+        result: Result<MutableList<MediaBrowserCompat.MediaItem>>,
+    ) {
+        result.detach()
+        scope.launch(Dispatchers.IO) {
+            val items = runCatching {
+                val bridge = AndroidPlayback.autoBridge
+                val remote = if (query.isNotBlank() && bridge != null) {
+                    runCatching { bridge.search(query) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val nodes = if (remote.isNotEmpty()) {
+                    AutoBrowseTree.searchNodes(remote)
+                } else {
+                    AutoBrowseTree.filterLocal(query, currentAutoData())
+                }
+                nodes.map { it.toMediaItem() }.toMutableList()
+            }.getOrElse { mutableListOf() }
+            runCatching { result.sendResult(items) }
+        }
+    }
+
+    private fun currentAutoData(): AutoDataSource {
+        val bridge = AndroidPlayback.autoBridge
+        return AutoDataSource(
+            queue = AndroidPlayback.queue,
+            currentIndex = AndroidPlayback.index,
+            liked = bridge?.likedTracks().orEmpty(),
+            playlists = bridge?.playlists().orEmpty(),
+            offline = bridge?.offlineTracks().orEmpty(),
+            radioStations = bridge?.savedRadioStations().orEmpty(),
+            recent = bridge?.recentTracks().orEmpty(),
+        )
+    }
+
+    internal fun notifyBrowseChanged(parentId: String) {
+        main.post {
+            runCatching { notifyChildrenChanged(parentId) }
+        }
+    }
 
     override fun onDestroy() {
         AndroidPlayback.service = null
@@ -238,16 +307,21 @@ class PlaybackService : Service() {
         val info = AndroidPlayback.current
         val now = android.os.SystemClock.elapsedRealtime()
         val rate = AndroidPlayback.rate
+        val liked = AndroidPlayback.autoBridge?.isCurrentLiked() == true
+        val shuffle = AndroidPlayback.autoBridge?.isShuffleEnabled() == true
         // The coordinator sends its clock a few times a second; the session extrapolates the
         // position itself, so it is only told what it could not have guessed.
         val steady = info != null && foreground && lastNotifiedCover === cover && rate == lastRate &&
             AndroidPlayback.queue === lastQueue && AndroidPlayback.index == lastIndex &&
+            liked == lastLiked && shuffle == lastShuffle &&
             lastState?.let { onCourse(it, info, now - lastStateAt, rate) } == true
         if (steady) return
         lastState = info
         lastStateAt = now
         lastRate = rate
         lastIndex = AndroidPlayback.index
+        lastLiked = liked
+        lastShuffle = shuffle
         // Also while the next song starts (it is looked up over the network with the screen off).
         // Skip the WifiLock for local/offline tracks so local playback does not keep the radio awake.
         val activePlayback = info?.isPlaying == true || info?.isBuffering == true
@@ -306,12 +380,31 @@ class PlaybackService : Service() {
             else -> PlaybackStateCompat.STATE_PAUSED
         }
         val active = if (AndroidPlayback.index >= 0) AndroidPlayback.index.toLong() else MediaSessionCompat.QueueItem.UNKNOWN_ID.toLong()
+        val bridge = AndroidPlayback.autoBridge
+        val liked = bridge?.isCurrentLiked() == true
+        val shuffle = bridge?.isShuffleEnabled() == true
         runCatching {
-            session.setPlaybackState(PlaybackStateCompat.Builder()
+            val builder = PlaybackStateCompat.Builder()
                 .setActions(ACTIONS)
                 .setState(state, info?.positionMs ?: 0L, if (info?.isPlaying == true && info.isBuffering.not()) AndroidPlayback.rate else 0f)
                 .setActiveQueueItemId(active)
-                .build())
+            if (bridge != null) {
+                builder.addCustomAction(
+                    PlaybackStateCompat.CustomAction.Builder(
+                        ACTION_TOGGLE_LIKE,
+                        getString(if (liked) R.string.valen_liked else R.string.valen_like),
+                        if (liked) R.drawable.ic_valen_heart_filled else R.drawable.ic_valen_heart_outline,
+                    ).build(),
+                )
+                builder.addCustomAction(
+                    PlaybackStateCompat.CustomAction.Builder(
+                        ACTION_TOGGLE_SHUFFLE,
+                        getString(if (shuffle) R.string.valen_shuffle_on else R.string.valen_shuffle),
+                        if (shuffle) R.drawable.ic_valen_shuffle_on else R.drawable.ic_valen_shuffle,
+                    ).build(),
+                )
+            }
+            session.setPlaybackState(builder.build())
         }
     }
 
@@ -426,6 +519,33 @@ class PlaybackService : Service() {
         override fun onSkipToPrevious() = AndroidPlayback.controls?.previous() ?: Unit
         override fun onSeekTo(pos: Long) = AndroidPlayback.controls?.seek(pos) ?: Unit
         override fun onSkipToQueueItem(id: Long) = AndroidPlayback.controls?.skipToIndex(id.toInt()) ?: Unit
+        override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
+            val id = mediaId?.takeIf { it.isNotBlank() } ?: return
+            scope.launch {
+                runCatching { AndroidPlayback.autoBridge?.playMediaId(id) }
+            }
+        }
+        override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+            scope.launch {
+                runCatching { AndroidPlayback.autoBridge?.playSearchQuery(query.orEmpty()) }
+            }
+        }
+        override fun onCustomAction(action: String?, extras: Bundle?) {
+            when (action) {
+                ACTION_TOGGLE_LIKE -> {
+                    AndroidPlayback.autoBridge?.toggleLike()
+                    publish()
+                }
+                ACTION_TOGGLE_SHUFFLE -> {
+                    AndroidPlayback.autoBridge?.toggleShuffle()
+                    publish()
+                }
+                ACTION_CYCLE_REPEAT -> {
+                    AndroidPlayback.autoBridge?.cycleRepeat()
+                    publish()
+                }
+            }
+        }
         override fun onStop() {
             AndroidPlayback.controls?.pause()
             endSession()
@@ -524,12 +644,16 @@ class PlaybackService : Service() {
         private const val ACTION_NEXT = "app.valen.action.NEXT"
         private const val ACTION_PREVIOUS = "app.valen.action.PREVIOUS"
         private const val ACTION_STOP = "app.valen.action.STOP"
+        const val ACTION_TOGGLE_LIKE = "app.valen.action.TOGGLE_LIKE"
+        const val ACTION_TOGGLE_SHUFFLE = "app.valen.action.TOGGLE_SHUFFLE"
+        const val ACTION_CYCLE_REPEAT = "app.valen.action.CYCLE_REPEAT"
 
-        /** What the lock screen, a headset and Bluetooth may ask for. */
+        /** What the lock screen, a headset, Bluetooth and Android Auto may ask for. */
         private val ACTIONS = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_STOP or
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-            PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_SKIP_TO_QUEUE_ITEM
+            PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_SKIP_TO_QUEUE_ITEM or
+            PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH
 
         /** Artwork kept for the notification and the session: 256 px is crisp on Android media controls. */
         private const val COVER_MAX_PX = 256

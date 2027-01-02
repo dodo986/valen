@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import app.valen.core.PlayerSnapshot
+import app.valen.core.Playlist
+import app.valen.core.RadioStation
 import app.valen.core.Track
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,9 +34,33 @@ object AndroidPlayback {
         fun skipToIndex(index: Int) {}
     }
 
+    /**
+     * Bridge giving [PlaybackService] (Android Auto & MediaBrowser clients) live access to
+     * Valen's library, search, and playback actions without coupling `:host:android` to runtime wiring.
+     */
+    interface AutoBridge {
+        fun playlists(): List<Playlist>
+        fun likedTracks(): List<Track>
+        fun offlineTracks(): List<Track>
+        fun savedRadioStations(): List<RadioStation>
+        fun recentTracks(): List<Track>
+        suspend fun search(query: String): List<Track>
+        suspend fun playMediaId(mediaId: String)
+        suspend fun playSearchQuery(query: String)
+        fun toggleLike()
+        fun toggleShuffle()
+        fun cycleRepeat()
+        fun isCurrentLiked(): Boolean
+        fun isShuffleEnabled(): Boolean = false
+    }
+
     /** Set once by the app's runtime; the coordinator behind it. */
     @Volatile
     var controls: Controls? = null
+
+    /** Set once by the app's runtime; backs Android Auto browse, voice search, and custom actions. */
+    @Volatile
+    var autoBridge: AutoBridge? = null
 
     /** Shared OkHttp client for notification artwork fetches. */
     @Volatile
@@ -112,6 +138,17 @@ object AndroidPlayback {
         this.index = index
         queueTitle = if (tracks.isEmpty()) null else "Playing next"
         service?.publishQueue()
+        service?.notifyBrowseChanged(AutoBrowseTree.QUEUE_ID)
+    }
+
+    /** Refreshes MediaSession custom actions (e.g. Like / Shuffle icons on Android Auto). */
+    fun notifyAutoStateChanged() {
+        service?.publish()
+    }
+
+    /** Notifies connected MediaBrowser clients (Android Auto) that a browse node changed. */
+    fun notifyBrowseChanged(parentId: String = AutoBrowseTree.ROOT_ID) {
+        service?.notifyBrowseChanged(parentId)
     }
 
     /** Starts the service (a play is about to make sound, so a foreground service must be there). */

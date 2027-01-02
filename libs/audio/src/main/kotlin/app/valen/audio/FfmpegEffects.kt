@@ -64,7 +64,10 @@ object FfmpegEffects {
         }
         if (e.evenOut >= 0.005f) chain += compressor(e.evenOut)
         if (e.normalizeVolume) {
-            if ("dynaudnorm" in filters) chain += "dynaudnorm=f=150:g=15:p=0.92:m=6"
+            when {
+                "loudnorm" in filters -> chain += "loudnorm=I=-14:TP=-1.5:LRA=11:dual_mono=true"
+                "dynaudnorm" in filters -> chain += "dynaudnorm=f=500:g=31:p=0.55:m=4:s=0"
+            }
         }
         if (e.skipSilence && "silenceremove" in filters) {
             chain += "silenceremove=start_periods=1:start_silence=0.2:start_threshold=-45dB:stop_periods=-1:stop_duration=0.45:stop_threshold=-45dB"

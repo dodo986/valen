@@ -78,6 +78,12 @@ class ChromeLauncher(
 
     @Volatile private var process: Process? = null
 
+    /** Live root PID of the Chrome process launched by this instance (used for Windows WASAPI grouping). */
+    val browserPid: Long? get() = process?.pid()
+
+    /** Linux only: local PulseAudio proxy rewriting Chromium's audio stream identity to "Valen". */
+    @Volatile private var pulseProxy: ValenPulseProxy? = null
+
     /** Windows only: the job object that ends the browser when Valen does. */
     @Volatile private var job: Windows.KillOnCloseJob? = null
 
@@ -258,9 +264,13 @@ class ChromeLauncher(
      * be picked out of the process list by its flags the way Linux reads `/proc`.
      */
     private fun launch(command: List<String>, log: Path): Process? = runCatching {
-        ProcessBuilder(if (Windows.isWindows) command else guarded(command))
-            .also { it.environment().remove("LD_PRELOAD") }
-            .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
+        val pb = ProcessBuilder(if (Windows.isWindows) command else guarded(command))
+        pb.environment().remove("LD_PRELOAD")
+        if (!Windows.isWindows) {
+            val proxy = pulseProxy ?: ValenPulseProxy.start()?.also { pulseProxy = it }
+            pb.environment().putAll(proxy?.environment() ?: ValenPulseProxy.baseEnvProperties())
+        }
+        pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
             .redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()))
             .start()
     }.onFailure { lastError = "Could not start Chrome: ${it.message}" }.getOrNull()?.also { started ->
@@ -487,6 +497,8 @@ class ChromeLauncher(
             p.destroy()
             if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly()
         }
+        pulseProxy?.close()
+        pulseProxy = null
     }
 
     companion object {
