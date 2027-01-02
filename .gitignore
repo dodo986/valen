@@ -7,6 +7,7 @@ local.properties
 .DS_Store
 .kotlin/
 docs/screens/*.tmp
-.unslop-anything/wiring.json
 tools/room/Untitled.blend
 *.blend1
+__pycache__/
+*.py[cod]
