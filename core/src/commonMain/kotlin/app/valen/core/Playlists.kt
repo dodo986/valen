@@ -37,6 +37,8 @@ data class Playlist(
     val note: String? = null,
     /** How a smart playlist was made, so it can be made again; null for any other list. */
     val smart: SmartSpec? = null,
+    /** Dynamic rule-based smart playlist definition, evaluated live against the library and stats. */
+    val rules: SmartRuleSet? = null,
     /**
      * Songs added here to a list read from a service or made by the mixer. A refresh or a remake
      * brings the source's songs back as they are; these are put back after them, so a song added
@@ -56,20 +58,23 @@ data class Playlist(
     /** The one list the heart fills. */
     val isLiked: Boolean get() = id == LIKED_PLAYLIST_ID
 
+    /** True when this playlist is dynamically built from boolean rules. */
+    val isRuleSmart: Boolean get() = rules != null
+
     /**
      * A list the person makes by hand: songs can be added and removed and it keeps them. A list read
      * from a service or made by the mixer is not one — a refresh or a remake would replace its songs.
      */
-    val isOwn: Boolean get() = source == null && smart == null && !isLiked && !isOffline
+    val isOwn: Boolean get() = source == null && smart == null && rules == null && !isLiked && !isOffline
 
     /** "Offline": Valen fills it with every song that plays with no network, and empties it. */
     val isOffline: Boolean get() = id == OFFLINE_PLAYLIST_ID
 
-    /** Every list takes songs but Liked songs, which the heart fills, and Offline, which Valen fills. */
-    val takesSongs: Boolean get() = !isLiked && !isOffline
+    /** Every list takes songs but Liked songs, which the heart fills, Offline, and rule-based lists. */
+    val takesSongs: Boolean get() = !isLiked && !isOffline && !isRuleSmart
 
-    /** A list whose songs come from elsewhere (a service, the mixer), so additions are kept apart. */
-    val isSourced: Boolean get() = source != null || smart != null
+    /** A list whose songs come from elsewhere (a service, the mixer, rules), so additions are kept apart. */
+    val isSourced: Boolean get() = source != null || smart != null || rules != null
 }
 
 /** The id of "Liked songs": fixed, so every like lands in the same list on every start. */
@@ -225,6 +230,7 @@ class PlaylistLibrary(
         unmatched: List<UnmatchedEntry> = emptyList(),
         note: String? = null,
         smart: SmartSpec? = null,
+        rules: SmartRuleSet? = null,
         /** Replaces this playlist in place (a smart list made again) instead of adding one. */
         replacing: String? = null,
     ): Playlist = mutex.withLock {
@@ -246,6 +252,7 @@ class PlaylistLibrary(
             unmatched = unmatched,
             note = note,
             smart = smart ?: existing?.smart,
+            rules = rules ?: existing?.rules,
             added = added,
             removed = removed,
             renamed = existing?.renamed == true,
@@ -257,6 +264,31 @@ class PlaylistLibrary(
         runCatching { onLocalMutation?.invoke(PlaylistMutation.Upserted(playlist)) }
         playlist
     }
+
+    /** Updates metadata of a local/edited [Track] across every playlist that holds its key. */
+    suspend fun updateTrackMetadata(updated: Track) = mutex.withLock {
+        var changed = false
+        val next = _playlists.value.map { pl ->
+            val hasTrack = pl.tracks.any { it.key == updated.key }
+            val hasAdded = pl.added.any { it.key == updated.key }
+            if (!hasTrack && !hasAdded) pl
+            else {
+                changed = true
+                pl.copy(
+                    tracks = pl.tracks.map { if (it.key == updated.key) updated else it },
+                    added = pl.added.map { if (it.key == updated.key) updated else it },
+                )
+            }
+        }
+        if (changed) {
+            _playlists.value = next
+            store.save(next)
+        }
+    }
+
+    /** All unique tracks currently known across every playlist in the library. */
+    fun allKnownTracks(): List<Track> =
+        _playlists.value.asSequence().flatMap { it.tracks.asSequence() }.distinctBy { it.key }.toList()
 
     /** Removes every playlist, on disk too. */
     suspend fun clear() = mutex.withLock {

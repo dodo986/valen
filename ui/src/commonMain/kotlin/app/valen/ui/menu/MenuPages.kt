@@ -36,12 +36,18 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sensors
@@ -51,6 +57,7 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -112,6 +119,7 @@ import app.valen.ui.theme.Radii
 import app.valen.ui.theme.Space
 import app.valen.ui.theme.TrackType
 import app.valen.ui.theme.ValenColors
+import app.valen.ui.theme.timeStyle
 import app.valen.ui.util.formatTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -161,6 +169,10 @@ internal fun MainPage(
     val uri = LocalUriHandler.current
     val fill = stepFill(glass)
     val browser = LocalBrowser.current
+    val openSignalPath = app.valen.ui.LocalSignalPathOpener.current
+    val loopTapeHost = app.valen.ui.LocalLoopTapeHost.current
+    val openTagEditor = app.valen.ui.LocalTagEditorOpener.current
+    val abLoop by coordinator.abLoop.collectAsState()
 
     val candidates = buildList {
         if (origin != MenuOrigin.Player && !isCurrent) {
@@ -212,16 +224,18 @@ internal fun MainPage(
                 }
             }
             add {
-                val langLabel = TranslationLanguages.labelFor(settings.lyricsTranslateLang)
+                val translateSummary = translateRowSummary(settings.lyricsTranslateLang, settings.lyricsRomanize)
+                val active = settings.lyricsTranslateLang != null || settings.lyricsRomanize
                 MenuRow(
                     Icons.Rounded.Translate,
                     "Translate lyrics",
                     onClick = { onPage(MenuPage.TranslateLang) },
                 ) {
                     Text(
-                        text = langLabel,
+                        text = translateSummary,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (settings.lyricsTranslateLang != null) ValenColors.Primary else ValenColors.Text2,
+                        color = if (active) ValenColors.Primary else ValenColors.Text2,
+                        maxLines = 1,
                     )
                     Chevron()
                 }
@@ -251,16 +265,59 @@ internal fun MainPage(
                 }
             }
             add {
-                val sound by coordinator.sound.collectAsState()
-                MenuRow(Icons.Rounded.GraphicEq, "Sound", onClick = onSound) {
+                val signalInfo = snapshot?.signal
+                val shortSignal = signalInfo?.sampleRateHz?.takeIf { it > 0 }?.let {
+                    app.valen.core.AudioSignalInfo.formatSampleRate(it)
+                } ?: signalInfo?.codec?.substringBefore('/')?.trim()?.takeIf { it.isNotBlank() } ?: "Inspect"
+                MenuRow(Icons.Rounded.Tune, "Signal path", onClick = { onClose(); openSignalPath() }) {
                     Text(
-                        text = when {
-                            coordinator.effectSupport(track) is app.valen.core.EffectSupport.None -> "Off on ${track.provider.short}"
-                            !sound.on || sound.isFlat -> "As recorded"
-                            else -> SoundPresets.byId(sound.preset)?.name ?: "My sound"
-                        },
+                        text = shortSignal,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (sound.on && !sound.isFlat) ValenColors.Primary else ValenColors.Text2,
+                        color = ValenColors.Text2,
+                        maxLines = 1,
+                    )
+                    Chevron()
+                }
+            }
+            if (snapshot?.isLive != true) {
+                add {
+                    val loopForThis = abLoop?.takeIf { it.trackKey == track.key }
+                    val loopLabel = when {
+                        loopForThis?.isActive == true -> "${formatTime(loopForThis.startMs ?: 0L)} – ${formatTime(loopForThis.endMs ?: 0L)}"
+                        loopForThis?.hasStart == true -> "A at ${formatTime(loopForThis.startMs ?: 0L)}"
+                        else -> "Off"
+                    }
+                    MenuRow(
+                        Icons.Rounded.Repeat,
+                        "A–B loop",
+                        onClick = {
+                            onClose()
+                            loopTapeHost.open()
+                        },
+                    ) {
+                        Text(
+                            text = loopLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (loopForThis?.isActive == true) ValenColors.Primary else ValenColors.Text2,
+                            maxLines = 1,
+                        )
+                        Chevron()
+                    }
+                }
+            }
+            add {
+                val isPod = coordinator.isPodcast(track)
+                val podSpeed = settings.podcasts.speedFor(track)
+                val podSummary = when {
+                    !isPod -> "Off"
+                    kotlin.math.abs(podSpeed - 1f) >= 0.02f -> "${((podSpeed * 100).toInt() / 100f).toString().trimEnd('0').trimEnd('.')}×"
+                    else -> "On"
+                }
+                MenuRow(Icons.Rounded.Podcasts, "Podcast", onClick = { onPage(MenuPage.Podcast) }) {
+                    Text(
+                        text = podSummary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isPod) ValenColors.Primary else ValenColors.Text2,
                         maxLines = 1,
                     )
                     Chevron()
@@ -295,22 +352,37 @@ internal fun MainPage(
                 }
             }
             add {
-                val langLabel = TranslationLanguages.labelFor(settings.lyricsTranslateLang)
+                val translateSummary = translateRowSummary(settings.lyricsTranslateLang, settings.lyricsRomanize)
+                val active = settings.lyricsTranslateLang != null || settings.lyricsRomanize
                 MenuRow(
                     Icons.Rounded.Translate,
                     "Translate lyrics",
                     onClick = { onPage(MenuPage.TranslateLang) },
                 ) {
                     Text(
-                        text = langLabel,
+                        text = translateSummary,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (settings.lyricsTranslateLang != null) ValenColors.Primary else ValenColors.Text2,
+                        color = if (active) ValenColors.Primary else ValenColors.Text2,
+                        maxLines = 1,
                     )
                     Chevron()
                 }
             }
             add {
                 MenuRow(Icons.Rounded.Share, "Share lyric poster", onClick = { onPage(MenuPage.ShareLyric) }) {
+                    Chevron()
+                }
+            }
+        }
+        val editableLocalPath = when {
+            track.provider == ProviderId.LOCAL && !app.valen.core.RadioStation.isLiveRadio(track) -> track.id
+            coordinator.isKept(track) -> coordinator.offline?.fileFor(track)
+            else -> null
+        }
+        if (editableLocalPath != null && coordinator.tagEditor != null) {
+            add {
+                val editTarget = if (track.provider == ProviderId.LOCAL) track else track.copy(id = editableLocalPath, provider = ProviderId.LOCAL)
+                MenuRow(Icons.Rounded.Edit, "Edit tags", onClick = { onClose(); openTagEditor(editTarget) }) {
                     Chevron()
                 }
             }
@@ -908,6 +980,13 @@ private fun DrainRing(fraction: Float) {
     }
 }
 
+private fun translateRowSummary(lang: String?, romanize: Boolean): String = when {
+    lang != null && romanize -> "${TranslationLanguages.labelFor(lang)} · Romanize"
+    lang != null -> TranslationLanguages.labelFor(lang)
+    romanize -> "Romanize"
+    else -> "Off"
+}
+
 @Composable
 internal fun TranslateLanguagePage(
     coordinator: PlaybackCoordinator,
@@ -922,10 +1001,48 @@ internal fun TranslateLanguagePage(
     PageHead("Translate lyrics", onBack, Modifier.rise(0))
     Spacer(Modifier.height(Space.step3))
 
+    Group(
+        rows = listOf {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = RowHeight)
+                    .tap(onClick = { coordinator.setLyricsRomanize(!settings.lyricsRomanize) })
+                    .padding(horizontal = Space.step4, vertical = Space.step2),
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = Space.step3)) {
+                    Text(
+                        text = "Romanize lyrics",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ValenColors.Text,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "Show how the words sound, under each line",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ValenColors.Text2,
+                        maxLines = 2,
+                    )
+                }
+                Toggle(
+                    checked = settings.lyricsRomanize,
+                    onChange = coordinator::setLyricsRomanize,
+                    label = "Romanize lyrics",
+                )
+            }
+        },
+        fill = fill,
+        shape = Radii.rowShape,
+        modifier = Modifier.rise(1),
+    )
+
+    Spacer(Modifier.height(Space.step3))
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.step2),
-        modifier = Modifier.fillMaxWidth().rise(1),
+        modifier = Modifier.fillMaxWidth().rise(2),
     ) {
         androidx.compose.material3.OutlinedTextField(
             value = custom,
@@ -964,5 +1081,181 @@ internal fun TranslateLanguagePage(
             }
         }
     }
-    Group(rows, fill = fill, modifier = Modifier.rise(2))
+    Group(rows, fill = fill, modifier = Modifier.rise(3))
+}
+
+@Composable
+internal fun PodcastPage(
+    track: Track,
+    coordinator: PlaybackCoordinator,
+    glass: Boolean,
+    onBack: () -> Unit,
+) {
+    val scope = LocalAppScope.current
+    val settings by coordinator.settings.collectAsState()
+    val livePos = app.valen.ui.components.rememberPosition(coordinator)
+    val podcasts = settings.podcasts
+    val isPod = coordinator.isPodcast(track)
+    val speed = podcasts.speedFor(track)
+    val bookmarks = podcasts.bookmarks[track.key].orEmpty()
+    val posMs = livePos.value
+    val fill = stepFill(glass)
+
+    PageHead("Podcast", onBack, Modifier.rise(0))
+    Spacer(Modifier.height(Space.step3))
+
+    Group(
+        rows = listOf {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = RowHeight)
+                    .tap(onClick = { coordinator.toggleManualPodcast(track) })
+                    .padding(horizontal = Space.step4, vertical = Space.step2),
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = Space.step3)) {
+                    Text("Podcast mode", style = MaterialTheme.typography.titleMedium, color = ValenColors.Text, maxLines = 1)
+                    Text(
+                        text = "Replay 15s, forward 30s and remember your place",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ValenColors.Text2,
+                        maxLines = 2,
+                    )
+                }
+                Toggle(checked = isPod, onChange = { coordinator.toggleManualPodcast(track) }, label = "Podcast mode")
+            }
+        },
+        fill = fill,
+        shape = Radii.rowShape,
+        modifier = Modifier.rise(1),
+    )
+
+    Spacer(Modifier.height(Space.step4))
+
+    // Speed measuring tape: reuses the Sound Notebook's tactile Ruler (0.5× – 3.0×, catches at 1×)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth().rise(2),
+    ) {
+        val speedText = remember(speed) {
+            val hundredths = kotlin.math.round(speed * 100f).toInt()
+            val whole = hundredths / 100
+            val frac = hundredths % 100
+            if (frac == 0) "${whole}×" else "$whole.${frac.toString().padStart(2, '0').trimEnd('0')}×"
+        }
+        val mood = when {
+            speed < 0.98f -> "slower"
+            speed > 1.02f -> "faster"
+            else -> "normal speed"
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+        ) {
+            Text(
+                text = speedText,
+                style = TrackType.headline.copy(fontFeatureSettings = "tnum"),
+                color = if (kotlin.math.abs(speed - 1f) >= 0.02f) ValenColors.Primary else ValenColors.Text,
+            )
+            Text(
+                text = mood,
+                style = MaterialTheme.typography.bodySmall,
+                color = ValenColors.Text2,
+            )
+        }
+        Spacer(Modifier.height(Space.step1))
+        app.valen.ui.sound.Ruler(
+            value = speed,
+            onValue = { coordinator.setPodcastSpeed(track, it) },
+            range = 0.5f..3.0f,
+            step = 0.05f,
+            mid = 5,
+            major = 10,
+            tick = { v ->
+                val tenths = kotlin.math.round(v * 10f).toInt()
+                if (tenths % 10 == 0) "${tenths / 10}×" else "${tenths / 10}.${tenths % 10}×"
+            },
+            label = "Podcast speed",
+            display = { speedText },
+            rest = 1.0f,
+            spacing = 7.dp,
+            enabled = true,
+        )
+    }
+
+    Spacer(Modifier.height(Space.step3))
+
+    Group(
+        rows = listOf(
+            {
+                MenuRow(
+                    icon = null,
+                    label = "Voice boost",
+                    onClick = { coordinator.setPodcasts { it.copy(voiceBoost = !it.voiceBoost) } },
+                ) {
+                    Toggle(
+                        checked = podcasts.voiceBoost,
+                        onChange = { on -> coordinator.setPodcasts { it.copy(voiceBoost = on) } },
+                        label = "Voice boost",
+                    )
+                }
+            },
+            {
+                MenuRow(
+                    icon = null,
+                    label = "Trim silence",
+                    onClick = { coordinator.setPodcasts { it.copy(trimSilence = !it.trimSilence) } },
+                ) {
+                    Toggle(
+                        checked = podcasts.trimSilence,
+                        onChange = { on -> coordinator.setPodcasts { it.copy(trimSilence = on) } },
+                        label = "Trim silence",
+                    )
+                }
+            },
+        ),
+        fill = fill,
+        shape = Radii.rowShape,
+        modifier = Modifier.rise(3),
+    )
+
+    Spacer(Modifier.height(Space.step4))
+
+    val bmRows = buildList<@Composable () -> Unit> {
+        add {
+            MenuRow(
+                icon = Icons.Rounded.BookmarkAdd,
+                label = "Bookmark at ${formatTime(posMs)}",
+                onClick = { coordinator.addPodcastBookmark(track, posMs) },
+            )
+        }
+        bookmarks.forEach { bm ->
+            add {
+                MenuRow(
+                    icon = Icons.Rounded.Bookmark,
+                    label = bm.label.ifBlank { formatTime(bm.positionMs) },
+                    onClick = { scope.launch { coordinator.seek(bm.positionMs) } },
+                ) {
+                    if (bm.label.isNotBlank()) {
+                        Text(
+                            text = formatTime(bm.positionMs),
+                            style = timeStyle(),
+                            color = ValenColors.Text3,
+                            modifier = Modifier.padding(end = Space.step1),
+                        )
+                    }
+                    IconTap(
+                        icon = Icons.Rounded.Close,
+                        label = "Remove bookmark",
+                        onClick = { coordinator.removePodcastBookmark(track, bm.id) },
+                        tint = ValenColors.Text3,
+                        iconSize = 16.dp,
+                        size = 32.dp,
+                    )
+                }
+            }
+        }
+    }
+    Group(rows = bmRows, fill = fill, shape = Radii.rowShape, modifier = Modifier.rise(4))
 }

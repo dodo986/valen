@@ -60,6 +60,5 @@ fun rememberAudioBeatFrame(active: Boolean): State<AudioBeatFrame> {
         onDispose { release?.invoke() }
     }
     val flow = if (active && feed != null) feed.frame else IdleBeatFlow
-    val collected = flow.collectAsState()
-    return rememberUpdatedState(collected.value)
+    return flow.collectAsState()
 }

@@ -334,6 +334,7 @@ private fun MenuBody(
                     MenuPage.Main -> MainPage(request, coordinator, playlists, glass, onPage, onClose, onSound)
                     MenuPage.AddToPlaylist -> AddToPlaylistPage(request.track, coordinator, playlists, glass) { onPage(MenuPage.Main) }
                     MenuPage.Sleep -> SleepPage(coordinator, glass) { onPage(MenuPage.Main) }
+                    MenuPage.Podcast -> PodcastPage(request.track, coordinator, glass) { onPage(MenuPage.Main) }
                     MenuPage.LyricsOffset -> LyricsOffsetSheet(request.track, coordinator) { onPage(MenuPage.Main) }
                     MenuPage.TranslateLang -> TranslateLanguagePage(coordinator, glass) { onPage(MenuPage.Main) }
                     MenuPage.ShareLyric -> app.valen.ui.lyrics.LyricsShareSheet(request.track, coordinator) { onPage(MenuPage.Main) }

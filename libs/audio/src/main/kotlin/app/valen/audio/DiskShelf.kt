@@ -529,8 +529,8 @@ class DiskShelf(
                     PlaylistDownload(
                         total = tracks.size,
                         done = tracks.count { it.provider == ProviderId.LOCAL || it.key in keptKeys },
-                        missing = tracks.filter { it.key in missing }.associate { "${it.title} — ${it.artist}" to missing.getValue(it.key) },
-                        current = playing?.track?.let { "${it.title} — ${it.artist}" }
+                        missing = tracks.filter { it.key in missing }.associate { "${it.title} - ${it.artist}" to missing.getValue(it.key) },
+                        current = playing?.track?.let { "${it.title} - ${it.artist}" }
                             ?: if (tracks.any { it.key in pending }) "Waiting" else null,
                         currentFraction = playing?.fraction ?: 0f,
                     )

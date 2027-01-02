@@ -34,7 +34,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.util.lerp
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +50,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.valen.core.AbLoop
+import app.valen.core.PodcastBookmark
+import app.valen.core.SponsorSegment
 import app.valen.ui.theme.LocalReducedMotion
 import app.valen.ui.theme.Motion
 import app.valen.ui.theme.Space
@@ -70,9 +78,25 @@ fun SeekBar(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    live: Boolean = false,
+    abLoop: AbLoop? = null,
+    sponsorSegments: List<SponsorSegment> = emptyList(),
+    bookmarks: List<PodcastBookmark> = emptyList(),
+    onOpenAbLoop: (() -> Unit)? = null,
 ) {
     val latest by rememberUpdatedState(positionMs)
-    SeekBar(positionMs = { latest }, durationMs = durationMs, onSeek = onSeek, modifier = modifier, enabled = enabled)
+    SeekBar(
+        positionMs = { latest },
+        durationMs = durationMs,
+        onSeek = onSeek,
+        modifier = modifier,
+        enabled = enabled,
+        live = live,
+        abLoop = abLoop,
+        sponsorSegments = sponsorSegments,
+        bookmarks = bookmarks,
+        onOpenAbLoop = onOpenAbLoop,
+    )
 }
 
 @Composable
@@ -82,12 +106,17 @@ fun SeekBar(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    live: Boolean = false,
+    abLoop: AbLoop? = null,
+    sponsorSegments: List<SponsorSegment> = emptyList(),
+    bookmarks: List<PodcastBookmark> = emptyList(),
+    onOpenAbLoop: (() -> Unit)? = null,
 ) {
     val seek = rememberSeekState(positionMs, durationMs)
     Column(modifier = modifier.fillMaxWidth()) {
         ProgressRail(
-            valueProvider = { seek.fraction },
-            enabled = enabled && durationMs > 0L,
+            valueProvider = { if (live) 1f else seek.fraction },
+            enabled = !live && enabled && durationMs > 0L,
             onScrub = { seek.scrub = it },
             onCommit = { seek.commit(it, onSeek) },
             onHover = { seek.hover = it },
@@ -95,9 +124,19 @@ fun SeekBar(
             active = 10.dp,
             // Scrubbing raises a drop of the paint with the time in it.
             drop = { fraction -> formatTime((fraction * durationMs).toLong()) },
+            abLoop = if (live) null else abLoop,
+            sponsorSegments = if (live) emptyList() else sponsorSegments,
+            bookmarks = if (live) emptyList() else bookmarks,
+            onOpenAbLoop = onOpenAbLoop,
+            durationMs = durationMs,
         )
         val tone by animateColorAsState(if (seek.previewing) ValenColors.Text else ValenColors.Text2, Motion.press(), label = "seekTimes")
-        val shownSecondMs by remember(durationMs) { derivedStateOf { (seek.shownMs / 1000L) * 1000L } }
+        val shownSecondMs by remember(durationMs, live) {
+            derivedStateOf {
+                val raw = if (live) positionMs().coerceAtLeast(0L) else seek.shownMs
+                (raw / 1000L) * 1000L
+            }
+        }
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = formatTime(shownSecondMs),
@@ -106,9 +145,13 @@ fun SeekBar(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = if (durationMs > 0L) "-" + formatTime((durationMs - shownSecondMs).coerceAtLeast(0L)) else formatTime(0L),
+                text = when {
+                    live -> "Live"
+                    durationMs > 0L -> "-" + formatTime((durationMs - shownSecondMs).coerceAtLeast(0L))
+                    else -> formatTime(0L)
+                },
                 style = timeStyle(large = true),
-                color = tone,
+                color = if (live) ValenColors.Primary else tone,
             )
         }
     }
@@ -281,6 +324,11 @@ internal fun ProgressRail(
     onHover: ((Float?) -> Unit)? = null,
     /** While dragged, a drop of paint rises above the finger with this label in it (the stage). */
     drop: ((Float) -> String)? = null,
+    abLoop: AbLoop? = null,
+    sponsorSegments: List<SponsorSegment> = emptyList(),
+    bookmarks: List<PodcastBookmark> = emptyList(),
+    onOpenAbLoop: (() -> Unit)? = null,
+    durationMs: Long = 0L,
 ) {
     val latest by rememberUpdatedState(value)
     ProgressRail(
@@ -294,6 +342,11 @@ internal fun ProgressRail(
         active = active,
         onHover = onHover,
         drop = drop,
+        abLoop = abLoop,
+        sponsorSegments = sponsorSegments,
+        bookmarks = bookmarks,
+        onOpenAbLoop = onOpenAbLoop,
+        durationMs = durationMs,
     )
 }
 
@@ -310,12 +363,20 @@ internal fun ProgressRail(
     onHover: ((Float?) -> Unit)? = null,
     /** While dragged, a drop of paint rises above the finger with this label in it (the stage). */
     drop: ((Float) -> String)? = null,
+    abLoop: AbLoop? = null,
+    sponsorSegments: List<SponsorSegment> = emptyList(),
+    bookmarks: List<PodcastBookmark> = emptyList(),
+    onOpenAbLoop: (() -> Unit)? = null,
+    durationMs: Long = 0L,
 ) {
     // Pointer handlers outlive recompositions. In particular, a song change replaces the
     // callback that converts the fraction to milliseconds using that song's duration.
     val currentOnScrub by rememberUpdatedState(onScrub)
     val currentOnCommit by rememberUpdatedState(onCommit)
     val currentOnHover by rememberUpdatedState(onHover)
+    val currentAbLoop by rememberUpdatedState(abLoop)
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentOnOpenAbLoop by rememberUpdatedState(onOpenAbLoop)
     val reduced = LocalReducedMotion.current
     val haptics = app.valen.ui.util.LocalHaptics.current
     var dragging by remember { mutableStateOf(false) }
@@ -368,6 +429,14 @@ internal fun ProgressRail(
     // the droplet's slow spring while its neck stays on the paint's head.
     val measurer = rememberTextMeasurer()
     val dropStyle = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum", color = ValenColors.OnPrimary)
+    val abLabelStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 8.sp,
+        lineHeight = 9.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Color(0xFF1A1816),
+    )
+    val abLabelA = remember(measurer, abLabelStyle) { measurer.measure("A", abLabelStyle) }
+    val abLabelB = remember(measurer, abLabelStyle) { measurer.measure("B", abLabelStyle) }
     val dropUp = remember { Animatable(0f) }
     val dropAt = remember { androidx.compose.runtime.mutableFloatStateOf(valueProvider()) }
     val neckPath = remember { Path() }
@@ -438,6 +507,21 @@ internal fun ProgressRail(
                     }
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
+                            val loopNow = currentAbLoop
+                            val durNow = currentDurationMs
+                            val openLoop = currentOnOpenAbLoop
+                            if (loopNow != null && durNow > 0L && openLoop != null) {
+                                val hitPx = 14.dp.toPx()
+                                val ax = loopNow.startMs?.let { (it.toFloat() / durNow).coerceIn(0f, 1f) * size.width }
+                                val bx = loopNow.endMs?.let { (it.toFloat() / durNow).coerceIn(0f, 1f) * size.width }
+                                val hitFlag = (ax != null && abs(offset.x - ax) <= hitPx) ||
+                                    (bx != null && abs(offset.x - bx) <= hitPx)
+                                if (hitFlag) {
+                                    haptics.play(app.valen.ui.util.HapticCue.PaperTick)
+                                    openLoop()
+                                    return@detectTapGestures
+                                }
+                            }
                             val fraction = fractionOf(offset.x, size.width)
                             haptics.play(app.valen.ui.util.HapticCue.PaintDip)
                             currentOnScrub(fraction)
@@ -507,6 +591,115 @@ internal fun ProgressRail(
             val bead = (abs(paint.velocity) / Motion.BeadSpeed).coerceIn(0f, 1f)
             if (bead > 0.02f) {
                 drawCircle(ink, radius = track / 2f * (1f + Motion.BeadSwell * bead), center = Offset(reach - track / 2f, cy))
+            }
+        }
+        // SponsorBlock segments: fine 45° hand-drawn pencil hatching on the rail (no neon bands).
+        if (sponsorSegments.isNotEmpty() && durationMs > 0L) {
+            val dur = durationMs.toFloat()
+            val hatchInk = ValenColors.Text2.copy(alpha = 0.44f)
+            val hatchStep = 4.5.dp.toPx()
+            val hatchW = 1.dp.toPx()
+            for (seg in sponsorSegments) {
+                val sFrac = (seg.startMs / dur).coerceIn(0f, 1f)
+                val eFrac = (seg.endMs / dur).coerceIn(sFrac, 1f)
+                val segW = ((eFrac - sFrac) * size.width).coerceAtLeast(3.dp.toPx())
+                val segX = (sFrac * size.width).coerceIn(0f, (size.width - segW).coerceAtLeast(0f))
+                val topY = cy - track / 2f
+                val botY = cy + track / 2f
+                clipRect(left = segX, top = topY, right = segX + segW, bottom = botY) {
+                    drawRect(
+                        color = ValenColors.Background.copy(alpha = 0.34f),
+                        topLeft = Offset(segX, topY),
+                        size = Size(segW, track),
+                    )
+                    var hx = segX - track
+                    while (hx < segX + segW + track) {
+                        drawLine(
+                            color = hatchInk,
+                            start = Offset(hx, botY + 1f),
+                            end = Offset(hx + track + 2f, topY - 1f),
+                            strokeWidth = hatchW,
+                            cap = StrokeCap.Round,
+                        )
+                        hx += hatchStep
+                    }
+                }
+            }
+        }
+        // Podcast bookmarks: small warm-tape flags standing neatly on the rail.
+        if (bookmarks.isNotEmpty() && durationMs > 0L) {
+            val dur = durationMs.toFloat()
+            val flagW = 4.5.dp.toPx()
+            val flagH = track + 6.dp.toPx()
+            for (bm in bookmarks) {
+                val bx = ((bm.positionMs / dur).coerceIn(0f, 1f) * size.width)
+                    .coerceIn(flagW * 0.5f, (size.width - flagW * 0.5f).coerceAtLeast(flagW * 0.5f))
+                rotate(degrees = 2.5f, pivot = Offset(bx, cy)) {
+                    drawRoundRect(
+                        color = WarmTapeColor.copy(alpha = 0.58f),
+                        topLeft = Offset(bx - flagW * 0.5f, cy - flagH * 0.5f),
+                        size = Size(flagW, flagH),
+                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                    )
+                }
+            }
+        }
+        // A–B loop: slightly brighter painted span and two small warm-tape flags standing on the rail.
+        if (abLoop != null && durationMs > 0L) {
+            val dur = durationMs.toFloat()
+            val aX = abLoop.startMs?.let { ((it / dur).coerceIn(0f, 1f) * size.width) }
+            val bX = abLoop.endMs?.let { ((it / dur).coerceIn(0f, 1f) * size.width) }
+            if (aX != null && bX != null && bX > aX) {
+                drawRoundRect(
+                    color = ValenColors.Primary.copy(alpha = if (abLoop.enabled) 0.42f else 0.16f),
+                    topLeft = Offset(aX, cy - track / 2f),
+                    size = Size(bX - aX, track),
+                    cornerRadius = radius,
+                )
+                if (abLoop.enabled) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.18f),
+                        topLeft = Offset(aX, cy - track / 2f),
+                        size = Size(bX - aX, track),
+                        cornerRadius = radius,
+                    )
+                }
+            }
+            val flagW = 11.dp.toPx()
+            val flagH = 12.dp.toPx()
+            val tapeAlpha = if (abLoop.enabled) 0.72f else 0.38f
+            val flagTop = (cy - track / 2f - flagH + 2.dp.toPx()).coerceAtLeast(0f)
+            if (aX != null) {
+                val cx = aX.coerceIn(flagW * 0.5f, (size.width - flagW * 0.5f).coerceAtLeast(flagW * 0.5f))
+                rotate(degrees = -2.5f, pivot = Offset(cx, flagTop + flagH * 0.5f)) {
+                    drawRoundRect(
+                        color = WarmTapeColor.copy(alpha = tapeAlpha),
+                        topLeft = Offset(cx - flagW * 0.5f, flagTop),
+                        size = Size(flagW, flagH + track * 0.5f),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                    )
+                    drawText(
+                        abLabelA,
+                        topLeft = Offset(cx - abLabelA.size.width * 0.5f, flagTop + 1.dp.toPx()),
+                        alpha = if (abLoop.enabled) 0.90f else 0.55f,
+                    )
+                }
+            }
+            if (bX != null) {
+                val cx = bX.coerceIn(flagW * 0.5f, (size.width - flagW * 0.5f).coerceAtLeast(flagW * 0.5f))
+                rotate(degrees = 2.2f, pivot = Offset(cx, flagTop + flagH * 0.5f)) {
+                    drawRoundRect(
+                        color = WarmTapeColor.copy(alpha = tapeAlpha),
+                        topLeft = Offset(cx - flagW * 0.5f, flagTop),
+                        size = Size(flagW, flagH + track * 0.5f),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                    )
+                    drawText(
+                        abLabelB,
+                        topLeft = Offset(cx - abLabelB.size.width * 0.5f, flagTop + 1.dp.toPx()),
+                        alpha = if (abLoop.enabled) 0.90f else 0.55f,
+                    )
+                }
             }
         }
         val up = dropUp.value

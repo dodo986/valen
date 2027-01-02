@@ -92,7 +92,10 @@ import app.valen.core.Lyrics
 import app.valen.core.LyricsState
 import app.valen.core.LyricsTiming
 import app.valen.core.PlaybackCoordinator
+import app.valen.core.Romanizer
 import app.valen.core.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.valen.ui.components.EmptyState
 import app.valen.ui.components.bleed
 import app.valen.ui.components.rememberInteraction
@@ -163,7 +166,7 @@ fun LyricsPane(
             LyricsState.Looking -> LyricsBlocks(compact)
             is LyricsState.Found -> when {
                 shown.lyrics.instrumental -> PaneMessage("No lyrics", "This one is an instrumental.")
-                shown.lyrics.timing == LyricsTiming.None -> UntimedLyrics(shown.lyrics, compact)
+                shown.lyrics.timing == LyricsTiming.None -> UntimedLyrics(shown.lyrics, track, coordinator, compact)
                 else -> key(track.key) {
                     TimedLyrics(shown.lyrics, track, coordinator, playing, onSeek, compact)
                 }
@@ -219,6 +222,7 @@ private fun TimedLyrics(
         value = if (lang.isNullOrBlank() || translator == null) null
         else translator.translate(lyrics.lines.map { it.text }, lang, cacheKey = "${track.key}|$lang")
     }
+    val romanizations by rememberRomanizations(lyrics, track, coordinator)
     val offsetMs by remember(coordinator, recKey) {
         coordinator.settings.map { it.lyricsOffsetsMs[recKey] ?: 0L }.distinctUntilChanged()
     }.collectAsState(coordinator.settings.value.lyricsOffsetsMs[recKey] ?: 0L)
@@ -450,6 +454,7 @@ private fun TimedLyrics(
                                 val end = voices.size >= 2 && row.line.voice == voices[1]
                                 LineRow(
                                     line = row.line,
+                                    romanized = romanizations?.getOrNull(row.index),
                                     translation = translations?.getOrNull(row.index),
                                     marks = marks.getOrNull(row.index).orEmpty(),
                                     phase = phase,
@@ -507,6 +512,7 @@ private fun TimedLyrics(
 @Composable
 private fun LineRow(
     line: LyricLine,
+    romanized: String? = null,
     translation: String? = null,
     marks: List<Mark?>,
     phase: LinePhase,
@@ -602,6 +608,25 @@ private fun LineRow(
                     blur = blur,
                     modifier = Modifier.padding(top = Space.step1),
                     unlit = unlit,
+                )
+            }
+            if (!romanized.isNullOrBlank() && romanized != line.text) {
+                val romGlowState = animateFloatAsState(
+                    targetValue = if (phase == LinePhase.Sung) 0.88f else 0.42f,
+                    animationSpec = Motion.press(),
+                    label = "romanizedGlow",
+                )
+                Text(
+                    text = romanized,
+                    style = backingStyle,
+                    color = Color.White,
+                    textAlign = align,
+                    modifier = Modifier
+                        .padding(top = Space.step1)
+                        .graphicsLayer {
+                            val depthFade = if (phase == LinePhase.Sung) 1f else LyricsDepth.alpha(depth.value, blur)
+                            alpha = romGlowState.value * depthFade * LyricsUnlit.alpha(unlit.value)
+                        },
                 )
             }
             if (!translation.isNullOrBlank() && translation != line.text) {
@@ -1206,9 +1231,54 @@ private fun LyricsBlocks(compact: Boolean) {
 
 private val BLOCKS = listOf(0.78f, 0.62f, 0.88f, 0.5f, 0.7f, 0.58f)
 
+/**
+ * Computes optional romanized readings for non-Latin lyric lines when [AppSettings.lyricsRomanize]
+ * is enabled, preferring source-provided readings, then [PlaybackCoordinator.lyricsRomanizer],
+ * and falling back cleanly to offline [Romanizer.romanizeOffline].
+ */
+@Composable
+private fun rememberRomanizations(
+    lyrics: Lyrics,
+    track: Track,
+    coordinator: PlaybackCoordinator,
+): State<List<String?>?> {
+    val romanizeEnabled by remember(coordinator) {
+        coordinator.settings.map { it.lyricsRomanize }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.lyricsRomanize)
+    return produceState<List<String?>?>(initialValue = null, lyrics, track.key, romanizeEnabled) {
+        if (!romanizeEnabled) {
+            value = null
+            return@produceState
+        }
+        val lines = lyrics.lines
+        val anyNonLatin = withContext(Dispatchers.Default) {
+            lines.any { !it.romanized.isNullOrBlank() || Romanizer.needsRomanization(it.text) }
+        }
+        if (!anyNonLatin) {
+            value = null
+            return@produceState
+        }
+        val service = coordinator.lyricsRomanizer
+        val remote = if (service != null) {
+            runCatching { service.romanize(lines.map { it.text }, cacheKey = track.key) }.getOrNull()
+        } else {
+            null
+        }
+        value = withContext(Dispatchers.Default) {
+            lines.mapIndexed { idx, line ->
+                val raw = line.romanized?.takeIf { it.isNotBlank() }
+                    ?: remote?.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                    ?: if (Romanizer.needsRomanization(line.text)) Romanizer.romanizeOffline(line.text) else null
+                raw?.takeIf { it.isNotBlank() && it != line.text }
+            }
+        }
+    }
+}
+
 /** Words with no timing: a page to read, scrolled by hand. */
 @Composable
-private fun UntimedLyrics(lyrics: Lyrics, compact: Boolean) {
+private fun UntimedLyrics(lyrics: Lyrics, track: Track, coordinator: PlaybackCoordinator, compact: Boolean) {
+    val romanizations by rememberRomanizations(lyrics, track, coordinator)
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     androidx.compose.foundation.lazy.LazyColumn(
         state = listState,
@@ -1228,11 +1298,23 @@ private fun UntimedLyrics(lyrics: Lyrics, compact: Boolean) {
             )
         }
         items(lyrics.lines.size, key = { i -> "untimed_$i" }) { i ->
-            Text(
-                text = lyrics.lines[i].text,
-                style = if (compact) LyricType.plain.copy(fontSize = LyricType.backing.fontSize) else LyricType.plain,
-                color = ValenColors.Text,
-            )
+            val line = lyrics.lines[i]
+            val rom = romanizations?.getOrNull(i)
+            Column {
+                Text(
+                    text = line.text,
+                    style = if (compact) LyricType.plain.copy(fontSize = LyricType.backing.fontSize) else LyricType.plain,
+                    color = ValenColors.Text,
+                )
+                if (!rom.isNullOrBlank() && rom != line.text) {
+                    Text(
+                        text = rom,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.58f),
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
         }
         item(key = "untimed_credit") {
             LyricsCredit(

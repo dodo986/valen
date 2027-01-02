@@ -20,6 +20,7 @@ import app.myspoti.spotify.bridge.BridgeHost
 import app.myspoti.spotify.bridge.PageDevice
 import app.myspoti.spotify.gql.ClientTokenStore
 import app.valen.core.AudioQuality
+import app.valen.core.AudioSignalInfo
 import app.valen.core.MusicProvider
 import app.valen.core.PlaylistCatalog
 import app.valen.core.PlaylistLink
@@ -31,6 +32,7 @@ import app.valen.core.ProviderSignIn
 import app.valen.core.ReadPlaylist
 import app.valen.core.RecommendationCatalog
 import app.valen.core.SessionState
+import app.valen.core.SignalSourceType
 import app.valen.core.SocialPerson
 import app.valen.core.SocialProfile
 import app.valen.core.SocialProfileCatalog
@@ -526,6 +528,7 @@ class SpotifyProvider(
             // possible: the coordinator plays the next entry, whatever the page allows itself.
             canSkip = true,
             volume = volume,
+            signal = item?.let { SPOTIFY_SIGNAL },
         )
     }
 
@@ -611,5 +614,14 @@ class SpotifyProvider(
         const val VOLUME_FRESH_MS = 1_000L
         /** How long after a play we watch for an asynchronous 404 DEVICE_NOT_FOUND from the relay. */
         const val DEVICE_LOST_WAIT_MS = 6_000L
+
+        internal val SPOTIFY_SIGNAL = AudioSignalInfo(
+            codec = "AAC / Vorbis",
+            container = "Web Player",
+            sampleRateHz = 44_100,
+            channels = 2,
+            sourceType = SignalSourceType.DRM_PLAYER,
+            outputSink = "Spotify Web Player",
+        )
     }
 }

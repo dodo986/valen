@@ -153,7 +153,11 @@ fun SoundScreen(
                     { IconTap(icon = Icons.Rounded.Close, label = "Close sound", onClick = close, tint = ValenColors.Text) }
                 },
                 trailing = {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.graphicsLayer { alpha = dim }) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                        modifier = Modifier.graphicsLayer { alpha = dim },
+                    ) {
                         Text(
                             when {
                                 locked -> "Off for ${track?.provider?.label}"

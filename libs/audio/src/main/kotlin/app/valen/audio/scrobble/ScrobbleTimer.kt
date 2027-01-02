@@ -37,6 +37,8 @@ class ScrobbleTimer(
 
     private val json = Json { ignoreUnknownKeys = true }
     private val flushMutex = Mutex()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val ioSerial = Dispatchers.IO.limitedParallelism(1)
 
     private val _config = MutableStateFlow(loadConfig())
     override val config: StateFlow<ScrobbleConfig> = _config.asStateFlow()
@@ -80,6 +82,16 @@ class ScrobbleTimer(
         apiSecret: String,
     ): Result<ScrobbleAccount> {
         val result = client.getSession(service, token, apiKey, apiSecret)
+        result.onSuccess { account -> saveAccount(account) }
+        return result
+    }
+
+    override suspend fun signInWithToken(
+        service: ScrobbleService,
+        token: String,
+        serverUrl: String?,
+    ): Result<ScrobbleAccount> {
+        val result = client.signInWithToken(service, token, serverUrl)
         result.onSuccess { account -> saveAccount(account) }
         return result
     }
@@ -133,19 +145,20 @@ class ScrobbleTimer(
             if (accumulatedMs >= thresholdMs) {
                 scrobbledCurrent = true
                 val started = activeStartedSec.takeIf { it > 0L } ?: nowSec()
-                cfg.accounts.forEach { acc ->
-                    queue.enqueue(
-                        QueuedScrobble(
-                            service = acc.service,
-                            title = track.title,
-                            artist = track.artist,
-                            album = track.album,
-                            durationSec = (track.durationMs / 1000L).toInt(),
-                            timestampSec = started,
-                        ),
+                val entries = cfg.accounts.map { acc ->
+                    QueuedScrobble(
+                        service = acc.service,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationSec = (track.durationMs / 1000L).toInt(),
+                        timestampSec = started,
                     )
                 }
+                // Update in-memory queue immediately and persist asynchronously off the playback loop
+                entries.forEach { queue.enqueueInMemory(it) }
                 _status.value = _status.value.copy(queuedCount = queue.size())
+                scope.launch(ioSerial) { queue.persist() }
                 flushQueue()
             }
         }
@@ -193,11 +206,14 @@ class ScrobbleTimer(
     private fun updateConfig(transform: (ScrobbleConfig) -> ScrobbleConfig) {
         val next = transform(_config.value)
         _config.value = next
-        runCatching {
-            configFile.parentFile?.mkdirs()
-            val tmp = File(configFile.parentFile, "${configFile.name}.tmp")
-            tmp.writeText(json.encodeToString(next))
-            tmp.renameTo(configFile)
+        val encoded = json.encodeToString(next)
+        scope.launch(ioSerial) {
+            runCatching {
+                configFile.parentFile?.mkdirs()
+                val tmp = File(configFile.parentFile, "${configFile.name}.tmp")
+                tmp.writeText(encoded)
+                tmp.renameTo(configFile)
+            }
         }
     }
 

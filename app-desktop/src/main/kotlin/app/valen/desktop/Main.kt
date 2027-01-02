@@ -45,6 +45,7 @@ import app.valen.host.desktop.DesktopHosts
 import app.valen.host.desktop.DiscordPresence
 import app.valen.host.desktop.MprisService
 import app.valen.host.desktop.TrayCommand
+import app.valen.host.desktop.WindowsAudioSession
 import app.valen.host.desktop.WindowsMediaControls
 import app.valen.ui.Route
 import app.valen.ui.ValenApp
@@ -182,6 +183,7 @@ private fun windowRun(cli: Cli) {
             boot?.media?.close()
             boot?.awake?.close()
             boot?.sync?.close()
+            boot?.providers?.audioServer?.release()
             hosts.close()
             runCatching { http.dispatcher.executorService.shutdown() }
             runCatching { http.connectionPool.evictAll() }
@@ -233,6 +235,11 @@ private fun windowRun(cli: Cli) {
                 cast = app.valen.audio.cast.LanCastController(http, scope),
                 videoResolver = app.valen.audio.YoutubeVideoResolver(http),
                 sync = sync,
+                lyricsRomanizer = app.valen.providers.lyrics.HybridLyricsRomanizer(http),
+                sponsorBlock = app.valen.audio.SponsorBlockClient(http),
+                radio = app.valen.audio.RadioBrowserClient(http),
+                folders = built.localProvider,
+                tagEditor = app.valen.audio.TagEditorService(http),
             )
             // Hibernate headless Spotify Chrome reactively when idle for 3 min or 60 s after another provider starts.
             val spotifyRetrying = built.providers.firstOrNull { it.id == ProviderId.SPOTIFY } as? RetryingProvider
@@ -253,6 +260,14 @@ private fun windowRun(cli: Cli) {
                                     val cur = coordinator.nowPlaying.value
                                     val curOther = cur?.isPlaying == true && cur.track?.provider != null && cur.track?.provider != ProviderId.SPOTIFY
                                     spotifyRetrying.hibernateIfIdle(otherPlaying = curOther)
+                                }
+                            } else if (PlatformDirs.isWindows) {
+                                // Merge Chrome's Spotify audio session into Valen's single Windows Volume Mixer entry.
+                                launch(Dispatchers.IO) {
+                                    delay(600L)
+                                    WindowsAudioSession.unifySessions(WindowsAudioSession.collectValenPids(hosts.chrome.browserPid))
+                                    delay(1_800L)
+                                    WindowsAudioSession.unifySessions(WindowsAudioSession.collectValenPids(hosts.chrome.browserPid))
                                 }
                             }
                         }
@@ -282,7 +297,7 @@ private fun windowRun(cli: Cli) {
         // Every key nothing in the window took: Valen's shortcuts.
         val keys = remember { KeyShortcuts() }
         val snap by (boot?.coordinator?.snapshot?.collectAsState() ?: remember { mutableStateOf(null) })
-        val dynamicTitle = snap?.track?.let { t -> "${t.title} — ${t.artist} · Valen" } ?: "Valen"
+        val dynamicTitle = snap?.track?.let { t -> "${t.title} - ${t.artist} · Valen" } ?: "Valen"
         Window(
             onCloseRequest = {
                 if (tray?.available == true || miniPlayerOpen) visible = false else quit.get()()
@@ -471,7 +486,7 @@ private fun screenshotRun(cli: Cli) {
     val hosts = DesktopHosts(scope, chrome = ChromeLauncher(sharedHttp = http), http = http)
     val path = cli.screenshot ?: return
 
-    val (coordinator, playlists) = runBlocking {
+    val (coordinator, playlists, built) = runBlocking {
         hosts.refreshNativeSessions()
         if (cli.play?.provider == ProviderId.SPOTIFY) {
             val chromeUp = runCatching { withContext(Dispatchers.IO) { hosts.start() } }.getOrDefault(false)
@@ -490,9 +505,14 @@ private fun screenshotRun(cli: Cli) {
             updates = Capture.updates(),
             signInPrompt = Capture.signInPrompt() ?: hosts.signInPrompt,
             sync = Capture.sync(),
+            lyricsRomanizer = app.valen.providers.lyrics.HybridLyricsRomanizer(http),
+            sponsorBlock = app.valen.audio.SponsorBlockClient(http),
+            radio = app.valen.audio.RadioBrowserClient(http),
+            folders = built.localProvider,
+            tagEditor = app.valen.audio.TagEditorService(http),
         )
         cli.play?.let { play(coordinator, it) }
-        coordinator to buildPlaylists(built, coordinator, scope, http = http)
+        Triple(coordinator, buildPlaylists(built, coordinator, scope, http = http), built)
     }
     if (cli.query != null && cli.route != Route.Search) {
         System.err.println("valen: --query fills the search field; add --route search to open it")
@@ -502,6 +522,7 @@ private fun screenshotRun(cli: Cli) {
     Thread.sleep(400)
     val ok = Capture.render(coordinator, playlists, cli.route, cli.width, cli.height, path, cli.query)
 
+    built.audioServer?.release()
     hosts.close()
     scope.cancel()
     exitProcess(if (ok) 0 else 1)
@@ -551,7 +572,7 @@ private suspend fun play(coordinator: PlaybackCoordinator, request: Cli.PlayRequ
     }
     // VALEN_CAPTURE_ALONE=1: the song by itself, a queue at its end (what keeps the music going).
     if (System.getenv("VALEN_CAPTURE_ALONE") != null) coordinator.play(track) else coordinator.play(track, results)
-    println("valen: playing ${track.provider.label} · ${track.title} — ${track.artist} (${track.id})")
+    println("valen: playing ${track.provider.label} · ${track.title} - ${track.artist} (${track.id})")
 }
 
 @Composable

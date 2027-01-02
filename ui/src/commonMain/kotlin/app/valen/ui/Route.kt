@@ -7,6 +7,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
@@ -33,6 +34,10 @@ enum class Route(val label: String) {
     Mix("New mix"),
     About("About"),
     Sound("Sound"),
+    /** Live internet radio directory and custom stream stations. */
+    Radio("Radio"),
+    /** Local device nested folder-tree browser and blacklist/whitelist manager. */
+    Folders("Folders"),
     /** The catalogue's pages: an artist, a release, a playlist of a service (see [app.valen.ui.artist.Browser]). */
     Artist("Artist"),
     ;
@@ -50,6 +55,8 @@ enum class Route(val label: String) {
             Mix -> Icons.Rounded.Radio
             About -> Icons.Rounded.Info
             Sound -> Icons.Rounded.GraphicEq
+            Radio -> Icons.Rounded.Radio
+            Folders -> Icons.Rounded.FolderOpen
             Artist -> Icons.Rounded.Person
         }
 
@@ -66,6 +73,8 @@ enum class Route(val label: String) {
             "mix", "new-mix" -> Mix
             "about", "credits" -> About
             "sound", "eq", "equalizer", "effects" -> Sound
+            "radio", "stations" -> Radio
+            "folders", "local", "files" -> Folders
             "artist" -> Artist
             else -> Home
         }

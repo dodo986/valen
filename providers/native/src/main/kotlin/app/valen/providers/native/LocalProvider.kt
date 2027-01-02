@@ -6,6 +6,11 @@ import app.valen.audio.NativePlayback
 import app.valen.audio.ResolvedStream
 import app.valen.core.AudioQuality
 import app.valen.core.EffectSupport
+import app.valen.core.FolderFilterMode
+import app.valen.core.FolderFilterPrefs
+import app.valen.core.FolderListing
+import app.valen.core.FolderSummary
+import app.valen.core.LocalFolderCatalog
 import app.valen.core.LocalPlaylistExtensions
 import app.valen.core.MusicProvider
 import app.valen.core.PlannedPlayback
@@ -15,6 +20,7 @@ import app.valen.core.PlaylistLink
 import app.valen.core.PlaylistRef
 import app.valen.core.ProviderEvent
 import app.valen.core.ProviderId
+import app.valen.core.RadioStation
 import app.valen.core.ReadPlaylist
 import app.valen.core.SessionState
 import app.valen.core.SoundEffects
@@ -57,7 +63,7 @@ class LocalProvider(
     /** Where playlist files are looked for when the import screen asks ("~/Music"). */
     private val musicFolder: File?,
     private val home: String = System.getProperty("user.home"),
-) : MusicProvider, PlaylistCatalog, PlannedPlayback {
+) : MusicProvider, PlaylistCatalog, PlannedPlayback, LocalFolderCatalog {
 
     override val id: ProviderId = ProviderId.LOCAL
     override val provider: ProviderId get() = id
@@ -115,6 +121,8 @@ class LocalProvider(
         get() = if (playback.takesEffects) EffectSupport.Full else EffectSupport.None("Needs FFmpeg's ffplay")
 
     override suspend fun setEffects(effects: SoundEffects) = playback.setEffects(effects)
+
+    override fun setLoudnessNormalization(enabled: Boolean) = playback.setLoudnessNormalization(enabled)
 
     override suspend fun close() = playback.release()
 
@@ -204,6 +212,211 @@ class LocalProvider(
 
     private fun expand(path: String): String = if (path.startsWith("~/")) home + path.substring(1) else path
 
+    // ---- LocalFolderCatalog (true nested folder-tree browser) ----
+
+    override suspend fun rootFolders(filter: FolderFilterPrefs): List<FolderSummary> = withContext(Dispatchers.IO) {
+        val seen = HashSet<String>()
+        val results = ArrayList<FolderSummary>()
+        val rootDir = musicFolder?.takeIf { it.isDirectory }?.let { canonicalOrSelf(it) }
+
+        fun addFolderSummary(dir: File) {
+            val canon = canonicalOrSelf(dir)
+            if (!seen.add(canon.absolutePath)) return
+            val summary = summarizeFolder(canon, filter, depth = 0, visited = HashSet())
+            if (summary != null && summary.totalTrackCount > 0) {
+                results += summary
+            }
+        }
+
+        if (rootDir != null) {
+            val allowedRoot = filter.allows(rootDir.absolutePath, rootDir.name)
+            val directInRoot = if (allowedRoot) directAudioFiles(rootDir) else emptyList()
+            val childDirs = rootDir.listFiles()?.filter { it.isDirectory }.orEmpty()
+                .sortedWith(compareBy(NaturalOrder) { it.name })
+
+            for (child in childDirs) {
+                if (filter.allows(child.absolutePath, child.name) || filter.isAncestorOfIncluded(child.absolutePath)) {
+                    addFolderSummary(child)
+                }
+            }
+            if (directInRoot.isNotEmpty()) {
+                val rootSummary = FolderSummary(
+                    path = rootDir.absolutePath,
+                    name = rootDir.name.ifBlank { rootDir.absolutePath },
+                    directTrackCount = directInRoot.size,
+                    subfolderCount = results.size,
+                    totalTrackCount = directInRoot.size + results.sumOf { it.totalTrackCount },
+                    coverUrl = FfprobeTags.folderCover(rootDir) ?: results.firstNotNullOfOrNull { it.coverUrl },
+                    excluded = false,
+                )
+                if (seen.add(rootDir.absolutePath)) {
+                    results.add(0, rootSummary)
+                }
+            }
+        }
+
+        // Also surface any explicitly whitelisted folders (e.g. external SD card or folders outside musicFolder).
+        if (filter.mode == FolderFilterMode.WHITELIST) {
+            for (raw in filter.includedFolders) {
+                val expanded = expand(raw.trim())
+                if (expanded.isEmpty()) continue
+                val dir = File(expanded).takeIf { it.isDirectory } ?: continue
+                val canon = canonicalOrSelf(dir)
+                // If already inside rootDir and covered by a discovered root subfolder, don't duplicate.
+                val underRoot = rootDir != null && (
+                    canon.absolutePath == rootDir.absolutePath ||
+                        canon.absolutePath.startsWith(rootDir.absolutePath + File.separator)
+                    )
+                if (!underRoot || results.isEmpty()) {
+                    addFolderSummary(canon)
+                }
+            }
+        }
+
+        results
+    }
+
+    override suspend fun listFolder(path: String, filter: FolderFilterPrefs): FolderListing = withContext(Dispatchers.IO) {
+        val dir = canonicalOrSelf(File(expand(path)))
+        val rootCanon = musicFolder?.takeIf { it.isDirectory }?.let { canonicalOrSelf(it) }
+        val parentPath = if (rootCanon != null && dir.absolutePath == rootCanon.absolutePath) {
+            null
+        } else {
+            dir.parentFile?.absolutePath
+        }
+        if (!dir.isDirectory) {
+            return@withContext FolderListing(
+                path = dir.absolutePath,
+                name = dir.name.ifBlank { dir.absolutePath },
+                parentPath = parentPath,
+                subfolders = emptyList(),
+                tracks = emptyList(),
+            )
+        }
+
+        val allowedHere = filter.allows(dir.absolutePath, dir.name)
+        val childDirs = dir.listFiles()?.filter { it.isDirectory }.orEmpty()
+            .sortedWith(compareBy(NaturalOrder) { it.name })
+        val subfolders = childDirs.mapNotNull { child ->
+            val childCanon = canonicalOrSelf(child)
+            if (!filter.allows(childCanon.absolutePath, childCanon.name) &&
+                !filter.isAncestorOfIncluded(childCanon.absolutePath)
+            ) {
+                return@mapNotNull null
+            }
+            summarizeFolder(childCanon, filter, depth = 0, visited = HashSet())
+                ?.takeIf { it.totalTrackCount > 0 }
+        }
+
+        val tracks = if (allowedHere) {
+            val files = directAudioFiles(dir).sortedWith(compareBy(NaturalOrder) { it.name }).take(MAX_SONGS)
+            readAll(files.map { Entry(it) }) { _, _ -> }
+        } else {
+            emptyList()
+        }
+
+        FolderListing(
+            path = dir.absolutePath,
+            name = dir.name.ifBlank { dir.absolutePath },
+            parentPath = parentPath,
+            subfolders = subfolders,
+            tracks = tracks,
+        )
+    }
+
+    override suspend fun collectTracks(
+        path: String,
+        recursive: Boolean,
+        filter: FolderFilterPrefs,
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val dir = canonicalOrSelf(File(expand(path)))
+        if (!dir.isDirectory) return@withContext emptyList()
+        val files = if (!recursive) {
+            if (!filter.allows(dir.absolutePath, dir.name)) {
+                emptyList()
+            } else {
+                directAudioFiles(dir).sortedWith(compareBy(NaturalOrder) { it.name }).take(MAX_SONGS)
+            }
+        } else {
+            val visited = HashSet<String>()
+            val collected = ArrayList<File>()
+            fun walk(current: File, depth: Int) {
+                if (depth > MAX_FOLDER_DEPTH || collected.size >= MAX_SONGS) return
+                val canon = canonicalOrSelf(current)
+                if (!visited.add(canon.absolutePath)) return
+                val allowed = filter.allows(canon.absolutePath, canon.name)
+                if (!allowed && !filter.isAncestorOfIncluded(canon.absolutePath)) return
+                if (allowed) {
+                    directAudioFiles(canon)
+                        .sortedWith(compareBy(NaturalOrder) { it.name })
+                        .forEach { if (collected.size < MAX_SONGS) collected += it }
+                }
+                canon.listFiles()?.filter { it.isDirectory }.orEmpty()
+                    .sortedWith(compareBy(NaturalOrder) { it.name })
+                    .forEach { walk(it, depth + 1) }
+            }
+            walk(dir, 0)
+            collected.sortedWith(compareBy(NaturalOrder) { it.relativeTo(dir).path })
+        }
+        readAll(files.map { Entry(it) }) { _, _ -> }
+    }
+
+    private fun summarizeFolder(
+        dir: File,
+        filter: FolderFilterPrefs,
+        depth: Int,
+        visited: MutableSet<String>,
+    ): FolderSummary? {
+        if (depth > MAX_FOLDER_DEPTH) return null
+        val canon = canonicalOrSelf(dir)
+        if (!visited.add(canon.absolutePath)) return null
+        val allowed = filter.allows(canon.absolutePath, canon.name)
+        val ancestor = filter.isAncestorOfIncluded(canon.absolutePath)
+        if (!allowed && !ancestor) return null
+
+        // Single directory listing pass for both audio counts and subdirectories
+        val entries = canon.listFiles() ?: emptyArray()
+        var directCount = 0
+        val children = ArrayList<File>()
+        for (entry in entries) {
+            when {
+                entry.isDirectory -> children += entry
+                allowed && entry.isFile && isAudioPath(entry.name) -> directCount++
+            }
+        }
+        var subWithAudio = 0
+        var subTracks = 0
+        val collectedCovers = LinkedHashSet<String>(4)
+        FfprobeTags.folderCover(canon)?.let { collectedCovers += it }
+        for (child in children) {
+            val sub = summarizeFolder(child, filter, depth + 1, visited) ?: continue
+            if (sub.totalTrackCount > 0) {
+                subWithAudio++
+                subTracks += sub.totalTrackCount
+                for (c in sub.coverUrls) {
+                    if (collectedCovers.size < 3) collectedCovers += c
+                }
+            }
+        }
+        val covers = collectedCovers.take(3)
+        return FolderSummary(
+            path = canon.absolutePath,
+            name = canon.name.ifBlank { canon.absolutePath },
+            directTrackCount = directCount,
+            subfolderCount = subWithAudio,
+            totalTrackCount = directCount + subTracks,
+            coverUrl = covers.firstOrNull(),
+            coverUrls = covers,
+            excluded = !allowed && !ancestor,
+        )
+    }
+
+    private fun directAudioFiles(dir: File): List<File> =
+        dir.listFiles()?.filter { it.isFile && isAudioPath(it.name) }.orEmpty()
+
+    private fun canonicalOrSelf(file: File): File =
+        runCatching { file.canonicalFile }.getOrDefault(file)
+
     private fun File.toRelativeStringOr(base: String): String =
         absolutePath.let { if (it.startsWith(base)) "~" + it.removePrefix(base) else it }
 
@@ -211,39 +424,74 @@ class LocalProvider(
         private const val TAG_READERS = 6
         private const val MAX_SONGS = 5_000
         private const val MAX_LISTED = 60
+        private const val MAX_FOLDER_DEPTH = 8
 
         /**
-         * The device's player: a local song resolves to its own path, any other song to the file the
-         * shelf keeps for it ([kept]). A file that has gone says so in words.
+         * The device's player: a live radio stream resolves to its HTTP stream URL, a local song
+         * resolves to its own path, and any other song to the file the shelf keeps for it ([kept]).
+         * A file that has gone says so in words.
          */
         fun playback(sink: AudioPlayer, scope: CoroutineScope, kept: (Track) -> String?): NativePlayback =
             NativePlayback(
                 player = sink,
                 scope = scope,
-                idFor = { t -> if (t.provider == ProviderId.LOCAL) t.id else kept(t) ?: t.id },
+                idFor = { t ->
+                    RadioStation.streamUrlOf(t)?.let { "${RadioStation.RADIO_TRACK_PREFIX}$it" }
+                        ?: if (t.provider == ProviderId.LOCAL) t.id else kept(t) ?: t.id
+                },
             ) { path, _ -> localStream(path) }
 
         fun localStream(path: String): ResolvedStream {
+            if (path.startsWith(RadioStation.RADIO_TRACK_PREFIX)) {
+                val streamUrl = path.removePrefix(RadioStation.RADIO_TRACK_PREFIX).trim()
+                if (streamUrl.isEmpty()) throw IOException("Missing radio stream URL")
+                return ResolvedStream(url = streamUrl, durationMs = 0L, checkEarlyEnd = false)
+            }
             val file = File(path)
             if (!file.isFile) throw IOException("${file.name} is not on this device any more")
-            return ResolvedStream(url = file.absolutePath)
+            return ResolvedStream(
+                url = file.absolutePath,
+                loudnessDb = FfprobeTags.readLoudnessDb(file),
+            )
         }
 
-        /** "Track 2" before "Track 10". */
+        /** Zero-allocation two-pointer natural order: "Track 2" before "Track 10". */
         private val NaturalOrder = Comparator<String> { a, b ->
-            val ra = Regex("\\d+|\\D+").findAll(a.lowercase()).map { it.value }.toList()
-            val rb = Regex("\\d+|\\D+").findAll(b.lowercase()).map { it.value }.toList()
-            for (i in 0 until minOf(ra.size, rb.size)) {
-                val x = ra[i]
-                val y = rb[i]
-                val c = if (x[0].isDigit() && y[0].isDigit()) {
-                    (x.toBigIntegerOrNull() ?: 0.toBigInteger()).compareTo(y.toBigIntegerOrNull() ?: 0.toBigInteger())
+            var ia = 0
+            var ib = 0
+            val la = a.length
+            val lb = b.length
+            while (ia < la && ib < lb) {
+                val ca = a[ia]
+                val cb = b[ib]
+                if (ca in '0'..'9' && cb in '0'..'9') {
+                    // Skip leading zeros so "02" and "2" compare numerically equal
+                    var za = ia
+                    while (za < la && a[za] == '0') za++
+                    var ea = za
+                    while (ea < la && a[ea] in '0'..'9') ea++
+
+                    var zb = ib
+                    while (zb < lb && b[zb] == '0') zb++
+                    var eb = zb
+                    while (eb < lb && b[eb] in '0'..'9') eb++
+
+                    val lenDiff = (ea - za) - (eb - zb)
+                    if (lenDiff != 0) return@Comparator lenDiff
+                    for (k in 0 until (ea - za)) {
+                        val d = a[za + k] - b[zb + k]
+                        if (d != 0) return@Comparator d
+                    }
+                    ia = ea
+                    ib = eb
                 } else {
-                    x.compareTo(y)
+                    val d = ca.lowercaseChar() - cb.lowercaseChar()
+                    if (d != 0) return@Comparator d
+                    ia++
+                    ib++
                 }
-                if (c != 0) return@Comparator c
             }
-            ra.size - rb.size
+            (la - ia) - (lb - ib)
         }
     }
 }

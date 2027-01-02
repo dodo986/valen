@@ -5,6 +5,7 @@ import app.valen.ui.components.bleed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
+import app.valen.ui.components.ChipRow
 import app.valen.ui.components.FilterPill
 import app.valen.core.arrangeSongs
 import app.valen.core.ListOrder
@@ -20,8 +21,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.HideImage
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Shuffle
@@ -97,13 +100,16 @@ import androidx.compose.ui.unit.dp
 import app.valen.core.AccountPlaylists
 import app.valen.core.ImportProgress
 import app.valen.core.ImportResult
+import app.valen.core.LIKED_PLAYLIST_ID
 import app.valen.core.PlaybackCoordinator
 import app.valen.core.Playlist
 import app.valen.core.PlaylistManager
 import app.valen.core.PlaylistRef
 import app.valen.core.ProviderId
 import app.valen.core.SessionState
+import app.valen.core.SmartRuleEvaluator
 import app.valen.core.Track
+import app.valen.core.recordingKey
 import app.valen.ui.LocalAppScope
 import app.valen.ui.profile.PictureKind
 import app.valen.ui.profile.encodeCoverJpeg
@@ -155,6 +161,8 @@ fun PlaylistsScreen(
     manager: PlaylistManager,
     onImport: () -> Unit,
     onMix: () -> Unit = {},
+    onFolders: () -> Unit = {},
+    onRadio: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val all by manager.library.playlists.collectAsState()
@@ -205,6 +213,8 @@ fun PlaylistsScreen(
             connected = connected,
             onImport = onImport,
             onMix = onMix,
+            onFolders = onFolders,
+            onRadio = onRadio,
             onOpen = { openId = it.id },
             onOpenRef = { openRef = it },
             onRefreshAccount = { provider -> scope.launch { manager.loadAccount(provider, force = true) } },
@@ -245,6 +255,8 @@ private fun PlaylistList(
     connected: Set<ProviderId>,
     onImport: () -> Unit,
     onMix: () -> Unit = {},
+    onFolders: () -> Unit = {},
+    onRadio: () -> Unit = {},
     onOpen: (Playlist) -> Unit,
     onOpenRef: (PlaylistRef) -> Unit,
     onRefreshAccount: (ProviderId) -> Unit,
@@ -264,10 +276,10 @@ private fun PlaylistList(
         buildList {
             add(LibraryFilter.ALL)
             if (playlists.any { it.isOwn || it.isLiked }) add(LibraryFilter.YOURS)
-            if (playlists.any { it.smart != null }) add(LibraryFilter.MIXES)
+            if (playlists.any { it.smart != null || it.isRuleSmart }) add(LibraryFilter.MIXES)
             val hasAccount = ProviderId.services.any { p -> p in connected && accounts[p]?.playlists?.any { it.sourceKey !in savedKeys } == true }
             if (hasAccount) add(LibraryFilter.ACCOUNT)
-            if (playlists.any { it.isSourced && it.smart == null }) add(LibraryFilter.IMPORTED)
+            if (playlists.any { it.isSourced && it.smart == null && !it.isRuleSmart }) add(LibraryFilter.IMPORTED)
         }
     }
     val activeFilter = if (filter in availableFilters) filter else LibraryFilter.ALL
@@ -279,9 +291,9 @@ private fun PlaylistList(
         val byCategory = when (activeFilter) {
             LibraryFilter.ALL -> playlists
             LibraryFilter.YOURS -> playlists.filter { it.isOwn || it.isLiked }
-            LibraryFilter.MIXES -> playlists.filter { it.smart != null }
+            LibraryFilter.MIXES -> playlists.filter { it.smart != null || it.isRuleSmart }
             LibraryFilter.ACCOUNT -> emptyList()
-            LibraryFilter.IMPORTED -> playlists.filter { it.isSourced && it.smart == null }
+            LibraryFilter.IMPORTED -> playlists.filter { it.isSourced && it.smart == null && !it.isRuleSmart }
         }
         if (typed.isEmpty()) byCategory else byCategory.filter { it.name.contains(typed, ignoreCase = true) }
     }
@@ -305,10 +317,16 @@ private fun PlaylistList(
     val totalCount = playlists.size + accountSections.sumOf { it.unsaved.size }
     val hasAccountActivity = accountSections.any { it.loading || it.error != null || it.unsaved.isNotEmpty() }
 
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     val actions: @Composable () -> Unit = {
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+            verticalArrangement = Arrangement.spacedBy(Space.step2),
+        ) {
             PrimaryButton(label = "New playlist", icon = Icons.Rounded.Add, onClick = { creating = true }, enabled = !creating, small = true)
             QuietButton(label = "New mix", icon = Icons.Rounded.Radio, onClick = onMix, small = true)
+            QuietButton(label = "Folders", icon = Icons.Rounded.Folder, onClick = onFolders, small = true)
+            QuietButton(label = "Radio", icon = Icons.Rounded.CellTower, onClick = onRadio, small = true)
             QuietButton(label = "Import", onClick = onImport, small = true)
         }
     }
@@ -748,14 +766,26 @@ private fun PlaylistDetail(
     // A new list arrives empty, ready for its first songs.
     val adding = remember(playlist.id) { SongFinder() }
 
-    // How the songs are shown: found by name, sorted. The sort is kept for each list while Valen
-    // runs, and it is the order the list plays in; finding only narrows what is shown.
+    // How the songs are shown: found by name, sorted, and optionally filtered by service.
     var order by rememberPageValue("playlist-order:${playlist.id}", ListOrder.Own)
     var reversed by rememberPageValue("playlist-reversed:${playlist.id}", false)
     var find by remember(playlist.id) { mutableStateOf("") }
+    var providerFilter by rememberPageValue<ProviderId?>("playlist-provider:${playlist.id}", null)
     var playThrough by rememberPageValue<ProviderId?>("playlist-via:${playlist.id}", null)
-    val sorted = remember(playlist.tracks, order, reversed) { arrangeSongs(playlist.tracks, order, reversed) }
-    val shown = remember(sorted, find) { if (find.isBlank()) sorted else arrangeSongs(sorted.map { it.value }, ListOrder.Own, find = find).map { sorted[it.index] } }
+    val statsLog by coordinator.stats.log.collectAsState()
+    val sorted = remember(playlist.tracks, order, reversed, providerFilter, statsLog) {
+        arrangeSongs(
+            tracks = playlist.tracks,
+            order = order,
+            reversed = reversed,
+            stats = coordinator.stats,
+            providerFilter = providerFilter,
+        )
+    }
+    val shown = remember(sorted, find) {
+        if (find.isBlank()) sorted
+        else arrangeSongs(sorted.map { it.value }, ListOrder.Own, find = find).map { sorted[it.index] }
+    }
 
     val singleProvider = remember(playlist.tracks) { playlist.tracks.map { it.provider }.distinct().singleOrNull() }
     val effectiveTarget = playThrough?.takeIf { it != singleProvider && coordinator.canUseProvider(it) }
@@ -1085,6 +1115,43 @@ private fun PlaylistDetail(
                                     },
                                 )
                             }
+                            val ruleSet = playlist.rules
+                            if (ruleSet != null) {
+                                var refreshingRules by remember(playlist.id) { mutableStateOf(false) }
+                                QuietButton(
+                                    label = if (refreshingRules) "Refreshing…" else "Refresh rules",
+                                    icon = Icons.Rounded.Refresh,
+                                    enabled = !refreshingRules,
+                                    onClick = {
+                                        refreshingRules = true
+                                        scope.launch {
+                                            val logTracks = coordinator.stats.log.value.songs.mapNotNull { (k, v) -> v.track(k) }
+                                            val offlineSingles = coordinator.offline?.singleTracks().orEmpty()
+                                            val candidates = manager.library.allKnownTracks() + logTracks + offlineSingles
+                                            val likedKeys = manager.library.get(LIKED_PLAYLIST_ID)?.tracks
+                                                ?.mapTo(HashSet()) { recordingKey(it.title, it.artist) }
+                                                .orEmpty()
+                                            val offlineKeys = coordinator.offline?.state?.value?.kept.orEmpty()
+                                            val matched = SmartRuleEvaluator.evaluate(
+                                                ruleSet = ruleSet,
+                                                candidates = candidates,
+                                                stats = coordinator.stats,
+                                                likedRecordingKeys = likedKeys,
+                                                offlineKeys = offlineKeys,
+                                            )
+                                            manager.library.add(
+                                                name = playlist.name,
+                                                tracks = matched,
+                                                artworkUrl = playlist.artworkUrl,
+                                                rules = ruleSet,
+                                                replacing = playlist.id,
+                                            )
+                                            coordinator.confirm("Updated ${matched.size} songs")
+                                            refreshingRules = false
+                                        }
+                                    },
+                                )
+                            }
                             if (source != null) {
                                 QuietButton(
                                     label = if (progress != null) "Refreshing" else "Refresh",
@@ -1249,54 +1316,63 @@ private fun PlaylistDetail(
                 }
             }
 
-            // Long enough to look through: a field to find a song by name, and the ways to sort.
-            if (playlist.tracks.size >= ToolsFrom) {
+            // Long enough to look through: a field to find a song by title/artist/album/service, sort orders, and service filter.
+            if (playlist.tracks.size >= ToolsFrom || find.isNotBlank() || providerFilter != null) {
                 item(key = "tools") {
                     PageRow {
                         Column {
                             SearchField(
                                 value = find,
                                 onValueChange = { find = it },
-                                placeholder = "Find in this playlist",
+                                placeholder = "Find by title, artist, album, or service",
                                 onClear = { find = "" },
                                 modifier = Modifier.widthIn(max = 520.dp),
                             )
                             Spacer(Modifier.height(Space.step1))
-                            // Run off the page's edges when they do not fit, as the shelves do.
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                            // Single-choice order chips with unified liquid droplet motion.
+                            ChipRow(
+                                options = ListOrder.entries,
+                                selected = order,
+                                onSelect = { way ->
+                                    if (way == order) {
+                                        reversed = !reversed
+                                    } else {
+                                        order = way
+                                        reversed = way == ListOrder.PlayCount || way == ListOrder.Recent || way == ListOrder.DateAdded
+                                    }
+                                },
+                                label = { way -> way.label(way == order, reversed) },
+                                horizontalPadding = chrome.gutter,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .bleed(chrome.gutter)
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = chrome.gutter),
-                            ) {
-                                // The chosen order pressed again runs the other way.
-                                ListOrder.entries.forEach { way ->
-                                    val chosen = way == order
-                                    FilterPill(
-                                        label = way.label(chosen, reversed),
-                                        selected = chosen,
-                                        onClick = {
-                                            if (chosen) {
-                                                reversed = !reversed
-                                            } else {
-                                                order = way
-                                                reversed = false
-                                            }
-                                        },
-                                    )
-                                }
-                            }
+                                    .bleed(chrome.gutter),
+                            )
+                            val providerOptions: List<ProviderId?> = remember { listOf<ProviderId?>(null) + ProviderId.entries }
+                            ChipRow(
+                                options = providerOptions,
+                                selected = providerFilter,
+                                onSelect = { picked ->
+                                    providerFilter = if (picked != null && providerFilter == picked) null else picked
+                                },
+                                label = { it?.short ?: "All" },
+                                horizontalPadding = chrome.gutter,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bleed(chrome.gutter),
+                            )
                             Spacer(Modifier.height(Space.step2))
                         }
                     }
                 }
-                if (shown.isEmpty() && find.isNotBlank()) {
+                if (shown.isEmpty() && (find.isNotBlank() || providerFilter != null)) {
                     item(key = "no-match") {
                         PageRow {
                             Text(
-                                text = "No song here matches “${find.trim()}”.",
+                                text = when {
+                                    find.isNotBlank() && providerFilter != null -> "No ${providerFilter!!.short} song here matches “${find.trim()}”."
+                                    find.isNotBlank() -> "No song here matches “${find.trim()}”."
+                                    else -> "No songs from ${providerFilter!!.short} in this playlist."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ValenColors.Text2,
                                 modifier = Modifier.padding(vertical = Space.step4),
@@ -1307,7 +1383,7 @@ private fun PlaylistDetail(
             }
 
             // Keyed by each song's place in the list, so a new sort slides the rows to theirs.
-            val sortingActive = order != ListOrder.Own || reversed || find.isNotBlank()
+            val sortingActive = order != ListOrder.Own || reversed || find.isNotBlank() || providerFilter != null
             itemsIndexed(shown, key = { _, entry -> "${entry.index}:${entry.value.key}" }, contentType = { _, _ -> "song" }) { i, entry ->
                 val track = entry.value
                 val rowMod = if (sortingActive) Modifier.animateItem(placementSpec = Motion.QueueReorder) else Modifier

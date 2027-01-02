@@ -13,6 +13,27 @@ data class SongTags(
     val artist: String,
     val album: String? = null,
     val comment: String? = null,
+    val albumArtist: String? = null,
+    val trackNumber: String? = null,
+    val discNumber: String? = null,
+    val year: String? = null,
+    val genre: String? = null,
+)
+
+/** Raw tags parsed by a pure-JVM metadata reader (ID3v2, MP4, Ogg, FLAC). */
+internal data class RawAudioTags(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val albumArtist: String = "",
+    val trackNumber: String = "",
+    val discNumber: String = "",
+    val year: String = "",
+    val genre: String = "",
+    val comment: String = "",
+    val durationMs: Long = 0L,
+    val formatLabel: String? = null,
+    val cover: ByteArray? = null,
 )
 
 /**

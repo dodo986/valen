@@ -198,7 +198,11 @@ fun WelcomeFlow(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier)
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .widthIn(max = if (shown == Step.Look || shown == Step.Feel) 780.dp else 620.dp)
+                                .widthIn(max = when (shown) {
+                                    Step.Look -> 880.dp
+                                    Step.Feel -> 780.dp
+                                    else -> 620.dp
+                                })
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
                                 .padding(vertical = Space.step8),
@@ -507,7 +511,11 @@ private fun PictureStep(coordinator: PlaybackCoordinator) {
 private fun LookStep(coordinator: PlaybackCoordinator) {
     val settings by coordinator.settings.collectAsState()
     val compact = LocalChrome.current.compact
-    Title("Shape your Valen", "Pick how navigation and the Now Playing stage look. You can change this anytime.")
+    Title(
+        "Shape your Valen",
+        if (compact) "Six Now Playing stages to choose from. You can change this anytime."
+        else "Six Now Playing stages and four desktop layouts. You can change this anytime.",
+    )
     if (!compact) {
         Text(
             text = "Navigation",

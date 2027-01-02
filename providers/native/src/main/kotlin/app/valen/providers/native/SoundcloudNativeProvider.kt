@@ -290,6 +290,8 @@ class SoundcloudNativeProvider(
 
     override suspend fun setEffects(effects: SoundEffects) = playback.setEffects(effects)
 
+    override fun setLoudnessNormalization(enabled: Boolean) = playback.setLoudnessNormalization(enabled)
+
     /** Another service's song starts: this one's stream is let go, not left paused and open. */
     override suspend fun stop() = playback.stop()
 

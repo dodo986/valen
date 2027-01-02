@@ -2108,7 +2108,7 @@ class ShellSmokeTest {
 
     @Test
     @org.junit.jupiter.api.Timeout(60)
-    fun `whats new appears after upgrading to beta 5 and saves live choices`() = runSkikoComposeUiTest(
+    fun `whats new appears after upgrading to beta 6 and saves live choices`() = runSkikoComposeUiTest(
         Size(1280f, 800f),
     ) {
         mainClock.autoAdvance = false
@@ -2117,37 +2117,52 @@ class ShellSmokeTest {
             val coordinator = PlaybackCoordinator(
                 providers = ProviderId.services.map { FakeProvider(it) },
                 scope = scope,
-                settingsStore = SettingsStore(read = { """{"onboarded":true,"lastSeenVersion":"1.0.0-beta.4"}""" }, write = {}),
-                version = "1.0.0-beta.5",
+                settingsStore = SettingsStore(read = { """{"onboarded":true,"lastSeenVersion":"1.0.0-beta.5"}""" }, write = {}),
+                version = "1.0.0-beta.6",
             )
             val playlists = playlists(coordinator)
             setContent { ValenApp(coordinator, playlists, "home") }
-            settleUntil(5_000) { runCatching { onNodeWithText("What's new in Beta 5").assertExists() }.isSuccess }
-            onNodeWithText("Wi-Fi Sync & remote control").assertExists()
+            settleUntil(5_000) { runCatching { onNodeWithText("What's new in Beta 6").assertExists() }.isSuccess }
+            onNodeWithText("Deck").assertExists()
+            onNodeWithText("Bedside").assertExists()
+            onNodeWithText("Drive").assertExists()
 
-            // Page 2: Wi-Fi Sync (live sync toggles)
-            onNodeWithText("Next").performClick()
-            settle(350)
-            onNodeWithText("Pause other device when playing here").assertExists()
-
-            // Page 3: Lyrics & pen (interactive pen frequency picker + visualizer toggle)
-            onNodeWithText("Next").performClick()
-            settle(350)
-            onNodeWithText("Frequent").performClick()
+            // Page 1: pick Deck live from What's New
+            onNodeWithText("Deck").performClick()
             settle(250)
-            assertEquals(app.valen.core.PenFrequency.FREQUENT, coordinator.settings.value.lyricsPenFrequency)
+            assertEquals(app.valen.core.NowPlayingStyle.DECK, coordinator.settings.value.nowPlayingStyle)
 
-            // Page 4: Smart listening (live AI slop & Auto Skip switches)
+            // Page 2: Spray can & Signal path
             onNodeWithText("Next").performClick()
             settle(350)
-            onNodeWithText("Smart Auto Skip").performClick()
-            settle(250)
-            assertTrue(coordinator.settings.value.autoSkip.enabled)
+            onNodeWithText("FLAC").assertExists()
 
+            // Page 3: Loop & skip (live SponsorBlock toggle)
+            onNodeWithText("Next").performClick()
+            settle(350)
+            onNodeWithText("SponsorBlock on YouTube Music").assertExists()
+            val sbBefore = coordinator.settings.value.sponsorBlock.enabled
+            onNodeWithContentDescription("SponsorBlock").performClick()
+            settle(250)
+            assertEquals(!sbBefore, coordinator.settings.value.sponsorBlock.enabled)
+
+            // Page 4: Library (live Romanize toggle)
+            onNodeWithText("Next").performClick()
+            settle(350)
+            onNodeWithText("Tag editor & MusicBrainz").assertExists()
+            val romBefore = coordinator.settings.value.lyricsRomanize
+            onNodeWithContentDescription("Romanize lyrics").performClick()
+            settle(250)
+            assertEquals(!romBefore, coordinator.settings.value.lyricsRomanize)
+
+            // Page 5: Everywhere -> dismiss & mark Beta 6 seen
+            onNodeWithText("Next").performClick()
+            settle(350)
+            onNodeWithText("Android Auto").assertExists()
             onNodeWithText("Start listening").performClick()
             settle(400)
-            assertEquals("1.0.0-beta.5", coordinator.settings.value.lastSeenVersion)
-            assertTrue(onAllNodesWithText("What's new in Beta 5").fetchSemanticsNodes().isEmpty())
+            assertEquals("1.0.0-beta.6", coordinator.settings.value.lastSeenVersion)
+            assertTrue(onAllNodesWithText("What's new in Beta 6").fetchSemanticsNodes().isEmpty())
         } finally {
             scope.cancel()
         }

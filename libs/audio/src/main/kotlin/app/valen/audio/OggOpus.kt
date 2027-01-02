@@ -47,9 +47,14 @@ object OggOpus {
     /** The comment header: Valen as the vendor, the words, and the cover as a picture block. */
     fun opusTags(tags: SongTags, cover: ByteArray?): ByteArray {
         val comments = buildList {
-            add("TITLE=${tags.title}")
+            if (tags.title.isNotBlank()) add("TITLE=${tags.title}")
             if (tags.artist.isNotBlank()) add("ARTIST=${tags.artist}")
             tags.album?.takeIf { it.isNotBlank() }?.let { add("ALBUM=$it") }
+            tags.albumArtist?.takeIf { it.isNotBlank() }?.let { add("ALBUMARTIST=$it") }
+            tags.trackNumber?.takeIf { it.isNotBlank() }?.let { add("TRACKNUMBER=$it") }
+            tags.discNumber?.takeIf { it.isNotBlank() }?.let { add("DISCNUMBER=$it") }
+            tags.year?.takeIf { it.isNotBlank() }?.let { add("DATE=$it") }
+            tags.genre?.takeIf { it.isNotBlank() }?.let { add("GENRE=$it") }
             tags.comment?.takeIf { it.isNotBlank() }?.let { add("COMMENT=$it") }
             cover?.let { add("METADATA_BLOCK_PICTURE=" + DiskShelf.pictureBlock(it)) }
         }
@@ -65,6 +70,79 @@ object OggOpus {
             b.write(bytes)
         }
         return b.toByteArray()
+    }
+
+    /** Reads Vorbis comments from an Ogg Opus or Ogg Vorbis file; null when unreadable. */
+    internal fun readTags(input: File): RawAudioTags? {
+        if (!input.isFile || input.length() < 28 || input.length() > MAX_INPUT) return null
+        return runCatching {
+            val bytes = input.readBytes()
+            val packets = readOggPackets(bytes, maxPackets = 2)
+            if (packets.size < 2) return@runCatching null
+            val p1 = packets[1]
+            val offset = when {
+                p1.size >= 8 && String(p1, 0, 8, Charsets.ISO_8859_1) == "OpusTags" -> 8
+                p1.size >= 7 && p1[0] == 3.toByte() && String(p1, 1, 6, Charsets.ISO_8859_1) == "vorbis" -> 7
+                else -> return@runCatching null
+            }
+            val fmt = if (offset == 8) "Opus" else "Ogg Vorbis"
+            FlacTags.parseVorbisComments(p1, offset, p1.size, formatLabel = fmt)
+        }.getOrNull()
+    }
+
+    /** Rewrites the `OpusTags` packet of an existing Ogg Opus file, keeping audio packets untouched. */
+    internal fun rewriteTags(input: File, output: File, tags: SongTags, cover: ByteArray?): Boolean {
+        if (!input.isFile || input.length() < 28 || input.length() > MAX_INPUT) return false
+        return runCatching {
+            val bytes = input.readBytes()
+            val packets = readOggPackets(bytes, maxPackets = Int.MAX_VALUE)
+            if (packets.size < 2) return@runCatching false
+            val head = packets[0]
+            if (head.size < 8 || String(head, 0, 8, Charsets.ISO_8859_1) != "OpusHead") return@runCatching false
+            if (packets[1].size < 8 || String(packets[1], 0, 8, Charsets.ISO_8859_1) != "OpusTags") return@runCatching false
+            val audioPackets = packets.drop(2)
+            output.outputStream().buffered().use { out ->
+                val ogg = OggWriter(out, serial = (System.nanoTime() and 0x7fffffff).toInt())
+                ogg.packet(head, granule = 0, flush = true)
+                ogg.packet(opusTags(tags, cover), granule = 0, flush = true)
+                var granule = 0L
+                audioPackets.forEachIndexed { idx, pkt ->
+                    granule += samples(pkt)
+                    ogg.packet(pkt, granule, last = idx == audioPackets.lastIndex)
+                }
+            }
+            output.length() > 0
+        }.getOrDefault(false)
+    }
+
+    private fun readOggPackets(bytes: ByteArray, maxPackets: Int): List<ByteArray> {
+        val packets = ArrayList<ByteArray>()
+        val current = ByteArrayOutputStream()
+        var pos = 0
+        while (pos + 27 <= bytes.size && packets.size < maxPackets) {
+            if (bytes[pos] != 'O'.code.toByte() || bytes[pos + 1] != 'g'.code.toByte() ||
+                bytes[pos + 2] != 'g'.code.toByte() || bytes[pos + 3] != 'S'.code.toByte()
+            ) {
+                break
+            }
+            val segments = bytes[pos + 26].toInt() and 0xff
+            val tableStart = pos + 27
+            var dataPos = tableStart + segments
+            if (dataPos > bytes.size) break
+            for (s in 0 until segments) {
+                val segLen = bytes[tableStart + s].toInt() and 0xff
+                if (dataPos + segLen > bytes.size) return packets
+                current.write(bytes, dataPos, segLen)
+                dataPos += segLen
+                if (segLen < 255) {
+                    packets += current.toByteArray()
+                    current.reset()
+                    if (packets.size >= maxPackets) return packets
+                }
+            }
+            pos = dataPos
+        }
+        return packets
     }
 
     /** How many 48 kHz samples an Opus packet holds, from its table-of-contents byte (RFC 6716 §3.1). */

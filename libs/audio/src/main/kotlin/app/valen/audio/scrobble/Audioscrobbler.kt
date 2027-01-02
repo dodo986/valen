@@ -6,24 +6,33 @@ import app.valen.core.ScrobbleService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.TreeMap
 
 /**
- * Audioscrobbler 2.0 client for Last.fm and Libre.fm on Valen's shared [OkHttpClient].
- * All API keys and user credentials are supplied by the user at runtime; none are bundled.
+ * Multi-service scrobbler client for Audioscrobbler 2.0 (Last.fm, Libre.fm), ListenBrainz, and
+ * self-hosted Maloja on Valen's shared [OkHttpClient].
+ * All API keys, tokens, and server URLs are supplied by the user at runtime; none are bundled.
  */
 class Audioscrobbler(
     private val http: OkHttpClient,
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     suspend fun getMobileSession(
         service: ScrobbleService,
@@ -92,6 +101,90 @@ class Audioscrobbler(
         }
     }
 
+    /** Direct user-token sign-in for ListenBrainz (optional custom server) and self-hosted Maloja. */
+    suspend fun signInWithToken(
+        service: ScrobbleService,
+        token: String,
+        serverUrl: String? = null,
+    ): Result<ScrobbleAccount> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanToken = token.trim()
+            require(cleanToken.isNotEmpty()) { "Token is required" }
+            when (service) {
+                ScrobbleService.LISTENBRAINZ -> {
+                    val base = listenBrainzBase(serverUrl)
+                    val url = base.toHttpUrlOrNull()?.newBuilder()
+                        ?.addPathSegments("1/validate-token")
+                        ?.build() ?: throw IllegalArgumentException("Invalid ListenBrainz server URL")
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Authorization", "Token $cleanToken")
+                        .header("Accept", "application/json")
+                        .get()
+                        .build()
+                    http.newCall(req).execute().use { res ->
+                        val body = res.body?.string().orEmpty()
+                        val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                        if (!res.isSuccessful) {
+                            val msg = obj?.get("error")?.jsonPrimitive?.contentOrNull
+                                ?: obj?.get("message")?.jsonPrimitive?.contentOrNull
+                                ?: "ListenBrainz HTTP ${res.code}"
+                            throw IOException(msg)
+                        }
+                        val valid = obj?.get("valid")?.jsonPrimitive?.booleanOrNull == true
+                        if (!valid) {
+                            val msg = obj?.get("message")?.jsonPrimitive?.contentOrNull ?: "Invalid ListenBrainz token"
+                            throw IOException(msg)
+                        }
+                        val user = obj?.get("user_name")?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null }
+                            ?: "ListenBrainz"
+                        ScrobbleAccount(
+                            service = ScrobbleService.LISTENBRAINZ,
+                            username = user,
+                            sessionKey = cleanToken,
+                            serverUrl = base,
+                        )
+                    }
+                }
+                ScrobbleService.MALOJA -> {
+                    val base = normalizeServerUrl(serverUrl)
+                        ?: throw IllegalArgumentException("Maloja server URL is required")
+                    val parsedBase = base.toHttpUrlOrNull()
+                        ?: throw IllegalArgumentException("Invalid Maloja server URL")
+                    val url = parsedBase.newBuilder()
+                        .addPathSegments("apis/mlj_1/test")
+                        .addQueryParameter("key", cleanToken)
+                        .build()
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/json")
+                        .get()
+                        .build()
+                    http.newCall(req).execute().use { res ->
+                        val body = res.body?.string().orEmpty()
+                        val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                        val err = obj?.get("error")?.let { el ->
+                            runCatching { el.jsonObject["desc"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                                ?: runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()
+                                ?: "Maloja authentication failed"
+                        }
+                        val status = obj?.get("status")?.jsonPrimitive?.contentOrNull
+                        if (!res.isSuccessful || err != null || (status != null && !status.equals("ok", ignoreCase = true))) {
+                            throw IOException(err ?: "Maloja test failed (HTTP ${res.code})")
+                        }
+                        ScrobbleAccount(
+                            service = ScrobbleService.MALOJA,
+                            username = parsedBase.host,
+                            sessionKey = cleanToken,
+                            serverUrl = base,
+                        )
+                    }
+                }
+                else -> throw UnsupportedOperationException("${service.label} does not support direct token sign-in")
+            }
+        }
+    }
+
     suspend fun updateNowPlaying(
         account: ScrobbleAccount,
         title: String,
@@ -100,18 +193,46 @@ class Audioscrobbler(
         durationSec: Int,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val params = linkedMapOf(
-                "method" to "track.updateNowPlaying",
-                "track" to title,
-                "artist" to artist,
-                "api_key" to account.apiKey,
-                "sk" to account.sessionKey,
-            )
-            if (!album.isNullOrBlank()) params["album"] = album
-            if (durationSec > 0) params["duration"] = durationSec.toString()
-            val body = postSigned(account.service.endpoint, params, account.apiSecret)
-            parseError(body)?.let { throw IOException(it) }
-            Unit
+            when (account.service) {
+                ScrobbleService.LISTENBRAINZ -> {
+                    val base = listenBrainzBase(account.serverUrl)
+                    val url = base.toHttpUrlOrNull()?.newBuilder()
+                        ?.addPathSegments("1/submit-listens")
+                        ?.build() ?: throw IOException("Invalid ListenBrainz server URL")
+                    val payload = buildJsonObject {
+                        put("listen_type", "playing_now")
+                        put(
+                            "payload",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("track_metadata", listenBrainzMetadata(title, artist, album, durationSec))
+                                    },
+                                )
+                            },
+                        )
+                    }
+                    postListenBrainz(url.toString(), account.sessionKey, payload.toString())
+                }
+                ScrobbleService.MALOJA -> {
+                    // Maloja only supports completed scrobbles (/apis/mlj_1/newscrobble).
+                    Unit
+                }
+                ScrobbleService.LASTFM, ScrobbleService.LIBREFM -> {
+                    val params = linkedMapOf(
+                        "method" to "track.updateNowPlaying",
+                        "track" to title,
+                        "artist" to artist,
+                        "api_key" to account.apiKey,
+                        "sk" to account.sessionKey,
+                    )
+                    if (!album.isNullOrBlank()) params["album"] = album
+                    if (durationSec > 0) params["duration"] = durationSec.toString()
+                    val body = postSigned(account.service.endpoint, params, account.apiSecret)
+                    parseError(body)?.let { throw IOException(it) }
+                    Unit
+                }
+            }
         }
     }
 
@@ -122,21 +243,135 @@ class Audioscrobbler(
         runCatching {
             val batch = entries.take(50)
             if (batch.isEmpty()) return@runCatching
-            val params = linkedMapOf(
-                "method" to "track.scrobble",
-                "api_key" to account.apiKey,
-                "sk" to account.sessionKey,
-            )
-            batch.forEachIndexed { idx, entry ->
-                params["track[$idx]"] = entry.title
-                params["artist[$idx]"] = entry.artist
-                params["timestamp[$idx]"] = entry.timestampSec.toString()
-                if (!entry.album.isNullOrBlank()) params["album[$idx]"] = entry.album
-                if (entry.durationSec > 0) params["duration[$idx]"] = entry.durationSec.toString()
+            when (account.service) {
+                ScrobbleService.LISTENBRAINZ -> {
+                    val base = listenBrainzBase(account.serverUrl)
+                    val url = base.toHttpUrlOrNull()?.newBuilder()
+                        ?.addPathSegments("1/submit-listens")
+                        ?.build() ?: throw IOException("Invalid ListenBrainz server URL")
+                    val listenType = if (batch.size == 1) "single" else "import"
+                    val payload = buildJsonObject {
+                        put("listen_type", listenType)
+                        put(
+                            "payload",
+                            buildJsonArray {
+                                batch.forEach { entry ->
+                                    add(
+                                        buildJsonObject {
+                                            put("listened_at", entry.timestampSec)
+                                            put(
+                                                "track_metadata",
+                                                listenBrainzMetadata(
+                                                    title = entry.title,
+                                                    artist = entry.artist,
+                                                    album = entry.album,
+                                                    durationSec = entry.durationSec,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    postListenBrainz(url.toString(), account.sessionKey, payload.toString())
+                }
+                ScrobbleService.MALOJA -> {
+                    val base = normalizeServerUrl(account.serverUrl)
+                        ?: throw IOException("Missing Maloja server URL")
+                    val url = base.toHttpUrlOrNull()?.newBuilder()
+                        ?.addPathSegments("apis/mlj_1/newscrobble")
+                        ?.build() ?: throw IOException("Invalid Maloja server URL")
+                    for (entry in batch) {
+                        val payload = buildJsonObject {
+                            put("artist", entry.artist)
+                            put("title", entry.title)
+                            entry.album?.takeIf { it.isNotBlank() }?.let { put("album", it) }
+                            put("time", entry.timestampSec)
+                            if (entry.durationSec > 0) put("duration", entry.durationSec)
+                            put("key", account.sessionKey)
+                        }
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("Accept", "application/json")
+                            .post(payload.toString().toRequestBody(JSON_MEDIA))
+                            .build()
+                        http.newCall(req).execute().use { res ->
+                            val body = res.body?.string().orEmpty()
+                            val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                            val err = obj?.get("error")?.let { el ->
+                                runCatching { el.jsonObject["desc"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                                    ?: runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()
+                                    ?: "Maloja scrobble error"
+                            }
+                            if (!res.isSuccessful || err != null) {
+                                throw IOException(err ?: "Maloja HTTP ${res.code}")
+                            }
+                        }
+                    }
+                }
+                ScrobbleService.LASTFM, ScrobbleService.LIBREFM -> {
+                    val params = linkedMapOf(
+                        "method" to "track.scrobble",
+                        "api_key" to account.apiKey,
+                        "sk" to account.sessionKey,
+                    )
+                    batch.forEachIndexed { idx, entry ->
+                        params["track[$idx]"] = entry.title
+                        params["artist[$idx]"] = entry.artist
+                        params["timestamp[$idx]"] = entry.timestampSec.toString()
+                        if (!entry.album.isNullOrBlank()) params["album[$idx]"] = entry.album
+                        if (entry.durationSec > 0) params["duration[$idx]"] = entry.durationSec.toString()
+                    }
+                    val body = postSigned(account.service.endpoint, params, account.apiSecret)
+                    parseError(body)?.let { throw IOException(it) }
+                    Unit
+                }
             }
-            val body = postSigned(account.service.endpoint, params, account.apiSecret)
-            parseError(body)?.let { throw IOException(it) }
-            Unit
+        }
+    }
+
+    private fun listenBrainzBase(serverUrl: String?): String =
+        normalizeServerUrl(serverUrl) ?: ScrobbleService.LISTENBRAINZ.endpoint.trimEnd('/')
+
+    private fun normalizeServerUrl(serverUrl: String?): String? =
+        serverUrl?.trim()?.trimEnd('/')?.ifEmpty { null }
+
+    private fun listenBrainzMetadata(
+        title: String,
+        artist: String,
+        album: String?,
+        durationSec: Int,
+    ) = buildJsonObject {
+        put("artist_name", artist)
+        put("track_name", title)
+        album?.takeIf { it.isNotBlank() }?.let { put("release_name", it) }
+        if (durationSec > 0) {
+            put(
+                "additional_info",
+                buildJsonObject {
+                    put("duration_ms", durationSec.toLong() * 1000L)
+                },
+            )
+        }
+    }
+
+    private fun postListenBrainz(url: String, token: String, jsonBody: String) {
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Token $token")
+            .header("Accept", "application/json")
+            .post(jsonBody.toRequestBody(JSON_MEDIA))
+            .build()
+        http.newCall(req).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                val msg = obj?.get("error")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("message")?.jsonPrimitive?.contentOrNull
+                    ?: "ListenBrainz HTTP ${res.code}"
+                throw IOException(msg)
+            }
         }
     }
 
@@ -174,6 +409,8 @@ class Audioscrobbler(
     }
 
     companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
         fun signParams(params: Map<String, String>, secret: String): String {
             val sorted = TreeMap<String, String>()
             params.forEach { (k, v) ->

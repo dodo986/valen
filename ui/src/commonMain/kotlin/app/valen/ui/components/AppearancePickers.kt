@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -51,9 +52,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.jetbrains.compose.resources.DrawableResource
 import app.valen.core.NavigationStyle
 import app.valen.core.NowPlayingStyle
 import app.valen.core.PenFrequency
@@ -68,7 +73,10 @@ import app.valen.ui.theme.Space
 import app.valen.ui.theme.ValenColors
 import org.jetbrains.compose.resources.painterResource
 import valen.ui.generated.resources.Res
+import valen.ui.generated.resources.stage_preview_bedside
 import valen.ui.generated.resources.stage_preview_classic
+import valen.ui.generated.resources.stage_preview_deck
+import valen.ui.generated.resources.stage_preview_drive
 import valen.ui.generated.resources.stage_preview_immersive
 import valen.ui.generated.resources.stage_preview_room
 
@@ -79,10 +87,13 @@ private fun NavigationStyle.previewGifPath(): String = when (this) {
     NavigationStyle.UNIFIED_DOCK -> "files/nav_preview_unified_dock.gif"
 }
 
-private fun NowPlayingStyle.previewDrawable() = when (this) {
+private fun NowPlayingStyle.previewDrawable(): DrawableResource = when (this) {
     NowPlayingStyle.IMMERSIVE -> Res.drawable.stage_preview_immersive
     NowPlayingStyle.CLASSIC -> Res.drawable.stage_preview_classic
     NowPlayingStyle.ROOM -> Res.drawable.stage_preview_room
+    NowPlayingStyle.DECK -> Res.drawable.stage_preview_deck
+    NowPlayingStyle.BEDSIDE -> Res.drawable.stage_preview_bedside
+    NowPlayingStyle.DRIVE -> Res.drawable.stage_preview_drive
 }
 
 /**
@@ -178,8 +189,8 @@ private fun NavigationPreviewCard(
 }
 
 /**
- * Interactive 3-up real screenshot gallery for Now Playing stage styles.
- * Shared across Settings, the Beta 4 What's New showcase, and Welcome onboarding.
+ * Interactive 6-up gallery for Now Playing stage styles (`Immersive`, `Classic`, `Room`, `Deck`,
+ * `Bedside`, `Drive`) using real captured stage previews across Settings, Welcome, and What's New.
  */
 @Composable
 fun StageStyleGallery(
@@ -191,14 +202,19 @@ fun StageStyleGallery(
         Triple(NowPlayingStyle.IMMERSIVE, "Immersive", "Maximized fading cover & open lyrics"),
         Triple(NowPlayingStyle.CLASSIC, "Classic", "Original taped poster & side stage"),
         Triple(NowPlayingStyle.ROOM, "Room", "Dark room CRT TV, VHS sleeve & desk HUD"),
+        Triple(NowPlayingStyle.DECK, "Deck", "Floating vinyl, sculpted tonearm & groove scrub"),
+        Triple(NowPlayingStyle.BEDSIDE, "Bedside", "True-black OLED clock, dimmer & sleep"),
+        Triple(NowPlayingStyle.DRIVE, "Drive", "High-contrast oversized controls for glance"),
     )
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        if (maxWidth >= 460.dp) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(Space.step3),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+        val columns = when {
+            maxWidth >= 600.dp -> 3
+            maxWidth >= 380.dp -> 2
+            else -> 1
+        }
+        if (columns == 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.step3), modifier = Modifier.fillMaxWidth()) {
                 cards.forEach { (style, title, subtitle) ->
                     StagePreviewCard(
                         title = title,
@@ -206,33 +222,32 @@ fun StageStyleGallery(
                         selected = selected == style,
                         style = style,
                         onClick = { onSelect(style) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(Space.step3), modifier = Modifier.fillMaxWidth()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.step3), modifier = Modifier.fillMaxWidth()) {
-                    cards.take(2).forEach { (style, title, subtitle) ->
-                        StagePreviewCard(
-                            title = title,
-                            subtitle = subtitle,
-                            selected = selected == style,
-                            style = style,
-                            onClick = { onSelect(style) },
-                            modifier = Modifier.weight(1f),
-                        )
+                cards.chunked(columns).forEach { row ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        row.forEach { (style, title, subtitle) ->
+                            StagePreviewCard(
+                                title = title,
+                                subtitle = subtitle,
+                                selected = selected == style,
+                                style = style,
+                                onClick = { onSelect(style) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(columns - row.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
-                val (style, title, subtitle) = cards[2]
-                StagePreviewCard(
-                    title = title,
-                    subtitle = subtitle,
-                    selected = selected == style,
-                    style = style,
-                    onClick = { onSelect(style) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }
@@ -247,6 +262,13 @@ private fun StagePreviewCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val bg = when (style) {
+        NowPlayingStyle.ROOM -> RoomColors.Backdrop
+        NowPlayingStyle.DECK -> Color(0xFF09090C)
+        NowPlayingStyle.BEDSIDE -> Color.Black
+        NowPlayingStyle.DRIVE -> ValenColors.Background
+        else -> ValenColors.Surface2
+    }
     PreviewGalleryCard(
         title = title,
         subtitle = subtitle,
@@ -255,7 +277,7 @@ private fun StagePreviewCard(
         subtitleMaxLines = 2,
         badgePadding = Space.step2,
         footerPaddingH = Space.step3,
-        previewBg = if (style == NowPlayingStyle.ROOM) RoomColors.Backdrop else ValenColors.Surface2,
+        previewBg = bg,
         modifier = modifier,
     ) { alpha ->
         Image(

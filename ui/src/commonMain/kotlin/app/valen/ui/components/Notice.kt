@@ -230,6 +230,8 @@ fun PouredNotice(
     confirmation: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    undoLabel: String? = null,
+    onUndo: (() -> Unit)? = null,
 ) {
     val reduced = LocalReducedMotion.current
     AnimatedVisibility(
@@ -242,9 +244,13 @@ fun PouredNotice(
         // with the message, and a confirmation used to turn into an error for its last frames.
         var last by remember { mutableStateOf(message) }
         var lastConfirmation by remember { mutableStateOf(confirmation) }
+        var lastUndoLabel by remember { mutableStateOf(undoLabel) }
+        var lastOnUndo by remember { mutableStateOf(onUndo) }
         if (message != null) {
             last = message
             lastConfirmation = confirmation
+            lastUndoLabel = undoLabel
+            lastOnUndo = onUndo
         }
         val shown = last ?: return@AnimatedVisibility
         val across by transition.animateFloat(
@@ -268,7 +274,13 @@ fun PouredNotice(
                 },
         ) {
             Box(Modifier.graphicsLayer { alpha = ((across - 0.35f) / 0.65f).coerceIn(0f, 1f) }) {
-                NoticeToast(message = shown, confirmation = lastConfirmation, onDismiss = onDismiss)
+                NoticeToast(
+                    message = shown,
+                    confirmation = lastConfirmation,
+                    onDismiss = onDismiss,
+                    undoLabel = lastUndoLabel,
+                    onUndo = lastOnUndo,
+                )
             }
         }
     }

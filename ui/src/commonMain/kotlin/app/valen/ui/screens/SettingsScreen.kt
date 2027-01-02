@@ -64,9 +64,24 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Slider
 import app.valen.core.ColorPreset
 import app.valen.core.CrossfadeMode
+import app.valen.core.FolderFilterMode
+import app.valen.core.FolderFilterPrefs
 import app.valen.core.NavigationStyle
 import app.valen.core.NowPlayingStyle
+import app.valen.core.PodcastDetector
+import app.valen.core.SponsorCategory
 import app.valen.core.TranslationLanguages
+import app.valen.ui.typing
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Person
+import app.valen.core.SponsorSegment
+import app.valen.ui.components.LinkField
 import app.valen.ui.components.FilterPill
 import app.valen.ui.components.NameField
 import app.valen.ui.components.SearchField
@@ -178,6 +193,7 @@ fun SettingsScreen(
     playlists: PlaylistManager? = null,
     onAbout: () -> Unit = {},
     onCleared: () -> Unit = {},
+    onOpenFolders: (() -> Unit)? = null,
 ) {
     val parts = remember(coordinator) {
         SettingsPart.entries.filter {
@@ -194,7 +210,7 @@ fun SettingsScreen(
     var openName by rememberPageValue<String?>("settings:part", null)
     val open = parts.firstOrNull { it.name.equals(openName, ignoreCase = true) }
     val content: @Composable (SettingsPart) -> Unit = { part ->
-        PartContent(part, coordinator, playlists, onAbout, onCleared)
+        PartContent(part, coordinator, playlists, onAbout, onCleared, onOpenFolders)
     }
 
     var query by rememberPageValue("settings:query", "")
@@ -269,7 +285,7 @@ private data class SettingsSearchEntry(
 private val SettingsSearchIndex = listOf(
     SettingsSearchEntry("Streaming services & accounts", SettingsPart.Services, "spotify youtube music soundcloud sign in connect"),
     SettingsSearchEntry("Source priority order", SettingsPart.Services, "sources priority order search", section = "Sources"),
-    SettingsSearchEntry("Scrobbling (Last.fm & Libre.fm)", SettingsPart.Services, "scrobble lastfm librefm audioscrobbler", section = "Scrobbling"),
+    SettingsSearchEntry("Scrobbling (Last.fm, Libre.fm, ListenBrainz, Maloja)", SettingsPart.Services, "scrobble lastfm librefm listenbrainz maloja audioscrobbler token api key", section = "Scrobbling"),
     SettingsSearchEntry("Wi-Fi Sync & QR pairing", SettingsPart.Sync, "sync wifi qr code pair desktop android phone remote control handoff profile playlists taste"),
     SettingsSearchEntry("Pause other device when playing", SettingsPart.Sync, "auto pause remote control sync wifi devices", section = "Sync preferences"),
     SettingsSearchEntry("Audio quality", SettingsPart.Playback, "auto standard high bitrate stream", section = "Audio quality"),
@@ -279,13 +295,17 @@ private val SettingsSearchIndex = listOf(
     SettingsSearchEntry("Filter AI slop music", SettingsPart.Playback, "ai slop suno udio generated filter recommendations mixes radio", section = "Queue & Radio"),
     SettingsSearchEntry("Private mode", SettingsPart.Playback, "private incognito history stats recap", section = "Listening"),
     SettingsSearchEntry("Lyrics & Pen marks", SettingsPart.Playback, "lyrics stage pen marks moving words sparse standard frequent", section = "Lyrics"),
+    SettingsSearchEntry("Romanize lyrics", SettingsPart.Playback, "romanize romanization romaji pinyin hangul lyrics non latin", section = "Lyrics"),
     SettingsSearchEntry("Translate lyrics language", SettingsPart.Playback, "translate translation language code", section = "Lyrics"),
+    SettingsSearchEntry("SponsorBlock segment skipping", SettingsPart.Playback, "sponsorblock sponsor skip non music intro outro self promo filler youtube", section = "SponsorBlock"),
+    SettingsSearchEntry("Podcasts & playback speed", SettingsPart.Playback, "podcast podcasts speed skip back forward trim silence voice boost hide music feed", section = "Podcasts"),
     SettingsSearchEntry("Crossfade & DJ Crossmix", SettingsPart.Customizability, "crossfade crossmix overlap gapless transition auto manual"),
     SettingsSearchEntry("Colour presets & Cover colour", SettingsPart.Customizability, "colour color pink preset accent palette theme", section = "Colour presets"),
     SettingsSearchEntry("Now Playing layout & Music videos", SettingsPart.Customizability, "now playing stage immersive classic room crt tv vhs music video"),
     SettingsSearchEntry("Navigation bar & layout", SettingsPart.Customizability, "navigation sidebar topbar top bar dock rail studio frame auto hide peek crate quick search"),
     SettingsSearchEntry("Motion speed & Element blur", SettingsPart.Customizability, "motion speed animation blur glass performance", section = "Motion & blur"),
     SettingsSearchEntry("Downloads & Offline folder", SettingsPart.Downloads, "offline downloads folder storage"),
+    SettingsSearchEntry("Local folder filters", SettingsPart.Downloads, "local folders folder blacklist whitelist exclude include scan", section = "Local folders"),
     SettingsSearchEntry("Backup & restore (.zip)", SettingsPart.Downloads, "backup restore zip export import playlists", section = "Backup & restore"),
     SettingsSearchEntry("Discord Rich Presence", SettingsPart.Discord, "discord presence status"),
     SettingsSearchEntry("Updates, Version & Clear data", SettingsPart.About, "about version updates license clear data reset", section = "Updates"),
@@ -683,6 +703,9 @@ private fun PartSummary(part: SettingsPart, coordinator: PlaybackCoordinator, co
                 NowPlayingStyle.IMMERSIVE -> "Immersive"
                 NowPlayingStyle.CLASSIC -> "Classic"
                 NowPlayingStyle.ROOM -> "Room"
+                NowPlayingStyle.DECK -> "Deck"
+                NowPlayingStyle.BEDSIDE -> "Bedside"
+                NowPlayingStyle.DRIVE -> "Drive"
             }}"
         }
         SettingsPart.Downloads -> {
@@ -721,13 +744,14 @@ private fun PartContent(
     playlists: PlaylistManager?,
     onAbout: () -> Unit,
     onCleared: () -> Unit,
+    onOpenFolders: (() -> Unit)? = null,
 ) {
     when (part) {
         SettingsPart.Services -> ServicesPart(coordinator)
         SettingsPart.Sync -> app.valen.ui.sync.SyncSettingsPart(coordinator)
         SettingsPart.Playback -> PlaybackPart(coordinator)
         SettingsPart.Customizability -> CustomizabilityPart(coordinator)
-        SettingsPart.Downloads -> DownloadsPart(coordinator)
+        SettingsPart.Downloads -> DownloadsPart(coordinator, onOpenFolders)
         SettingsPart.Discord -> DiscordPart(coordinator)
         SettingsPart.About -> AboutPart(coordinator, playlists, onAbout, onCleared)
         SettingsPart.Test -> TestPart(coordinator)
@@ -806,13 +830,15 @@ private fun ScrobbleSection(scrobbler: app.valen.core.ScrobbleController) {
     var apiSecret by androidx.compose.runtime.remember { mutableStateOf("") }
     var username by androidx.compose.runtime.remember { mutableStateOf("") }
     var password by androidx.compose.runtime.remember { mutableStateOf("") }
+    var directToken by androidx.compose.runtime.remember { mutableStateOf("") }
+    var serverUrl by androidx.compose.runtime.remember { mutableStateOf("") }
     var pendingToken by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
     var errorMsg by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
     var busy by androidx.compose.runtime.remember { mutableStateOf(false) }
 
     SectionHeader(title = "Scrobbling", modifier = Modifier.arrive(6, ItemArrival.Swing))
     Note(
-        "Scrobble plays to Last.fm or Libre.fm with your own API key. Suppressed automatically in Private mode.",
+        "Scrobble plays to Last.fm, Libre.fm, ListenBrainz, or self-hosted Maloja. Suppressed automatically in Private mode.",
         Modifier.arrive(7),
     )
     Group(
@@ -831,31 +857,186 @@ private fun ScrobbleSection(scrobbler: app.valen.core.ScrobbleController) {
             }
             app.valen.core.ScrobbleService.entries.forEach { svc ->
                 val acc = cfg.accounts.firstOrNull { it.service == svc }
+                val expanded = editingService == svc
                 add {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.step4, vertical = Space.step3),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Space.step4, vertical = Space.step3),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(svc.label, style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
-                            Text(
-                                text = acc?.let { "Signed in as ${it.username}" } ?: "Not connected",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (acc != null) ValenColors.Primary else ValenColors.Text2,
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(svc.label, style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
+                                Text(
+                                    text = acc?.let {
+                                        buildString {
+                                            append("Signed in as ${it.username}")
+                                            it.serverUrl?.takeIf { u -> u.isNotBlank() }?.let { u -> append(" · $u") }
+                                        }
+                                    } ?: "Not connected",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (acc != null) ValenColors.Primary else ValenColors.Text2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (acc != null) {
+                                QuietButton(label = "Sign out", small = true, onClick = { scrobbler.signOut(svc) })
+                            } else {
+                                QuietButton(
+                                    label = if (expanded) "Close" else "Connect",
+                                    small = true,
+                                    onClick = {
+                                        editingService = if (expanded) null else svc
+                                        pendingToken = null
+                                        directToken = ""
+                                        serverUrl = ""
+                                        errorMsg = null
+                                    },
+                                )
+                            }
                         }
-                        if (acc != null) {
-                            QuietButton(label = "Sign out", small = true, onClick = { scrobbler.signOut(svc) })
-                        } else {
-                            QuietButton(
-                                label = if (editingService == svc) "Cancel" else "Connect",
-                                small = true,
-                                onClick = {
-                                    editingService = if (editingService == svc) null else svc
-                                    pendingToken = null
-                                    errorMsg = null
-                                },
-                            )
+
+                        // Expands smoothly inside the Services group with liquid height change using LinkField
+                        AnimatedVisibility(
+                            visible = expanded && acc == null,
+                            enter = expandVertically(Motion.liquid()) + fadeIn(Motion.enter()),
+                            exit = shrinkVertically(Motion.liquid()) + fadeOut(Motion.exit()),
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(Space.step3),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = Space.step3),
+                            ) {
+                                if (svc.usesDirectToken) {
+                                    if (svc.requiresServerUrl || svc == app.valen.core.ScrobbleService.LISTENBRAINZ) {
+                                        LinkField(
+                                            value = serverUrl,
+                                            onValueChange = { serverUrl = it },
+                                            placeholder = if (svc.requiresServerUrl) "https://maloja.example.com" else "Custom server link (optional)",
+                                            icon = Icons.Rounded.Link,
+                                        )
+                                    }
+                                    LinkField(
+                                        value = directToken,
+                                        onValueChange = { directToken = it },
+                                        placeholder = if (svc == app.valen.core.ScrobbleService.MALOJA) "Paste your Maloja API key" else "Paste your ListenBrainz token",
+                                        icon = Icons.Rounded.Key,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
+                                        PrimaryButton(
+                                            label = if (busy) "Connecting…" else "Connect",
+                                            small = true,
+                                            enabled = !busy && directToken.isNotBlank() && (!svc.requiresServerUrl || serverUrl.isNotBlank()),
+                                            onClick = {
+                                                if (busy) return@PrimaryButton
+                                                busy = true
+                                                errorMsg = null
+                                                scope.launch {
+                                                    scrobbler.signInWithToken(
+                                                        service = svc,
+                                                        token = directToken.trim(),
+                                                        serverUrl = serverUrl.trim().takeIf { it.isNotEmpty() },
+                                                    ).onSuccess {
+                                                        editingService = null
+                                                        directToken = ""
+                                                        serverUrl = ""
+                                                    }.onFailure {
+                                                        errorMsg = it.message ?: "Connection failed"
+                                                    }
+                                                    busy = false
+                                                }
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    LinkField(
+                                        value = apiKey,
+                                        onValueChange = { apiKey = it },
+                                        placeholder = "Paste API key",
+                                        icon = Icons.Rounded.Key,
+                                    )
+                                    LinkField(
+                                        value = apiSecret,
+                                        onValueChange = { apiSecret = it },
+                                        placeholder = "Paste API secret",
+                                        icon = Icons.Rounded.Key,
+                                    )
+                                    if (!svc.signsInWithToken) {
+                                        LinkField(
+                                            value = username,
+                                            onValueChange = { username = it },
+                                            placeholder = "Username",
+                                            icon = Icons.Rounded.Person,
+                                        )
+                                        LinkField(
+                                            value = password,
+                                            onValueChange = { password = it },
+                                            placeholder = "Password",
+                                            icon = Icons.Rounded.Key,
+                                        )
+                                        PrimaryButton(
+                                            label = if (busy) "Signing in…" else "Sign in",
+                                            small = true,
+                                            onClick = {
+                                                if (busy) return@PrimaryButton
+                                                busy = true
+                                                errorMsg = null
+                                                scope.launch {
+                                                    scrobbler.signInWithPassword(svc, username, password, apiKey, apiSecret)
+                                                        .onSuccess { editingService = null; password = "" }
+                                                        .onFailure { errorMsg = it.message ?: "Sign in failed" }
+                                                    busy = false
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
+                                            QuietButton(
+                                                label = if (busy) "Starting…" else "Open auth page",
+                                                small = true,
+                                                onClick = {
+                                                    if (busy) return@QuietButton
+                                                    busy = true
+                                                    errorMsg = null
+                                                    scope.launch {
+                                                        scrobbler.startTokenAuth(svc, apiKey, apiSecret)
+                                                            .onSuccess { (tok, url) ->
+                                                                pendingToken = tok
+                                                                openLink(uriHandler, url)
+                                                            }
+                                                            .onFailure { errorMsg = it.message ?: "Token request failed" }
+                                                        busy = false
+                                                    }
+                                                },
+                                            )
+                                            if (pendingToken != null) {
+                                                PrimaryButton(
+                                                    label = if (busy) "Finishing…" else "Complete sign in",
+                                                    small = true,
+                                                    onClick = {
+                                                        val tok = pendingToken ?: return@PrimaryButton
+                                                        if (busy) return@PrimaryButton
+                                                        busy = true
+                                                        errorMsg = null
+                                                        scope.launch {
+                                                            scrobbler.finishTokenAuth(svc, tok, apiKey, apiSecret)
+                                                                .onSuccess { editingService = null; pendingToken = null }
+                                                                .onFailure { errorMsg = it.message ?: "Authorization incomplete" }
+                                                            busy = false
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = ValenColors.Danger) }
+                            }
                         }
                     }
                 }
@@ -863,104 +1044,6 @@ private fun ScrobbleSection(scrobbler: app.valen.core.ScrobbleController) {
         },
         modifier = Modifier.arrive(8),
     )
-
-    val activeSvc = editingService
-    if (activeSvc != null) {
-        Spacer(Modifier.height(Space.step3))
-        Column(
-            verticalArrangement = Arrangement.spacedBy(Space.step2),
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(ValenColors.Surface2, app.valen.ui.theme.Radii.rowShape)
-                .padding(Space.step4),
-        ) {
-            Text("Connect ${activeSvc.label}", style = MaterialTheme.typography.titleSmall, color = ValenColors.Text)
-            androidx.compose.material3.OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("API key") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            androidx.compose.material3.OutlinedTextField(
-                value = apiSecret,
-                onValueChange = { apiSecret = it },
-                label = { Text("API secret") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (!activeSvc.signsInWithToken) {
-                androidx.compose.material3.OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("Username") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                androidx.compose.material3.OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Password") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                PrimaryButton(
-                    label = if (busy) "Signing in…" else "Sign in",
-                    onClick = {
-                        if (busy) return@PrimaryButton
-                        busy = true
-                        errorMsg = null
-                        scope.launch {
-                            scrobbler.signInWithPassword(activeSvc, username, password, apiKey, apiSecret)
-                                .onSuccess { editingService = null; password = "" }
-                                .onFailure { errorMsg = it.message ?: "Sign in failed" }
-                            busy = false
-                        }
-                    },
-                )
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.step2)) {
-                    QuietButton(
-                        label = if (busy) "Starting…" else "Open auth page",
-                        small = true,
-                        onClick = {
-                            if (busy) return@QuietButton
-                            busy = true
-                            errorMsg = null
-                            scope.launch {
-                                scrobbler.startTokenAuth(activeSvc, apiKey, apiSecret)
-                                    .onSuccess { (tok, url) ->
-                                        pendingToken = tok
-                                        openLink(uriHandler, url)
-                                    }
-                                    .onFailure { errorMsg = it.message ?: "Token request failed" }
-                                busy = false
-                            }
-                        },
-                    )
-                    if (pendingToken != null) {
-                        PrimaryButton(
-                            label = if (busy) "Finishing…" else "Complete sign in",
-                            small = true,
-                            onClick = {
-                                val tok = pendingToken ?: return@PrimaryButton
-                                if (busy) return@PrimaryButton
-                                busy = true
-                                errorMsg = null
-                                scope.launch {
-                                    scrobbler.finishTokenAuth(activeSvc, tok, apiKey, apiSecret)
-                                        .onSuccess { editingService = null; pendingToken = null }
-                                        .onFailure { errorMsg = it.message ?: "Authorization incomplete" }
-                                    busy = false
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-            errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = ValenColors.Danger) }
-        }
-    }
 }
 
 @Composable
@@ -1032,9 +1115,9 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
             {
                 SwitchRow(
                     title = "Normalize volume",
-                    body = "Levels loudness differences between tracks automatically.",
-                    checked = sound.normalizeVolume,
-                    onChange = { on -> scope.launch { coordinator.setEffects(sound.copy(on = true, normalizeVolume = on)) } },
+                    body = "Unifies loudness across Spotify, YouTube Music, SoundCloud, local files, and radio.",
+                    checked = settings.normalizeVolume,
+                    onChange = { on -> coordinator.setNormalizeVolume(on) },
                 )
             },
             {
@@ -1118,6 +1201,14 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
                 )
             },
             {
+                SwitchRow(
+                    title = "Romanize lyrics",
+                    body = "Shows romanized readings under Japanese, Korean, Cyrillic, Chinese, and Greek lines.",
+                    checked = settings.lyricsRomanize,
+                    onChange = coordinator::setLyricsRomanize,
+                )
+            },
+            {
                 Column(Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1179,7 +1270,7 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
                                     onValueChange = { customLang = it },
                                     placeholder = { Text("Custom code (e.g. vi, th, fa)") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).typing(),
                                 )
                                 QuietButton(
                                     label = "Use",
@@ -1214,6 +1305,210 @@ private fun PlaybackPart(coordinator: PlaybackCoordinator) {
         },
         modifier = Modifier.arrive(15),
     )
+
+    Spacer(Modifier.height(Space.step8))
+    SectionHeader(title = "SponsorBlock", modifier = Modifier.arrive(16, ItemArrival.Swing))
+    Note(
+        "Skips crowd-sourced non-music sections, sponsors, and intros on YouTube Music tracks.",
+        Modifier.arrive(17),
+    )
+    val sb = settings.sponsorBlock
+    val sampleDurationMs = 240_000L
+    val sampleSegments = remember(sb.enabled, sb.categories) {
+        if (!sb.enabled) {
+            emptyList()
+        } else {
+            val slots = listOf(
+                0L to 22_000L,
+                30_000L to 56_000L,
+                92_000L to 128_000L,
+                148_000L to 168_000L,
+                180_000L to 198_000L,
+                214_000L to 240_000L,
+            )
+            SponsorCategory.entries.mapIndexedNotNull { i, cat ->
+                if (cat !in sb.categories) null
+                else {
+                    val (s, e) = slots[i % slots.size]
+                    SponsorSegment("sample-$i", cat, s, e)
+                }
+            }
+        }
+    }
+    // Live sample rail showing pencil-hatched sections that will be skipped
+    Column(
+        verticalArrangement = Arrangement.spacedBy(Space.step1),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = Space.step3)
+            .arrive(18),
+    ) {
+        ProgressRail(
+            valueProvider = { 0.42f },
+            enabled = false,
+            onScrub = {},
+            onCommit = {},
+            rest = 8.dp,
+            active = 8.dp,
+            sponsorSegments = sampleSegments,
+            durationMs = sampleDurationMs,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = when {
+                !sb.enabled -> "SponsorBlock is off, nothing is marked on the rail."
+                sampleSegments.isEmpty() -> "Pick categories below to hatch and skip them on the rail."
+                else -> "Hatched parts of the rail are skipped automatically."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = ValenColors.Text3,
+        )
+    }
+    Group(
+        buildList {
+            add {
+                SwitchRow(
+                    title = "Skip non-music & sponsor segments",
+                    body = "Looks up SponsorBlock markers for YouTube Music tracks and jumps past chosen categories.",
+                    checked = sb.enabled,
+                    onChange = { on -> coordinator.setSponsorBlock { it.copy(enabled = on) } },
+                )
+            }
+            SponsorCategory.entries.forEach { cat ->
+                add {
+                    SwitchRow(
+                        title = cat.label,
+                        body = if (cat in sb.categories && sb.enabled) "Hatched and skipped" else "Played normally",
+                        checked = sb.enabled && cat in sb.categories,
+                        onChange = { on ->
+                            coordinator.setSponsorBlock { cur ->
+                                val next = if (on) cur.categories + cat else cur.categories - cat
+                                cur.copy(enabled = if (on) true else cur.enabled, categories = next)
+                            }
+                        },
+                    )
+                }
+            }
+            add {
+                SwitchRow(
+                    title = "Show notice when skipping",
+                    body = "Pours a brief confirmation with Undo whenever a segment is skipped.",
+                    checked = sb.showNotice,
+                    onChange = { on -> coordinator.setSponsorBlock { it.copy(showNotice = on) } },
+                )
+            }
+        },
+        modifier = Modifier.arrive(19),
+    )
+
+    Spacer(Modifier.height(Space.step8))
+    SectionHeader(title = "Podcasts", modifier = Modifier.arrive(19, ItemArrival.Swing))
+    Note(
+        "Playback defaults and feed filtering for podcasts and long-form audio.",
+        Modifier.arrive(20),
+    )
+    val pod = settings.podcasts
+    val skipOptions = listOf(10, 15, 30, 45)
+    Group(
+        listOf(
+            {
+                SwitchRow(
+                    title = "Hide podcasts from music feeds",
+                    body = "Keeps long-form podcast uploads out of music mixes, Home shelves, and autoplay.",
+                    checked = pod.hideFromMusicFeed,
+                    onChange = { on -> coordinator.setPodcasts { it.copy(hideFromMusicFeed = on) } },
+                )
+            },
+            {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Space.step2),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.step4, vertical = Space.step3),
+                ) {
+                    Text("Default podcast speed", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                        verticalArrangement = Arrangement.spacedBy(Space.step1),
+                    ) {
+                        PodcastDetector.SPEED_PRESETS.forEach { preset ->
+                            val chosen = abs(pod.defaultSpeed - preset) < 0.02f
+                            FilterPill(
+                                label = formatSpeedLabel(preset),
+                                selected = chosen,
+                                onClick = { coordinator.setPodcasts { it.copy(defaultSpeed = preset) } },
+                            )
+                        }
+                    }
+                }
+            },
+            {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Space.step2),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.step4, vertical = Space.step3),
+                ) {
+                    Text("Skip-back interval", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                        verticalArrangement = Arrangement.spacedBy(Space.step1),
+                    ) {
+                        skipOptions.forEach { sec ->
+                            FilterPill(
+                                label = "${sec}s",
+                                selected = pod.skipBackSec == sec,
+                                onClick = { coordinator.setPodcasts { it.copy(skipBackSec = sec) } },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(Space.step2))
+                    Text("Skip-forward interval", style = MaterialTheme.typography.bodyLarge, color = ValenColors.Text)
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                        verticalArrangement = Arrangement.spacedBy(Space.step1),
+                    ) {
+                        skipOptions.forEach { sec ->
+                            FilterPill(
+                                label = "${sec}s",
+                                selected = pod.skipForwardSec == sec,
+                                onClick = { coordinator.setPodcasts { it.copy(skipForwardSec = sec) } },
+                            )
+                        }
+                    }
+                }
+            },
+            {
+                SwitchRow(
+                    title = "Trim silence",
+                    body = "Shortens dead air and pauses while playing podcasts.",
+                    checked = pod.trimSilence,
+                    onChange = { on -> coordinator.setPodcasts { it.copy(trimSilence = on) } },
+                )
+            },
+            {
+                SwitchRow(
+                    title = "Voice boost",
+                    body = "Lifts speech presence and cuts low rumble for clearer dialogue.",
+                    checked = pod.voiceBoost,
+                    onChange = { on -> coordinator.setPodcasts { it.copy(voiceBoost = on) } },
+                )
+            },
+        ),
+        modifier = Modifier.arrive(21),
+    )
+}
+
+private fun formatSpeedLabel(speed: Float): String {
+    val hundredths = (speed * 100f).roundToInt()
+    return when {
+        hundredths % 100 == 0 -> "${hundredths / 100}.0×"
+        hundredths % 10 == 0 -> "${hundredths / 100}.${(hundredths / 10) % 10}×"
+        else -> "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')}×"
+    }
 }
 
 private enum class CustomizabilitySub(val title: String) {
@@ -1250,46 +1545,56 @@ private fun CustomizabilityPart(coordinator: PlaybackCoordinator) {
                 NowPlayingStyle.IMMERSIVE -> "Immersive (Default)"
                 NowPlayingStyle.CLASSIC -> "Classic"
                 NowPlayingStyle.ROOM -> "Room"
+                NowPlayingStyle.DECK -> "Deck"
+                NowPlayingStyle.BEDSIDE -> "Bedside"
+                NowPlayingStyle.DRIVE -> "Drive"
             })
             append(" · ")
             append(if (settings.nowPlayingMusicVideo) "Music videos on" else "Cover art only")
             if (settings.nowPlayingVisualizer) append(" · Visualizer on")
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(Space.step3)) {
-            CustomizabilitySubCard(
-                title = "Crossfade",
-                summary = crossfadeSummary,
-                icon = Icons.Rounded.GraphicEq,
-                badgeTint = ValenColors.Primary,
-                onClick = { subName = CustomizabilitySub.Crossfade.name },
-                modifier = Modifier.arrive(2),
-            )
-            CustomizabilitySubCard(
-                title = "Colour",
-                summary = colorSummary,
-                icon = Icons.Rounded.Palette,
-                badgeTint = if (settings.coverColour) ValenColors.Primary else androidx.compose.ui.graphics.Color(settings.colorPreset.seedHex),
-                onClick = { subName = CustomizabilitySub.Color.name },
-                modifier = Modifier.arrive(3),
-            )
-            CustomizabilitySubCard(
-                title = "Now Playing",
-                summary = npSummary,
-                icon = Icons.Rounded.Album,
-                badgeTint = ValenColors.Primary,
-                onClick = { subName = CustomizabilitySub.NowPlaying.name },
-                modifier = Modifier.arrive(4),
-            )
-            CustomizabilitySubCard(
-                title = "Navigation",
-                summary = "${settings.navigationStyle.label} · ${settings.stageChromeMode.label}",
-                icon = Icons.AutoMirrored.Rounded.ViewQuilt,
-                badgeTint = ValenColors.Primary,
-                onClick = { subName = CustomizabilitySub.Navigation.name },
-                modifier = Modifier.arrive(5),
-            )
-        }
+        Group(
+            rows = listOf(
+                {
+                    CustomizabilitySubCard(
+                        title = "Crossfade",
+                        summary = crossfadeSummary,
+                        icon = Icons.Rounded.GraphicEq,
+                        badgeTint = ValenColors.Primary,
+                        onClick = { subName = CustomizabilitySub.Crossfade.name },
+                    )
+                },
+                {
+                    CustomizabilitySubCard(
+                        title = "Colour",
+                        summary = colorSummary,
+                        icon = Icons.Rounded.Palette,
+                        badgeTint = if (settings.coverColour) ValenColors.Primary else androidx.compose.ui.graphics.Color(settings.colorPreset.seedHex),
+                        onClick = { subName = CustomizabilitySub.Color.name },
+                    )
+                },
+                {
+                    CustomizabilitySubCard(
+                        title = "Now Playing",
+                        summary = npSummary,
+                        icon = Icons.Rounded.Album,
+                        badgeTint = ValenColors.Primary,
+                        onClick = { subName = CustomizabilitySub.NowPlaying.name },
+                    )
+                },
+                {
+                    CustomizabilitySubCard(
+                        title = "Navigation",
+                        summary = "${settings.navigationStyle.label} · ${settings.stageChromeMode.label}",
+                        icon = Icons.AutoMirrored.Rounded.ViewQuilt,
+                        badgeTint = ValenColors.Primary,
+                        onClick = { subName = CustomizabilitySub.Navigation.name },
+                    )
+                },
+            ),
+            modifier = Modifier.arrive(2),
+        )
     } else {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1336,8 +1641,8 @@ private fun CustomizabilitySubCard(
         horizontalArrangement = Arrangement.spacedBy(Space.step3),
         modifier = modifier
             .fillMaxWidth()
-            .tap(onClick = onClick, shape = Radii.cardShape, rest = ValenColors.Surface)
-            .padding(horizontal = Space.step4, vertical = Space.step4),
+            .tap(onClick = onClick, shape = androidx.compose.ui.graphics.RectangleShape)
+            .padding(horizontal = Space.step4, vertical = Space.step3),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -1654,7 +1959,10 @@ private fun TestPart(coordinator: PlaybackCoordinator) {
 }
 
 @Composable
-private fun DownloadsPart(coordinator: PlaybackCoordinator) {
+private fun DownloadsPart(
+    coordinator: PlaybackCoordinator,
+    onOpenFolders: (() -> Unit)? = null,
+) {
     val shelf = coordinator.offline ?: return
     val settings by coordinator.settings.collectAsState()
     Note(
@@ -1768,6 +2076,180 @@ private fun DownloadsPart(coordinator: PlaybackCoordinator) {
             modifier = Modifier.arrive(5),
         )
     }
+
+    Spacer(Modifier.height(Space.step8))
+    SectionHeader(title = "Local folders", modifier = Modifier.arrive(6, ItemArrival.Swing))
+    Note(
+        "Choose which folders on this device are scanned for local music and shown in the folder browser.",
+        Modifier.arrive(7),
+    )
+    val folderPrefs = settings.localFolders
+    val activeRules = if (folderPrefs.mode == FolderFilterMode.BLACKLIST) folderPrefs.excludedFolders else folderPrefs.includedFolders
+    var newRule by remember { mutableStateOf("") }
+    Group(
+        buildList {
+            if (onOpenFolders != null) {
+                add {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.step3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = Layout.rowHeight)
+                            .tap(onClick = onOpenFolders)
+                            .padding(horizontal = Space.step4, vertical = Space.step3),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = ValenColors.Primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Browse local folders",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = ValenColors.Text,
+                            )
+                            Text(
+                                text = when (folderPrefs.mode) {
+                                    FolderFilterMode.BLACKLIST -> when (val n = folderPrefs.excludedFolders.size) {
+                                        0 -> "Scanning every folder"
+                                        1 -> "1 folder skipped"
+                                        else -> "$n folders skipped"
+                                    }
+                                    FolderFilterMode.WHITELIST -> when (val n = folderPrefs.includedFolders.size) {
+                                        0 -> "All folders scanned"
+                                        1 -> "Only scanning 1 folder"
+                                        else -> "Only scanning $n folders"
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ValenColors.Text2,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = ValenColors.Text3,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+            add {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Space.step3),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.step4, vertical = Space.step3),
+                ) {
+                    SegmentedFilter(
+                        options = FolderFilterMode.entries,
+                        selected = folderPrefs.mode,
+                        onSelect = { m -> coordinator.setLocalFolders { it.copy(mode = m) } },
+                        label = { it.label },
+                    )
+                    if (activeRules.isEmpty()) {
+                        Text(
+                            text = if (folderPrefs.mode == FolderFilterMode.BLACKLIST) "No folders skipped." else "No folders picked yet (scanning all).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ValenColors.Text3,
+                        )
+                    } else {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                            verticalArrangement = Arrangement.spacedBy(Space.step2),
+                        ) {
+                            activeRules.forEach { rule ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Space.step1),
+                                    modifier = Modifier
+                                        .clip(Radii.pillShape)
+                                        .background(ValenColors.Surface2)
+                                        .padding(start = Space.step3, end = Space.step1, top = 4.dp, bottom = 4.dp),
+                                ) {
+                                    Text(
+                                        text = rule,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ValenColors.Text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    IconTap(
+                                        icon = Icons.Rounded.Close,
+                                        label = "Remove $rule",
+                                        onClick = {
+                                            coordinator.setLocalFolders { cur ->
+                                                if (cur.mode == FolderFilterMode.BLACKLIST) {
+                                                    cur.copy(excludedFolders = cur.excludedFolders.filterNot { it == rule })
+                                                } else {
+                                                    cur.copy(includedFolders = cur.includedFolders.filterNot { it == rule })
+                                                }
+                                            }
+                                        },
+                                        tint = ValenColors.Text3,
+                                        iconSize = 15.dp,
+                                        size = 28.dp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.step2),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        LinkField(
+                            value = newRule,
+                            onValueChange = { newRule = it.take(240) },
+                            placeholder = "Folder name or path (e.g. WhatsApp Audio)",
+                            icon = Icons.Rounded.FolderOpen,
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuietButton(
+                            label = "Add",
+                            small = true,
+                            enabled = newRule.trim().isNotEmpty(),
+                            onClick = {
+                                val clean = newRule.trim()
+                                if (clean.isNotEmpty()) {
+                                    coordinator.setLocalFolders { cur ->
+                                        if (cur.mode == FolderFilterMode.BLACKLIST) {
+                                            if (cur.excludedFolders.any { it.equals(clean, ignoreCase = true) }) cur
+                                            else cur.copy(excludedFolders = cur.excludedFolders + clean)
+                                        } else {
+                                            if (cur.includedFolders.any { it.equals(clean, ignoreCase = true) }) cur
+                                            else cur.copy(includedFolders = cur.includedFolders + clean)
+                                        }
+                                    }
+                                    newRule = ""
+                                }
+                            },
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        QuietButton(
+                            label = "Reset default exclusions",
+                            small = true,
+                            onClick = {
+                                coordinator.setLocalFolders {
+                                    it.copy(excludedFolders = FolderFilterPrefs.DEFAULT_EXCLUDED_NAMES)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        modifier = Modifier.arrive(8),
+    )
 }
 
 @Composable

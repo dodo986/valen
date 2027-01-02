@@ -144,6 +144,8 @@ data class PlayerSnapshot(
     val canSkip: Boolean = true,
     val volume: Float = 1f,
     val error: String? = null,
+    val signal: AudioSignalInfo? = null,
+    val isLive: Boolean = false,
 )
 
 sealed interface ProviderEvent {
@@ -246,6 +248,9 @@ interface MusicProvider {
      */
     suspend fun setEffects(effects: SoundEffects) {}
 
+    /** Enables or disables Valen's `-14 LUFS` cross-source loudness unification live. */
+    fun setLoudnessNormalization(enabled: Boolean) {}
+
     suspend fun close()
 }
 
@@ -296,7 +301,7 @@ enum class PenFrequency { SPARSE, STANDARD, FREQUENT }
 enum class CrossfadeMode { OFF, AUTO, MANUAL, CROSSMIX }
 
 @kotlinx.serialization.Serializable
-enum class NowPlayingStyle { IMMERSIVE, CLASSIC, ROOM }
+enum class NowPlayingStyle { IMMERSIVE, CLASSIC, ROOM, DECK, BEDSIDE, DRIVE }
 
 @kotlinx.serialization.Serializable
 enum class NavigationStyle(val label: String) {
@@ -333,6 +338,8 @@ enum class ColorPreset(val label: String, val seedHex: Long) {
 data class AppSettings(
     val quality: AudioQuality = AudioQuality.AUTO,
     val volume: Float = 0.85f,
+    /** Unifies perceived loudness to −14 LUFS across Spotify, YouTube Music, SoundCloud, local files, and radio. */
+    val normalizeVolume: Boolean = true,
     val lastProvider: ProviderId? = null,
     /**
      * The order services are preferred in, for search results and for which copy of a song plays
@@ -404,6 +411,16 @@ data class AppSettings(
     val lyricsOffsetsMs: Map<String, Long> = emptyMap(),
     /** Target language code for inline lyrics translation (null = off). */
     val lyricsTranslateLang: String? = null,
+    /** Show romanized readings under non-Latin lyrics (Japanese, Korean, Cyrillic, Chinese, Greek). */
+    val lyricsRomanize: Boolean = false,
+    /** SponsorBlock segment skipping on YouTube Music tracks. */
+    val sponsorBlock: SponsorBlockPrefs = SponsorBlockPrefs(),
+    /** Folder blacklist/whitelist rules for local device scanning and browsing. */
+    val localFolders: FolderFilterPrefs = FolderFilterPrefs(),
+    /** Dedicated podcast controls, per-show speed, resume points, and bookmarks. */
+    val podcasts: PodcastPrefs = PodcastPrefs(),
+    /** Saved live internet radio stations (favorites and custom stream URLs). */
+    val savedRadioStations: List<RadioStation> = emptyList(),
     /** Per-recording speed/pitch/preset overrides ("This song only"), keyed by [recordingKey]. */
     val songTunings: Map<String, SongTuning> = emptyMap(),
     /** Opt-in crossfade duration in milliseconds (0 = gapless/off). */

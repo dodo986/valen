@@ -354,19 +354,26 @@ fun ValenApp(
 
         // Before the app scope is provided below: it is handed in rather than read.
         val spotifyKillSheet = remember { app.valen.ui.components.SpotifyKillSheetState() }
+        val signalPathHost = remember { SignalPathHostState() }
+        val loopTapeHost = remember { LoopTapeHostState() }
         val openKillOnStart = pageMemory.value("spotify.killSheetOpen", false).value
         LaunchedEffect(openKillOnStart) {
             if (openKillOnStart) spotifyKillSheet.show()
         }
-        if (keys != null) KeyCommands(keys, coordinator, playlists, nav, search, browser, keysShown, dismissNavOverlay, spotifyKillSheet, onToggleMiniPlayer, scope)
+        if (keys != null) KeyCommands(keys, coordinator, playlists, nav, search, browser, keysShown, dismissNavOverlay, spotifyKillSheet, loopTapeHost, onToggleMiniPlayer, scope)
         val focusManager = LocalFocusManager.current
         // Where every page was left (above the width switch, so a resize keeps it too): [pageMemory].
         val haptics = app.valen.ui.util.rememberPlatformHaptics()
         val lowEnd = app.valen.ui.util.rememberLowEndDevice()
         val effectiveReduced = LocalReducedMotion.current || motionSpeed == 0f
         val effectiveElementBlur = elementBlur && !lowEnd
+        var tagEditorTrack by remember { mutableStateOf<app.valen.core.Track?>(null) }
         CompositionLocalProvider(
             LocalAppScope provides scope,
+            LocalLoopTapeHost provides loopTapeHost,
+            LocalSignalPathHost provides signalPathHost,
+            LocalSignalPathOpener provides { signalPathHost.openFrom(null) },
+            LocalTagEditorOpener provides { t: app.valen.core.Track -> tagEditorTrack = t },
             app.valen.ui.util.LocalHaptics provides haptics,
             LocalReducedMotion provides effectiveReduced,
             app.valen.ui.theme.LocalLowEndDevice provides lowEnd,
@@ -419,6 +426,27 @@ fun ValenApp(
                 KeysPage(visible = keysShown.value, onDismiss = { keysShown.value = false })
                 // "Your week", over everything (chrome too) while it is told.
                 WeekStoryHost(coordinator = coordinator, playlists = playlists)
+                // Signal Path unrolled paper strip overlay (isolated composable: collects flows ONLY while open/closing).
+                SignalPathHost(
+                    host = signalPathHost,
+                    coordinator = coordinator,
+                    onOpenSoundTab = { tab ->
+                        signalPathHost.close()
+                        pageMemory.value("sound:tab", 0).value = tab
+                        nav.open(Route.Sound)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                // In-app Tag Editor & MusicBrainz Auto-Tagger overlay.
+                tagEditorTrack?.let { editTrack ->
+                    app.valen.ui.tags.TagEditorSheet(
+                        track = editTrack,
+                        coordinator = coordinator,
+                        playlists = playlists,
+                        onClose = { tagEditorTrack = null },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 // The welcome, once, over everything until it is done; it fades up and away.
                 val compactWelcome = maxWidth < Layout.railFrom
                 AnimatedVisibility(
@@ -476,12 +504,13 @@ private fun KeyCommands(
     keysShown: MutableState<Boolean>,
     dismissNavOverlay: MutableState<(() -> Boolean)?>,
     spotifyKillSheet: app.valen.ui.components.SpotifyKillSheetState,
+    loopTapeHost: LoopTapeHostState,
     onToggleMiniPlayer: (() -> Unit)?,
     scope: CoroutineScope,
 ) {
     val focus = LocalFocusManager.current
     val steps = remember(coordinator, scope) { KeySteps(coordinator, scope) }
-    DisposableEffect(keys, coordinator, nav, search, browser, steps, focus, dismissNavOverlay, spotifyKillSheet, onToggleMiniPlayer) {
+    DisposableEffect(keys, coordinator, nav, search, browser, steps, focus, dismissNavOverlay, spotifyKillSheet, loopTapeHost, onToggleMiniPlayer) {
         keys.perform = perform@{ shortcut ->
             val settings = coordinator.settings.value
             // The welcome has the keyboard to itself: it asks for a name.
@@ -491,6 +520,7 @@ private fun KeyCommands(
                 Shortcut.Back -> when {
                     // Esc in a field lets go of it, so the next key plays rather than types.
                     Typing.active -> focus.clearFocus()
+                    loopTapeHost.open -> loopTapeHost.close()
                     spotifyKillSheet.open -> spotifyKillSheet.close()
                     dismissNavOverlay.value?.invoke() == true -> Unit
                     keysShown.value -> keysShown.value = false
@@ -547,6 +577,7 @@ private fun KeyCommands(
                 Shortcut.Queue -> if (nav.top == Route.Queue) nav.close(Route.Queue) else nav.open(Route.Queue)
                 Shortcut.Lyrics -> coordinator.setLyricsShown(!coordinator.settings.value.lyrics)
                 Shortcut.Sound -> if (nav.top == Route.Sound) nav.close(Route.Sound) else nav.open(Route.Sound)
+                Shortcut.AbLoop -> if (track != null) loopTapeHost.toggle() else return@perform false
                 Shortcut.Playlists -> nav.open(Route.Playlists)
                 Shortcut.MiniPlayer -> {
                     val toggle = onToggleMiniPlayer ?: return@perform false
@@ -816,7 +847,7 @@ private fun WideApp(
                     onRoute = nav::open,
                     // The stage and the import close back to where you were. When Top Bar expands across
                     // Now Playing it carries the close chevron itself so there is never a duplicate.
-                    onClose = if ((shown == Route.NowPlaying && !topBarExpanded) || shown == Route.Import || shown == Route.Mix || shown == Route.Sound) {
+                    onClose = if ((shown == Route.NowPlaying && !topBarExpanded) || shown == Route.Import || shown == Route.Mix || shown == Route.Sound || shown == Route.Radio || shown == Route.Folders) {
                         ({ nav.close(shown) })
                     } else {
                         null
@@ -1113,6 +1144,14 @@ private fun WideApp(
             )
         }
 
+        val activeLoopHost = LocalLoopTapeHost.current
+        app.valen.ui.components.LoopTapeHost(
+            visible = activeLoopHost.open,
+            coordinator = coordinator,
+            onClose = { activeLoopHost.close() },
+            modifier = Modifier.fillMaxSize(),
+        )
+
         NoticeBanner(
             coordinator = coordinator,
             modifier = Modifier
@@ -1249,10 +1288,18 @@ private fun WidePlayerDock(
 private fun NoticeBanner(coordinator: PlaybackCoordinator, modifier: Modifier = Modifier) {
     val notice by coordinator.notice.collectAsState()
     val confirmation by coordinator.noticeIsConfirmation.collectAsState()
+    val action by coordinator.noticeAction.collectAsState()
     Notice(
         message = notice,
         confirmation = confirmation,
         onDismiss = { coordinator.clearNotice() },
+        undoLabel = action?.label,
+        onUndo = action?.let { act ->
+            {
+                act.run()
+                coordinator.clearNotice()
+            }
+        },
         modifier = modifier,
     )
 }
@@ -1403,6 +1450,26 @@ private fun PhoneApp(
                     onClose = { nav.close(Route.Import) },
                 )
             }
+            FullScreenSheet(
+                visible = sheetShown(Route.Radio),
+                onDismiss = { nav.close(Route.Radio) },
+            ) {
+                app.valen.ui.radio.RadioScreen(
+                    coordinator = coordinator,
+                    onBack = { nav.close(Route.Radio) },
+                )
+            }
+            FullScreenSheet(
+                visible = sheetShown(Route.Folders),
+                onDismiss = { nav.close(Route.Folders) },
+            ) {
+                val openTagEditor = LocalTagEditorOpener.current
+                app.valen.ui.local.FolderBrowserScreen(
+                    coordinator = coordinator,
+                    onBack = { nav.close(Route.Folders) },
+                    onEditTags = openTagEditor,
+                )
+            }
         }
 
         // Back closes the sheet on top, or returns a place to Home, before it leaves the app.
@@ -1417,6 +1484,13 @@ private fun PhoneApp(
         }
         SystemBack(enabled = nav.over.isEmpty() && nav.base != Route.Home) { nav.open(Route.Home) }
 
+        val activeLoopHost = LocalLoopTapeHost.current
+        app.valen.ui.components.LoopTapeHost(
+            visible = activeLoopHost.open,
+            coordinator = coordinator,
+            onClose = { activeLoopHost.close() },
+            modifier = Modifier.fillMaxSize(),
+        )
         // The song menu over everything, sheets included.
         SongMenuHost(coordinator = coordinator, playlists = playlists, onSound = { nav.open(Route.Sound) }, compact = true, modifier = Modifier.fillMaxSize())
         AppPlaylistMenuHost(coordinator = coordinator, playlists = playlists, nav = nav, compact = true, modifier = Modifier.fillMaxSize())
@@ -1607,6 +1681,8 @@ private fun Screen(
             manager = playlists,
             onImport = { onRoute(Route.Import) },
             onMix = { onRoute(Route.Mix) },
+            onFolders = { onRoute(Route.Folders) },
+            onRadio = { onRoute(Route.Radio) },
         )
         Route.Import -> PlaylistImportScreen(
             coordinator = coordinator,
@@ -1645,10 +1721,23 @@ private fun Screen(
             playlists = playlists,
             onAbout = { onRoute(Route.About) },
             onCleared = { onRoute(Route.Home) },
+            onOpenFolders = { onRoute(Route.Folders) },
         )
         Route.About -> AboutScreen(version = coordinator.version)
         Route.Artist -> BrowseScreen(coordinator = coordinator, playlists = playlists)
         Route.Sound -> SoundScreen(coordinator = coordinator, playlists = playlists, onClose = onClose ?: { onRoute(Route.NowPlaying) })
+        Route.Radio -> app.valen.ui.radio.RadioScreen(
+            coordinator = coordinator,
+            onBack = onClose ?: { onRoute(Route.Playlists) },
+        )
+        Route.Folders -> {
+            val openTagEditor = LocalTagEditorOpener.current
+            app.valen.ui.local.FolderBrowserScreen(
+                coordinator = coordinator,
+                onBack = onClose ?: { onRoute(Route.Playlists) },
+                onEditTags = openTagEditor,
+            )
+        }
         Route.Profile -> ProfileScreen(coordinator = coordinator, onOpenSettings = { onRoute(Route.Settings) })
         Route.Mix -> MixScreen(
             coordinator = coordinator,
@@ -1705,9 +1794,23 @@ private fun Rising(
 }
 
 @Composable
-private fun Notice(message: String?, confirmation: Boolean, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+private fun Notice(
+    message: String?,
+    confirmation: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    undoLabel: String? = null,
+    onUndo: (() -> Unit)? = null,
+) {
     // Glass poured out of a drop, like the song menu; see PouredNotice.
-    app.valen.ui.components.PouredNotice(message = message, confirmation = confirmation, onDismiss = onDismiss, modifier = modifier)
+    app.valen.ui.components.PouredNotice(
+        message = message,
+        confirmation = confirmation,
+        onDismiss = onDismiss,
+        undoLabel = undoLabel,
+        onUndo = onUndo,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -1921,6 +2024,42 @@ private fun AppPlaylistMenuHost(
         },
         start = start,
         bottom = bottom,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Isolated host for [app.valen.ui.sound.SignalPathSheet]: only subscribes to `nowPlaying` and
+ * `sound` while the unrolled paper strip is open or rolling back onto the spray can, so root
+ * [ValenApp] never recomposes during Sound Notebook slider drags or playback ticks.
+ */
+@Composable
+private fun SignalPathHost(
+    host: SignalPathHostState,
+    coordinator: PlaybackCoordinator,
+    onOpenSoundTab: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var mounted by remember { mutableStateOf(false) }
+    if (host.open && !mounted) mounted = true
+    if (!mounted) return
+
+    val snapForSignal by coordinator.nowPlaying.collectAsState()
+    val soundForSignal by coordinator.sound.collectAsState()
+    val signalSnap = remember(snapForSignal, soundForSignal) {
+        coordinator.signalPath()
+    }
+    app.valen.ui.sound.SignalPathSheet(
+        visible = host.open,
+        snapshot = signalSnap,
+        track = snapForSignal?.track,
+        anchorCenter = host.anchorCenter,
+        onOpenSoundTab = onOpenSoundTab,
+        onClose = { host.close() },
+        onReturned = {
+            host.notifyLabelReturned()
+            if (!host.open) mounted = false
+        },
         modifier = modifier,
     )
 }

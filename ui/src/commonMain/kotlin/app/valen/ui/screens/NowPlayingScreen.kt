@@ -245,6 +245,12 @@ fun NowPlayingScreen(
 
     val stageGestures = rememberStageGestureState()
     val canSkip = snapshot?.canSkip != false
+    val podcastPrefs by remember(coordinator) {
+        coordinator.settings.map { it.podcasts }.distinctUntilChanged()
+    }.collectAsState(coordinator.settings.value.podcasts)
+    val isPodcastTrack = remember(track?.key, podcastPrefs) {
+        app.valen.core.PodcastDetector.isPodcast(track, podcastPrefs)
+    }
     val controls = StageControls(
         onSeek = { pos -> scope.launch { coordinator.seek(pos) } },
         onSeekBy = { delta ->
@@ -272,6 +278,18 @@ fun NowPlayingScreen(
             val currentSound = coordinator.sound.value
             val target = tempSpeed ?: currentSound.speed
             scope.launch { coordinator.setEffects(currentSound.copy(speed = target)) }
+        },
+        podcastMode = isPodcastTrack,
+        onPodcastBack = {
+            val backMs = coordinator.settings.value.podcasts.skipBackSec * 1_000L
+            val target = (position.value - backMs).coerceAtLeast(0L)
+            scope.launch { coordinator.seek(target) }
+        },
+        onPodcastForward = {
+            val fwdMs = coordinator.settings.value.podcasts.skipForwardSec * 1_000L
+            val dur = (snapshot?.durationMs ?: track?.durationMs ?: 0L).coerceAtLeast(0L)
+            val target = if (dur > 0L) (position.value + fwdMs).coerceAtMost(dur) else position.value + fwdMs
+            scope.launch { coordinator.seek(target) }
         },
         heart = if (library != null && track != null) {
             { key(track.key) { LiquidHeart(liked = liked, onToggle = { scope.launch { library.toggleLiked(track) } }) } }
@@ -343,7 +361,191 @@ fun NowPlayingScreen(
         return
     }
 
+    val openSignalPath = app.valen.ui.LocalSignalPathOpener.current
+    val loopTapeHost = app.valen.ui.LocalLoopTapeHost.current
+    val abLoop by coordinator.abLoop.collectAsState()
+    val sponsorSegments by coordinator.sponsorSegments.collectAsState()
+    val trackBookmarks = remember(track?.key, podcastPrefs.bookmarks) {
+        if (track != null) podcastPrefs.bookmarks[track.key].orEmpty() else emptyList()
+    }
+    val timeline = remember(abLoop, sponsorSegments, trackBookmarks, loopTapeHost, snapshot?.isLive) {
+        StageTimeline(
+            abLoop = abLoop,
+            sponsorSegments = sponsorSegments,
+            bookmarks = trackBookmarks,
+            isLive = snapshot?.isLive == true,
+            onOpenAbLoop = { loopTapeHost.open() },
+        )
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(LocalStageTimeline provides timeline) {
     Box(modifier = modifier.fillMaxSize().background(ValenColors.Background)) {
+        if (settings.nowPlayingStyle == NowPlayingStyle.DECK ||
+            settings.nowPlayingStyle == NowPlayingStyle.BEDSIDE ||
+            settings.nowPlayingStyle == NowPlayingStyle.DRIVE
+        ) {
+            val topPad = chrome.top + if (onClose != null) Space.step12 else Space.step6
+            val topBarTop = chrome.top + Space.step2
+            val sound by coordinator.sound.collectAsState()
+            val soundActive = sound.on && !sound.isFlat
+            val soundSupported = track != null && coordinator.effectSupport(track) !is app.valen.core.EffectSupport.None
+            val castConnected = castState is app.valen.core.CastState.Connected
+            val onToggleLikedCallback: (() -> Unit)? = if (library != null && track != null) {
+                { scope.launch { library.toggleLiked(track) } }
+            } else null
+
+            when (settings.nowPlayingStyle) {
+                NowPlayingStyle.DECK -> app.valen.ui.modes.DeckStage(
+                    coordinator = coordinator,
+                    track = track,
+                    snapshot = snapshot,
+                    position = position,
+                    volume = settings.volume,
+                    tones = tones,
+                    liked = liked,
+                    onToggleLiked = onToggleLikedCallback,
+                    shuffle = settings.shuffle,
+                    repeat = settings.repeat,
+                    onShuffle = controls.modes.onShuffle,
+                    onRepeat = controls.modes.onRepeat,
+                    onSeek = controls.onSeek,
+                    onPrevious = controls.onPrevious,
+                    onToggle = controls.onToggle,
+                    onNext = controls.onNext,
+                    onVolume = controls.onVolume,
+                    onOpenQueue = onOpenQueue,
+                    onOpenSound = onSound,
+                    onOpenSignalPath = openSignalPath,
+                    onBrowse = onBrowse,
+                    lyricsOn = settings.lyrics,
+                    soundActive = soundActive,
+                    soundSupported = soundSupported,
+                    castConnected = castConnected,
+                    onToggleLyrics = { coordinator.setLyricsShown(!settings.lyrics) },
+                    onOpenCast = { showCast = !showCast },
+                    onOpenBedside = { coordinator.setNowPlayingStyle(NowPlayingStyle.BEDSIDE) },
+                    topBarTop = topBarTop,
+                    topInset = topPad,
+                    leftChrome = chrome.start,
+                    bottomInset = chrome.bottom,
+                    visualizerEnabled = settings.nowPlayingVisualizer,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                NowPlayingStyle.BEDSIDE -> app.valen.ui.modes.BedsideStage(
+                    coordinator = coordinator,
+                    track = track,
+                    snapshot = snapshot,
+                    position = position,
+                    onPrevious = controls.onPrevious,
+                    onToggle = controls.onToggle,
+                    onNext = controls.onNext,
+                    liked = liked,
+                    onToggleLiked = onToggleLikedCallback,
+                    soundActive = soundActive,
+                    soundSupported = soundSupported,
+                    castConnected = castConnected,
+                    onOpenSound = onSound,
+                    onOpenQueue = onOpenQueue,
+                    onOpenCast = { showCast = !showCast },
+                    topBarTop = topBarTop,
+                    topInset = topPad,
+                    leftChrome = chrome.start,
+                    bottomInset = chrome.bottom,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                NowPlayingStyle.DRIVE -> app.valen.ui.modes.DriveStage(
+                    coordinator = coordinator,
+                    track = track,
+                    snapshot = snapshot,
+                    position = position,
+                    tones = tones,
+                    liked = liked,
+                    onToggleLiked = onToggleLikedCallback,
+                    onSeek = controls.onSeek,
+                    onPrevious = controls.onPrevious,
+                    onToggle = controls.onToggle,
+                    onNext = controls.onNext,
+                    onOpenQueue = onOpenQueue,
+                    onStartRadio = if (track != null) {
+                        { scope.launch { coordinator.startRadio(track) } }
+                    } else null,
+                    onBrowse = onBrowse,
+                    volume = settings.volume,
+                    onVolume = controls.onVolume,
+                    soundActive = soundActive,
+                    soundSupported = soundSupported,
+                    castConnected = castConnected,
+                    onOpenSound = onSound,
+                    onOpenCast = { showCast = !showCast },
+                    onOpenBedside = { coordinator.setNowPlayingStyle(NowPlayingStyle.BEDSIDE) },
+                    topBarTop = topBarTop,
+                    topInset = topPad,
+                    leftChrome = chrome.start,
+                    bottomInset = chrome.bottom,
+                    visualizerEnabled = settings.nowPlayingVisualizer,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> Unit
+            }
+            if (onClose != null) {
+                IconTap(
+                    icon = Icons.Rounded.KeyboardArrowDown,
+                    label = "Close the player",
+                    onClick = onClose,
+                    tint = ValenColors.Text,
+                    iconSize = 28.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = chrome.start + chrome.gutter - Space.step2, top = topBarTop),
+                )
+            }
+            if (track != null && settings.nowPlayingStyle != NowPlayingStyle.BEDSIDE) {
+                val canSignal = remember(snapshot, sound) { coordinator.signalPath() }
+                app.valen.ui.sound.SprayCan(
+                    snapshot = canSignal,
+                    trackKey = track.key,
+                    playing = snapshot?.isPlaying == true,
+                    compact = chrome.compact,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(
+                            start = chrome.start + if (chrome.compact && onClose != null) chrome.gutter + Space.step10 else chrome.gutter,
+                            top = chrome.top + if (!chrome.compact && onClose != null) Space.step12 else Space.step3,
+                        ),
+                )
+            }
+            if (showCast) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { showCast = false },
+                        ),
+                ) {
+                    app.valen.ui.components.CastDevicesSheet(
+                        coordinator = coordinator,
+                        onClose = { showCast = false },
+                        modifier = Modifier
+                            .align(if (!chrome.compact) Alignment.TopEnd else Alignment.BottomCenter)
+                            .padding(
+                                top = if (!chrome.compact) chrome.top + Space.step12 else Space.step4,
+                                end = if (!chrome.compact) chrome.gutter else Space.step4,
+                                start = Space.step4,
+                                bottom = Space.step4,
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ),
+                    )
+                }
+            }
+            return@Box
+        }
         if (settings.nowPlayingStyle == NowPlayingStyle.ROOM) {
             app.valen.ui.room.RoomStage(
                 coordinator = coordinator,
@@ -491,6 +693,22 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(start = chrome.gutter - Space.step2, top = chrome.top + Space.step2),
+                    )
+                }
+                if (track != null) {
+                    val soundForCan by coordinator.sound.collectAsState()
+                    val canSignal = remember(snapshot, soundForCan) { coordinator.signalPath() }
+                    app.valen.ui.sound.SprayCan(
+                        snapshot = canSignal,
+                        trackKey = track.key,
+                        playing = snapshot?.isPlaying == true,
+                        compact = chrome.compact,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(
+                                start = if (chrome.compact && onClose != null) chrome.gutter + Space.step10 else chrome.gutter,
+                                top = chrome.top + if (!chrome.compact && onClose != null) Space.step12 else Space.step3,
+                            ),
                     )
                 }
                 if (showCast) {
@@ -695,7 +913,7 @@ fun NowPlayingScreen(
                     onLyrics = { coordinator.setLyricsShown(!settings.lyrics) },
                     onSound = onSound,
                     onCast = { showCast = !showCast },
-                    onBedside = { bedsideOled = true },
+                    onBedside = { coordinator.setNowPlayingStyle(NowPlayingStyle.BEDSIDE) },
                     modifier = Modifier
                         .align(if (moveToolsDown) Alignment.BottomEnd else Alignment.TopEnd)
                         .padding(
@@ -715,6 +933,22 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(start = chrome.gutter - Space.step2, top = corner + Space.step2),
+                )
+            }
+            if (track != null) {
+                val soundForCan by coordinator.sound.collectAsState()
+                val canSignal = remember(snapshot, soundForCan) { coordinator.signalPath() }
+                app.valen.ui.sound.SprayCan(
+                    snapshot = canSignal,
+                    trackKey = track.key,
+                    playing = snapshot?.isPlaying == true,
+                    compact = chrome.compact,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(
+                            start = if (chrome.compact && onClose != null) chrome.gutter + Space.step10 else chrome.gutter,
+                            top = corner + if (!chrome.compact && onClose != null) Space.step12 else Space.step3,
+                        ),
                 )
             }
             if (showCast) {
@@ -750,6 +984,7 @@ fun NowPlayingScreen(
         }
         }
     }
+    }
 }
 
 private class StageControls(
@@ -768,6 +1003,9 @@ private class StageControls(
     val modes: PlayModes,
     /** Temporary speed hold (`2f` / `0.5f` / `null`). */
     val onSpeedHold: ((Float?) -> Unit)? = null,
+    val podcastMode: Boolean = false,
+    val onPodcastBack: (() -> Unit)? = null,
+    val onPodcastForward: (() -> Unit)? = null,
     /** The like, beside the song's words. */
     val heart: (@Composable () -> Unit)?,
     /** The sleep timer's pill, above what comes next. */
@@ -1118,6 +1356,9 @@ private fun StageTransport(snapshot: PlayerSnapshot?, controls: StageControls, p
         onNext = controls.onNext,
         modes = controls.modes,
         onSpeedHold = controls.onSpeedHold,
+        podcastMode = controls.podcastMode,
+        onPodcastBack = controls.onPodcastBack,
+        onPodcastForward = controls.onPodcastForward,
         playSize = playSize,
         skipSize = 44.dp,
         gap = gap,
@@ -1192,6 +1433,18 @@ private fun StageWords(
                         preferCover = preferCover,
                         onSelectCover = onPreferCoverChange,
                     )
+                }
+            }
+            Spacer(Modifier.height(Space.step2))
+            val currentSnap by coordinator.nowPlaying.collectAsState()
+            if (currentSnap?.isLive == true || app.valen.core.RadioStation.isLiveRadio(shown)) {
+                Spacer(Modifier.height(Space.step2))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.size(6.dp).clip(Radii.pillShape).background(ValenColors.Primary))
+                    Text("Live", style = MaterialTheme.typography.labelMedium, color = ValenColors.Text2)
                 }
             }
             Spacer(Modifier.height(Space.step2))
@@ -2112,9 +2365,32 @@ private fun ImmersiveTallStage(
     }
 }
 
+internal data class StageTimeline(
+    val abLoop: app.valen.core.AbLoop? = null,
+    val sponsorSegments: List<app.valen.core.SponsorSegment> = emptyList(),
+    val bookmarks: List<app.valen.core.PodcastBookmark> = emptyList(),
+    val isLive: Boolean = false,
+    val onOpenAbLoop: (() -> Unit)? = null,
+)
+
+internal val LocalStageTimeline = androidx.compose.runtime.compositionLocalOf { StageTimeline() }
+
 @Composable
-internal fun LiveSeekBar(position: State<Long>, durationMs: Long, enabled: Boolean, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) =
-    SeekBar(positionMs = { position.value }, durationMs = durationMs, enabled = enabled, onSeek = onSeek, modifier = modifier)
+internal fun LiveSeekBar(position: State<Long>, durationMs: Long, enabled: Boolean, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) {
+    val tl = LocalStageTimeline.current
+    SeekBar(
+        positionMs = { position.value },
+        durationMs = durationMs,
+        enabled = enabled,
+        live = tl.isLive,
+        onSeek = onSeek,
+        abLoop = tl.abLoop,
+        sponsorSegments = tl.sponsorSegments,
+        bookmarks = tl.bookmarks,
+        onOpenAbLoop = tl.onOpenAbLoop,
+        modifier = modifier,
+    )
+}
 
 /**
  * Top-right Stage utility bar. On desktop all tools sit calmly in a line; on narrow phones the
@@ -2322,7 +2598,7 @@ private fun StageUtilityBar(
 
 /** Stage lyric preview driven by the 60–144 Hz [rememberLyricsClock] instead of coordinator ticks. */
 @Composable
-private fun StageWhisperLine(
+internal fun StageWhisperLine(
     coordinator: PlaybackCoordinator,
     track: Track,
     playing: Boolean,

@@ -89,7 +89,7 @@ class PlaylistImporter(
             }
             // Progress is emitted after the song is decided, so "12 of 300, 11 matched" describes
             // the work actually done rather than the one still in flight.
-            onProgress(ImportProgress(processed, total, kept.size, "${track.title} — ${track.artist}"))
+            onProgress(ImportProgress(processed, total, kept.size, "${track.title} - ${track.artist}"))
         }
 
         return ImportedPlaylist(

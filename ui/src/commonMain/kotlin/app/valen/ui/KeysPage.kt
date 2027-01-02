@@ -62,6 +62,7 @@ private val Lines = listOf(
     KeyLine(listOf("Q"), "The queue"),
     KeyLine(listOf("Y"), "Lyrics"),
     KeyLine(listOf("E"), "Sound & EQ"),
+    KeyLine(listOf("B"), "A–B loop"),
     KeyLine(listOf("P"), "Playlists"),
     KeyLine(listOf("I"), "Mini player"),
     KeyLine(listOf("1", "2", "3"), "Home, Search, Playlists"),

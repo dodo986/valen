@@ -22,10 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.rounded.Forward30
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.getValue
@@ -72,6 +74,10 @@ fun TransportBar(
     modes: PlayModes? = null,
     /** Optional hold-to-scrub speed callback (`2f` on Next hold, `0.5f` on Prev hold, `null` on release). */
     onSpeedHold: ((Float?) -> Unit)? = null,
+    /** When playing a podcast, replaces previous/next skip glyphs with replay 15s / forward 30s. */
+    podcastMode: Boolean = false,
+    onPodcastBack: (() -> Unit)? = null,
+    onPodcastForward: (() -> Unit)? = null,
 ) {
     // With the modes, they stand at the two ends and the three keep their gap in the middle.
     Row(
@@ -93,14 +99,14 @@ fun TransportBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
         SkipTap(
-            icon = Icons.Rounded.SkipPrevious,
-            label = "Previous",
-            onClick = onPrevious,
+            icon = if (podcastMode && onPodcastBack != null) Icons.Rounded.Replay10 else Icons.Rounded.SkipPrevious,
+            label = if (podcastMode && onPodcastBack != null) "Replay 15 seconds" else "Previous",
+            onClick = if (podcastMode && onPodcastBack != null) onPodcastBack else onPrevious,
             forward = false,
-            enabled = canSkipPrevious,
+            enabled = if (podcastMode && onPodcastBack != null) true else canSkipPrevious,
             iconSize = skipSize,
             size = max(Layout.hitTarget, skipSize + 16.dp),
-            onSpeedHold = onSpeedHold,
+            onSpeedHold = if (podcastMode) null else onSpeedHold,
         )
         val target = max(Layout.hitTarget, playSize + 16.dp)
         Box(contentAlignment = Alignment.Center, modifier = Modifier.size(target)) {
@@ -111,14 +117,14 @@ fun TransportBar(
             }
         }
         SkipTap(
-            icon = Icons.Rounded.SkipNext,
-            label = "Next",
-            onClick = onNext,
+            icon = if (podcastMode && onPodcastForward != null) Icons.Rounded.Forward30 else Icons.Rounded.SkipNext,
+            label = if (podcastMode && onPodcastForward != null) "Forward 30 seconds" else "Next",
+            onClick = if (podcastMode && onPodcastForward != null) onPodcastForward else onNext,
             forward = true,
-            enabled = canSkipNext,
+            enabled = if (podcastMode && onPodcastForward != null) true else canSkipNext,
             iconSize = skipSize,
             size = max(Layout.hitTarget, skipSize + 16.dp),
-            onSpeedHold = onSpeedHold,
+            onSpeedHold = if (podcastMode) null else onSpeedHold,
         )
         }
         if (modes != null) {

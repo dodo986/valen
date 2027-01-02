@@ -36,11 +36,21 @@ class ScrobbleQueue(
     fun snapshot(): List<QueuedScrobble> = items.toList()
 
     @Synchronized
-    fun enqueue(entry: QueuedScrobble) {
+    fun enqueueInMemory(entry: QueuedScrobble) {
         items += entry
         while (items.size > maxEntries) {
             items.removeAt(0)
         }
+    }
+
+    @Synchronized
+    fun enqueue(entry: QueuedScrobble) {
+        enqueueInMemory(entry)
+        save()
+    }
+
+    @Synchronized
+    fun persist() {
         save()
     }
 

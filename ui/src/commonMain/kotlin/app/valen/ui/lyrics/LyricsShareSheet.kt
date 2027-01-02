@@ -986,7 +986,7 @@ private fun PosterPreviewStage(
             ) {
                 if (mergedLines.isEmpty()) {
                     Text(
-                        text = "${track.title}\n— ${track.artist}",
+                        text = "${track.title}\n${track.artist}",
                         style = lineStyle,
                         color = cardTextColor,
                     )

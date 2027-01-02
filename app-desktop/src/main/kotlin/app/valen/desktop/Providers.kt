@@ -32,13 +32,18 @@ import app.valen.core.ProviderId
 import app.valen.core.ReadPlaylist
 import app.valen.core.RecommendationCatalog
 import app.valen.core.SessionState
+import app.valen.audio.AudioPlayer
 import app.valen.audio.DiskAudioCache
+import app.valen.audio.FfmpegPcmPlayer
 import app.valen.audio.FfplayPlayer
+import app.valen.audio.JavaSoundPcmSink
+import app.valen.audio.LoudnessCache
 import app.valen.audio.NativePlayback
 import app.valen.audio.SharedAudioPlayer
 import app.valen.audio.SoundcloudAudio
 import app.valen.audio.SoundcloudSession
 import app.valen.audio.StreamFetcher
+import app.valen.audio.ValenAudioServer
 import app.valen.audio.YoutubeAudio
 import okhttp3.OkHttpClient
 import app.valen.core.Track
@@ -48,6 +53,8 @@ import app.valen.core.Programs
 import app.valen.audio.DiskShelf
 import app.valen.host.desktop.DesktopHosts
 import app.valen.host.desktop.DesktopPauser
+import app.valen.host.desktop.PulseAudioPcmSink
+import app.valen.host.desktop.WindowsAudioSession
 import app.valen.providers.native.FfprobeTags
 import app.valen.providers.native.LocalProvider
 import java.util.concurrent.atomic.AtomicReference
@@ -82,6 +89,9 @@ class ProviderSet(
     /** Playlists downloaded to `~/Music/Valen`; null when the shelf could not be set up. */
     val shelf: DiskShelf? = null,
     private val localSongs: AtomicReference<() -> List<Track>>? = null,
+    val localProvider: LocalProvider? = null,
+    /** Valen's single persistent desktop audio output server (released cleanly on shutdown). */
+    val audioServer: ValenAudioServer? = null,
 ) {
     fun reason(id: ProviderId): String? = failures[id]
 
@@ -123,7 +133,8 @@ suspend fun buildProviders(
     // plays from the file with no lookup and no network.
     val cacheDir = PlatformDirs.cache.resolve("audio").toFile()
     val songs = DiskAudioCache(cacheDir, DiskAudioCache.budget(cacheDir, SONG_CACHE_BYTES), http = http)
-    val sharedSink = SharedAudioPlayer(sink(scope), scope)
+    val (desktopSink, audioServer) = buildDesktopSink(hosts, scope)
+    val sharedSink = SharedAudioPlayer(desktopSink, scope)
     val builders = listOf(
         Builder(
             id = ProviderId.SPOTIFY,
@@ -267,29 +278,56 @@ suspend fun buildProviders(
         )
     }.onFailure { System.err.println("valen: downloads unavailable: ${it.message}") }.getOrNull()
     val localSongs = AtomicReference<() -> List<Track>> { emptyList() }
-    providers += LocalProvider(
+    val local = LocalProvider(
         playback = LocalProvider.playback(sharedSink.lease(), scope) { shelf?.fileFor(it) },
         tags = FfprobeTags(cacheDir.parentFile.resolve("covers")),
         known = { localSongs.get()() },
         musicFolder = PlatformDirs.music.toFile(),
     )
+    providers += local
 
-    return ProviderSet(providers, failures, shelf, localSongs)
+    return ProviderSet(providers, failures, shelf, localSongs, local, audioServer)
 }
 
 /**
- * The desktop's audio sink: one `ffplay` per stream, paused where it is. Windows has no
- * `SIGSTOP`, so it is given a pauser that asks ntdll (see [DesktopPauser]); its effect rooms live
- * in Valen's cache folder rather than the audio library's own default.
+ * Valen's single desktop audio output server: headless `ffmpeg` decoding PCM into one persistent
+ * in-process [ValenAudioServer] (Linux `libpulse-simple` with `"Valen"` identity, Windows
+ * `SourceDataLine` inside `Valen.exe` + WASAPI session grouping). Falls back to [FfplayPlayer]
+ * only when `ffmpeg` itself is unavailable.
  */
-private fun sink(scope: CoroutineScope): FfplayPlayer = FfplayPlayer(
-    scope,
-    // `Programs` knows the folders Windows puts ffplay in that a process's PATH may not name yet;
-    // the library's own lookup is the fallback.
-    binary = Programs.findString("ffplay", "VALEN_FFPLAY_BIN") ?: FfplayPlayer.findBinary(),
-    roomDir = PlatformDirs.cache.resolve("rooms"),
-    pauser = DesktopPauser.create(),
-)
+private fun buildDesktopSink(hosts: DesktopHosts, scope: CoroutineScope): Pair<AudioPlayer, ValenAudioServer?> {
+    val ffmpeg = Programs.findString("ffmpeg", "VALEN_FFMPEG_BIN") ?: FfmpegPcmPlayer.findBinary()
+    if (ffmpeg != null) {
+        val pcmSink = if (!PlatformDirs.isWindows && PulseAudioPcmSink.isAvailable()) {
+            PulseAudioPcmSink()
+        } else {
+            JavaSoundPcmSink()
+        }
+        val loudnessCache = LoudnessCache(PlatformDirs.cache.resolve("loudness.json").toFile())
+        val server = ValenAudioServer(
+            sink = pcmSink,
+            loudnessCache = loudnessCache,
+            onSinkOpened = if (PlatformDirs.isWindows) {
+                { WindowsAudioSession.unifySessions(WindowsAudioSession.collectValenPids(hosts.chrome.browserPid)) }
+            } else null,
+        )
+        val player = FfmpegPcmPlayer(
+            scope = scope,
+            server = server,
+            binary = ffmpeg,
+            roomDir = PlatformDirs.cache.resolve("rooms"),
+            loudnessCache = loudnessCache,
+        )
+        return player to server
+    }
+    val fallback = FfplayPlayer(
+        scope,
+        binary = Programs.findString("ffplay", "VALEN_FFPLAY_BIN") ?: FfplayPlayer.findBinary(),
+        roomDir = PlatformDirs.cache.resolve("rooms"),
+        pauser = DesktopPauser.create(),
+    )
+    return fallback to null
+}
 
 /** One adapter to build, and how to get its host back if the first attempt failed. */
 private class Builder(
@@ -874,13 +912,13 @@ internal class RetryingProvider(
     }
 
     override suspend fun play(track: Track, startMs: Long) {
-        if (_killed.value) throw IllegalStateException("${id.label} is killed — revive it in Settings → Services to play")
+        if (_killed.value) throw IllegalStateException("${id.label} is killed. Revive it in Settings → Services to play")
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         provider.play(track, startMs)
     }
 
     override suspend fun playPlanned(track: Track, startMs: Long, fadeOutAtMs: Long?, fadeOverlapMs: Int) {
-        if (_killed.value) throw IllegalStateException("${id.label} is killed — revive it in Settings → Services to play")
+        if (_killed.value) throw IllegalStateException("${id.label} is killed. Revive it in Settings → Services to play")
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         val planned = provider as? PlannedPlayback
         if (planned != null) planned.playPlanned(track, startMs, fadeOutAtMs, fadeOverlapMs)
@@ -888,7 +926,7 @@ internal class RetryingProvider(
     }
 
     override suspend fun crossfadeTo(track: Track, durationMs: Int) {
-        if (_killed.value) throw IllegalStateException("${id.label} is killed — revive it in Settings → Services to play")
+        if (_killed.value) throw IllegalStateException("${id.label} is killed. Revive it in Settings → Services to play")
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         provider.crossfadeTo(track, durationMs)
     }
@@ -900,7 +938,7 @@ internal class RetryingProvider(
         fadeOverlapMs: Int,
         alignToPlan: Boolean,
     ) {
-        if (_killed.value) throw IllegalStateException("${id.label} is killed — revive it in Settings → Services to play")
+        if (_killed.value) throw IllegalStateException("${id.label} is killed. Revive it in Settings → Services to play")
         val provider = ready() ?: throw IllegalStateException(reasonNow())
         val planned = provider as? PlannedPlayback
         if (planned != null) {
@@ -918,13 +956,17 @@ internal class RetryingProvider(
         current()?.setCrossfadeMs(ms)
     }
 
+    override fun setLoudnessNormalization(enabled: Boolean) {
+        current()?.setLoudnessNormalization(enabled)
+    }
+
     override suspend fun pause() {
         current()?.pause()
     }
 
     override suspend fun resume() {
         if (_killed.value) {
-            _events.tryEmit(ProviderEvent.Failed("${id.label} is killed — revive it in Settings → Services to play"))
+            _events.tryEmit(ProviderEvent.Failed("${id.label} is killed. Revive it in Settings → Services to play"))
             return
         }
         val before = delegate

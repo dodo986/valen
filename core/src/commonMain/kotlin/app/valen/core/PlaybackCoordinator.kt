@@ -99,6 +99,16 @@ class PlaybackCoordinator(
     val videoResolver: MusicVideoResolver? = null,
     /** Optional encrypted LAN Wi-Fi Sync controller (profile, playlists, taste, and remote control). */
     val sync: SyncController? = null,
+    /** Optional hybrid lyrics romanizer (offline algorithmic + network CJK fallback). */
+    val lyricsRomanizer: LyricsRomanizer? = null,
+    /** Optional SponsorBlock segment lookup for YouTube Music tracks. */
+    val sponsorBlock: SponsorBlockCatalog? = null,
+    /** Optional live internet radio directory (Radio Browser API). */
+    val radio: RadioCatalog? = null,
+    /** Optional local folder-tree browser (honoring blacklist/whitelist prefs). */
+    val folders: LocalFolderCatalog? = null,
+    /** Optional local audio tag editor and MusicBrainz auto-tagger. */
+    val tagEditor: TagEditorController? = null,
 ) {
     /** The playlist the current queue was started from, for the stats; null for anything else. */
     private var playingFrom: String? = null
@@ -195,10 +205,27 @@ class PlaybackCoordinator(
     private val _confirmation = MutableStateFlow(false)
     val noticeIsConfirmation: StateFlow<Boolean> = _confirmation.asStateFlow()
 
+    /** Optional one-tap undo action paired with the active confirmation notice (e.g. SponsorBlock skip). */
+    data class NoticeAction(val label: String, val run: () -> Unit)
+    private val _noticeAction = MutableStateFlow<NoticeAction?>(null)
+    val noticeAction: StateFlow<NoticeAction?> = _noticeAction.asStateFlow()
+
     private val _sleep = MutableStateFlow<SleepTimer?>(null)
 
     /** The sleep timer, while one is set. */
     val sleep: StateFlow<SleepTimer?> = _sleep.asStateFlow()
+
+    /** Active A–B loop for the current song, or null when unset. */
+    private val _abLoop = MutableStateFlow<AbLoop?>(null)
+    val abLoop: StateFlow<AbLoop?> = _abLoop.asStateFlow()
+    @Volatile private var lastAbWrapAt = 0L
+
+    /** SponsorBlock segments fetched for the active YouTube Music track. */
+    private val _sponsorSegments = MutableStateFlow<List<SponsorSegment>>(emptyList())
+    val sponsorSegments: StateFlow<List<SponsorSegment>> = _sponsorSegments.asStateFlow()
+    private val skippedSponsorUuids: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private var sponsorJob: Job? = null
+    @Volatile private var lastPodcastResumeSavedAt = 0L
 
     val sessions: StateFlow<Map<ProviderId, SessionState>> =
         combine(providers.map { it.session }) { states ->
@@ -458,7 +485,73 @@ class PlaybackCoordinator(
                 val rate = playbackRate(provider)
                 val elapsed = if (raw.isPlaying && !raw.isBuffering) ((now - lastRawAt).coerceAtLeast(0) * rate).toLong() else 0L
                 val position = (raw.positionMs + elapsed).coerceAtMost(raw.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
-                _snapshot.value = raw.copy(track = asShown(raw.track), positionMs = position, volume = _settings.value.volume)
+                val shownTrack = asShown(raw.track)
+                val isLive = RadioStation.isLiveRadio(shownTrack)
+                _snapshot.value = raw.copy(
+                    track = shownTrack,
+                    positionMs = position,
+                    volume = _settings.value.volume,
+                    canSeek = if (isLive) false else raw.canSeek,
+                    isLive = isLive,
+                )
+                // A–B Loop enforcement on the current track.
+                val activeLoop = _abLoop.value
+                if (activeLoop != null && shownTrack != null && activeLoop.trackKey == shownTrack.key &&
+                    raw.isPlaying && !raw.isBuffering && activeLoop.shouldWrap(position) &&
+                    now - lastAbWrapAt >= AbLoop.WRAP_COOLDOWN_MS
+                ) {
+                    lastAbWrapAt = now
+                    val targetStart = activeLoop.startMs ?: 0L
+                    _abLoop.value = activeLoop.copy(loopCount = activeLoop.loopCount + 1)
+                    scope.launch { runCatching { seek(targetStart) } }
+                }
+                // SponsorBlock segment skip for YouTube Music tracks.
+                val sbPrefs = _settings.value.sponsorBlock
+                if (sbPrefs.enabled && shownTrack != null && shownTrack.provider == ProviderId.YOUTUBE_MUSIC &&
+                    raw.isPlaying && !raw.isBuffering && _abLoop.value?.isActive != true
+                ) {
+                    val seg = _sponsorSegments.value.firstOrNull {
+                        it.category in sbPrefs.categories && it.uuid !in skippedSponsorUuids && it.contains(position)
+                    }
+                    if (seg != null) {
+                        skippedSponsorUuids += seg.uuid
+                        val totalDur = shownTrack.durationMs.takeIf { it > 0 } ?: raw.durationMs
+                        if (totalDur > 0 && seg.endMs >= totalDur - 1_200L) {
+                            scope.launch { runCatching { next() } }
+                        } else {
+                            scope.launch { runCatching { seek(seg.endMs) } }
+                        }
+                        if (sbPrefs.showNotice) {
+                            val noun = when (seg.category) {
+                                SponsorCategory.SPONSOR -> "a sponsor"
+                                SponsorCategory.INTRO -> "an intro"
+                                SponsorCategory.OUTRO -> "an outro"
+                                SponsorCategory.SELF_PROMO -> "a promo"
+                                SponsorCategory.INTERACTION -> "a reminder"
+                                SponsorCategory.PREVIEW -> "a preview"
+                                SponsorCategory.FILLER -> "filler"
+                                SponsorCategory.MUSIC_OFFTOPIC -> "non-music"
+                            }
+                            confirm("Skipped $noun", undoLabel = "Undo") {
+                                scope.launch { runCatching { seek(seg.startMs) } }
+                            }
+                        }
+                    }
+                }
+                // Save podcast episode resume position periodically (every 15s to minimize settings writes).
+                if (shownTrack != null && raw.isPlaying && !raw.isBuffering &&
+                    PodcastDetector.isPodcast(shownTrack, _settings.value.podcasts) &&
+                    now - lastPodcastResumeSavedAt >= 15_000L
+                ) {
+                    lastPodcastResumeSavedAt = now
+                    val totalDur = shownTrack.durationMs.takeIf { it > 0 } ?: raw.durationMs
+                    val nearEnd = totalDur > 30_000L && position >= totalDur - 15_000L
+                    if (nearEnd) {
+                        savePodcastResume(shownTrack.key, null)
+                    } else if (position >= 5_000L) {
+                        savePodcastResume(shownTrack.key, position)
+                    }
+                }
                 // Only time the song really played counts: not paused, not buffering, and never
                 // more than a couple of seconds for one tick (a suspended machine is not listening).
                 // Private mode stops the counting, not the music.
@@ -567,7 +660,7 @@ class PlaybackCoordinator(
         val killable = byId[id] as? KillableProvider ?: return
         if (_active.value == id) silence()
         runCatching { killable.killKeepData() }
-            .onSuccess { confirm("${id.label} killed — data saved") }
+            .onSuccess { confirm("${id.label} killed, data saved") }
             .onFailure { say(it.message ?: "Could not kill ${id.label}") }
     }
 
@@ -2005,6 +2098,7 @@ class PlaybackCoordinator(
                     try {
                         val fadePlan = planFadeFor(position, matched, matched.durationMs)
                         playTarget.setVolume(_settings.value.volume)
+                        playTarget.setLoudnessNormalization(_settings.value.normalizeVolume)
                         if (playTarget.effectSupport == EffectSupport.Full) runCatching { playTarget.setEffects(effectiveSoundFor(matched)) }
                         if (gen != startGen) return@withLock
                         playWithPlan(playTarget, matched, startMs, fadePlan)
@@ -2035,6 +2129,14 @@ class PlaybackCoordinator(
             return null
         }
         resumeAtMs = null
+        // Clear previous track's A-B loop and SponsorBlock state on track transition.
+        if (_abLoop.value?.trackKey != track.key) _abLoop.value = null
+        refreshSponsorSegmentsFor(track)
+        val effectiveStartMs = if (startMs == 0L && PodcastDetector.isPodcast(track, _settings.value.podcasts)) {
+            _settings.value.podcasts.resumePositionsMs[track.key]?.takeIf { it > 5_000L && (track.durationMs <= 0L || it < track.durationMs - 15_000L) } ?: 0L
+        } else {
+            startMs
+        }
         val position = at
         val gen = ++startGen
         _index.value = position
@@ -2048,14 +2150,17 @@ class PlaybackCoordinator(
         // The new song is on show at once, starting: never "nothing" between two songs. A null here
         // read as "the session is over" on Android, which ended its playback service at every song
         // change and, with the screen off, could not start it again for the next one.
-        _snapshot.value = _snapshot.value?.takeIf { it.track?.key == track.key }?.copy(positionMs = startMs, isBuffering = true)
+        val isLiveTrack = RadioStation.isLiveRadio(track)
+        _snapshot.value = _snapshot.value?.takeIf { it.track?.key == track.key }?.copy(positionMs = effectiveStartMs, isBuffering = true, isLive = isLiveTrack, canSeek = !isLiveTrack)
             ?: PlayerSnapshot(
                 track = track,
                 isPlaying = false,
                 isBuffering = true,
-                positionMs = startMs,
+                positionMs = effectiveStartMs,
                 durationMs = track.durationMs,
+                canSeek = !isLiveTrack,
                 volume = _settings.value.volume,
+                isLive = isLiveTrack,
             )
         saveSession()
         lastRaw = null
@@ -2068,11 +2173,12 @@ class PlaybackCoordinator(
                 if (gen != startGen) return@withLock
                 byId.values.filter { it.id != target.id }.forEach { withTimeoutOrNull(1_500L) { runCatching { it.stop() } } }
                 try {
-                    val fadePlan = planFadeFor(position, track, track.durationMs)
+                    val fadePlan = if (isLiveTrack) CrossmixPlan(0, Long.MAX_VALUE) else planFadeFor(position, track, track.durationMs)
                     target.setVolume(_settings.value.volume)
+                    target.setLoudnessNormalization(_settings.value.normalizeVolume)
                     if (target.effectSupport == EffectSupport.Full) runCatching { target.setEffects(effectiveSoundFor(track)) }
                     if (gen != startGen) return@withLock
-                    playWithPlan(target, track, startMs, fadePlan)
+                    playWithPlan(target, track, effectiveStartMs, fadePlan)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -2265,6 +2371,8 @@ class PlaybackCoordinator(
         if (isKept(track)) return true
         if (isKilled(track.provider)) return false
         if (track.provider == ProviderId.LOCAL) {
+            // Live internet radio streams play through LOCAL without a disk file.
+            if (RadioStation.isLiveRadio(track)) return byId[ProviderId.LOCAL] != null
             // A local file path synced or handed off from another device is only playable here if
             // that file actually exists on THIS device's filesystem.
             return byId[ProviderId.LOCAL] != null && track.id.isNotBlank() && java.io.File(track.id).isFile
@@ -2297,6 +2405,9 @@ class PlaybackCoordinator(
         }
         _active.value = null
         _snapshot.value = null
+        _abLoop.value = null
+        _sponsorSegments.value = emptyList()
+        sponsorJob?.cancel()
     }
 
     /**
@@ -2391,6 +2502,7 @@ class PlaybackCoordinator(
             }
             try {
                 target.setVolume(_settings.value.volume)
+                target.setLoudnessNormalization(_settings.value.normalizeVolume)
                 val nextEffects = effectiveSoundFor(nextTrack)
                 val currentEffects = effectiveSoundFor(oldTarget?.player?.value?.track ?: prevTrack)
                 if (target.effectSupport == EffectSupport.Full && nextEffects != currentEffects) {
@@ -2966,7 +3078,7 @@ class PlaybackCoordinator(
      */
     fun setPrivateMode(on: Boolean) {
         updateSettings { it.copy(privateMode = on) }
-        confirm(if (on) "Private mode on — nothing is counted" else "Private mode off — listening counts again")
+        confirm(if (on) "Private mode on, nothing is counted" else "Private mode off, listening counts again")
     }
 
     /** Settings → Test: the "Your week" card at any time, not only at the end of the week. */
@@ -3076,6 +3188,272 @@ class PlaybackCoordinator(
 
     fun setLyricsTranslateLang(lang: String?) = updateSettings { it.copy(lyricsTranslateLang = lang?.takeIf { l -> l.isNotBlank() }) }
 
+    fun setLyricsRomanize(on: Boolean) = updateSettings { it.copy(lyricsRomanize = on) }
+
+    fun setSponsorBlock(change: (SponsorBlockPrefs) -> SponsorBlockPrefs) {
+        updateSettings { it.copy(sponsorBlock = change(it.sponsorBlock)) }
+        _snapshot.value?.track?.let { refreshSponsorSegmentsFor(it) }
+    }
+
+    fun setLocalFolders(change: (FolderFilterPrefs) -> FolderFilterPrefs) =
+        updateSettings { it.copy(localFolders = change(it.localFolders)) }
+
+    // ---- Signal Path Inspector ----
+
+    fun signalPath(): SignalPathSnapshot {
+        val snap = _snapshot.value
+        val track = snap?.track
+        val castName = (cast?.state?.value as? CastState.Connected)?.device?.name
+        val support = effectSupport(track)
+        val rawEffects = effectiveSoundFor(track)
+        val effects = if (support == EffectSupport.Full && _settings.value.normalizeVolume && !rawEffects.normalizeVolume) {
+            rawEffects.copy(on = true, normalizeVolume = true)
+        } else {
+            rawEffects
+        }
+        return SignalPathBuilder.build(
+            track = track,
+            signal = snap?.signal,
+            effects = effects,
+            effectSupport = support,
+            volume = _settings.value.volume,
+            crossfadeMs = _settings.value.effectiveCrossfadeMs(),
+            castDeviceName = castName,
+            isLive = snap?.isLive == true || RadioStation.isLiveRadio(track),
+            keptOffline = track != null && isKept(track),
+        )
+    }
+
+    /** Toggles Valen's unified `-14 LUFS` loudness normalization live across all native audio sinks. */
+    fun setNormalizeVolume(enabled: Boolean) {
+        updateSettings { it.copy(normalizeVolume = enabled) }
+        byId.values.forEach { runCatching { it.setLoudnessNormalization(enabled) } }
+    }
+
+    // ---- A–B Loop ----
+
+    fun setLoopStart(ms: Long? = null) {
+        val snap = _snapshot.value ?: return
+        val track = snap.track ?: return
+        if (snap.isLive) return
+        val at = (ms ?: snap.positionMs).coerceAtLeast(0L)
+        val cur = _abLoop.value?.takeIf { it.trackKey == track.key } ?: AbLoop(track.key)
+        val next = cur.copy(startMs = at, enabled = true).normalized(snap.durationMs)
+        _abLoop.value = next
+        confirm(if (next.isActive) "A–B loop active" else "Loop start set")
+    }
+
+    fun setLoopEnd(ms: Long? = null) {
+        val snap = _snapshot.value ?: return
+        val track = snap.track ?: return
+        if (snap.isLive) return
+        val at = (ms ?: snap.positionMs).coerceAtLeast(0L)
+        val cur = _abLoop.value?.takeIf { it.trackKey == track.key } ?: AbLoop(track.key, startMs = 0L)
+        val next = cur.copy(endMs = at, enabled = true).normalized(snap.durationMs)
+        _abLoop.value = next
+        if (next.isActive) {
+            confirm("A–B loop active")
+            val start = next.startMs ?: 0L
+            if (snap.positionMs >= (next.endMs ?: Long.MAX_VALUE)) {
+                scope.launch { runCatching { seek(start) } }
+            }
+        } else {
+            confirm("Loop end set")
+        }
+    }
+
+    fun nudgeLoopStart(deltaMs: Long) {
+        val snap = _snapshot.value ?: return
+        val cur = _abLoop.value ?: return
+        val start = ((cur.startMs ?: 0L) + deltaMs).coerceAtLeast(0L)
+        _abLoop.value = cur.copy(startMs = start).normalized(snap.durationMs)
+    }
+
+    fun nudgeLoopEnd(deltaMs: Long) {
+        val snap = _snapshot.value ?: return
+        val cur = _abLoop.value ?: return
+        val end = ((cur.endMs ?: snap.durationMs) + deltaMs).coerceAtLeast(0L)
+        _abLoop.value = cur.copy(endMs = end).normalized(snap.durationMs)
+    }
+
+    fun setAbLoopBounds(startMs: Long?, endMs: Long?, enabled: Boolean = true) {
+        val snap = _snapshot.value ?: return
+        val track = snap.track ?: return
+        if (snap.isLive) return
+        val cur = _abLoop.value?.takeIf { it.trackKey == track.key } ?: AbLoop(track.key)
+        _abLoop.value = cur.copy(startMs = startMs, endMs = endMs, enabled = enabled).normalized(snap.durationMs)
+    }
+
+    fun toggleAbLoop() {
+        val cur = _abLoop.value ?: return
+        _abLoop.value = cur.copy(enabled = !cur.enabled)
+    }
+
+    fun clearAbLoop() {
+        if (_abLoop.value != null) {
+            _abLoop.value = null
+            confirm("A–B loop cleared")
+        }
+    }
+
+    // ---- SponsorBlock ----
+
+    private fun refreshSponsorSegmentsFor(track: Track) {
+        sponsorJob?.cancel()
+        skippedSponsorUuids.clear()
+        val catalog = sponsorBlock
+        val prefs = _settings.value.sponsorBlock
+        if (catalog == null || !prefs.enabled || track.provider != ProviderId.YOUTUBE_MUSIC || track.id.isBlank()) {
+            _sponsorSegments.value = emptyList()
+            return
+        }
+        val videoId = track.id
+        sponsorJob = scope.launch {
+            val found = runCatching { catalog.segmentsFor(videoId, prefs.categories) }.getOrDefault(emptyList())
+            if (_snapshot.value?.track?.key == track.key || asked?.key == track.key) {
+                _sponsorSegments.value = found
+            }
+        }
+    }
+
+    // ---- Live Internet Radio ----
+
+    fun playRadioStation(station: RadioStation) {
+        val track = station.toTrack()
+        scope.launch { play(track, listOf(track), from = "Radio") }
+    }
+
+    fun toggleSavedRadioStation(station: RadioStation): Boolean {
+        val exists = _settings.value.savedRadioStations.any { it.streamUrl.equals(station.streamUrl, ignoreCase = true) }
+        updateSettings { s ->
+            val next = if (exists) {
+                s.savedRadioStations.filterNot { it.streamUrl.equals(station.streamUrl, ignoreCase = true) }
+            } else {
+                (listOf(station) + s.savedRadioStations).take(100)
+            }
+            s.copy(savedRadioStations = next)
+        }
+        confirm(if (exists) "Removed ${station.name}" else "Saved ${station.name}")
+        return !exists
+    }
+
+    fun addCustomRadioStation(name: String, streamUrl: String, tags: List<String> = emptyList()): RadioStation {
+        val cleanUrl = streamUrl.trim()
+        val cleanName = name.trim().ifEmpty { cleanUrl.substringAfter("://").substringBefore('/') }
+        val station = RadioStation(
+            id = "custom-${cleanUrl.hashCode()}",
+            name = cleanName,
+            streamUrl = cleanUrl,
+            tags = tags.ifEmpty { listOf("Custom") },
+            isCustom = true,
+        )
+        updateSettings { s ->
+            val filtered = s.savedRadioStations.filterNot { it.streamUrl.equals(cleanUrl, ignoreCase = true) }
+            s.copy(savedRadioStations = (listOf(station) + filtered).take(100))
+        }
+        confirm("Added $cleanName")
+        return station
+    }
+
+    fun removeSavedRadioStation(id: String) {
+        updateSettings { s -> s.copy(savedRadioStations = s.savedRadioStations.filterNot { it.id == id }) }
+    }
+
+    // ---- Dedicated Podcast Controls ----
+
+    fun setPodcasts(change: (PodcastPrefs) -> PodcastPrefs) {
+        updateSettings { it.copy(podcasts = change(it.podcasts)) }
+        reapplyActiveSoundEffects()
+    }
+
+    fun isPodcast(track: Track? = _snapshot.value?.track): Boolean =
+        PodcastDetector.isPodcast(track, _settings.value.podcasts)
+
+    fun toggleManualPodcast(track: Track) {
+        val on = track.key in _settings.value.podcasts.manualPodcastKeys
+        updateSettings { s ->
+            val next = if (on) s.podcasts.manualPodcastKeys - track.key else s.podcasts.manualPodcastKeys + track.key
+            s.copy(podcasts = s.podcasts.copy(manualPodcastKeys = next))
+        }
+        reapplyActiveSoundEffects()
+        confirm(if (on) "Podcast controls off for this track" else "Podcast controls on")
+    }
+
+    fun setPodcastSpeed(track: Track, speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 3.0f)
+        val key = PodcastDetector.showKey(track)
+        updateSettings { s ->
+            val next = LinkedHashMap(s.podcasts.showSpeeds)
+            next[key] = clamped
+            while (next.size > 200) next.remove(next.keys.first())
+            s.copy(podcasts = s.podcasts.copy(showSpeeds = next))
+        }
+        reapplyActiveSoundEffects()
+    }
+
+    fun skipBySeconds(seconds: Int) {
+        val snap = _snapshot.value ?: return
+        if (snap.isLive) return
+        val maxDur = snap.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val target = (snap.positionMs + seconds * 1000L).coerceIn(0L, maxDur)
+        scope.launch { runCatching { seek(target) } }
+    }
+
+    fun addPodcastBookmark(track: Track, positionMs: Long, label: String = "") {
+        val bm = PodcastBookmark(
+            id = "bm-${clock()}-${positionMs}",
+            positionMs = positionMs.coerceAtLeast(0L),
+            label = label.trim().ifEmpty { "Bookmark" },
+            createdAtMs = clock(),
+        )
+        updateSettings { s ->
+            val cur = s.podcasts.bookmarks[track.key].orEmpty()
+            val next = (cur + bm).sortedBy { it.positionMs }.take(50)
+            s.copy(podcasts = s.podcasts.copy(bookmarks = s.podcasts.bookmarks + (track.key to next)))
+        }
+        confirm("Saved bookmark")
+    }
+
+    fun removePodcastBookmark(track: Track, bookmarkId: String) {
+        updateSettings { s ->
+            val cur = s.podcasts.bookmarks[track.key].orEmpty().filterNot { it.id == bookmarkId }
+            val nextMap = if (cur.isEmpty()) s.podcasts.bookmarks - track.key else s.podcasts.bookmarks + (track.key to cur)
+            s.copy(podcasts = s.podcasts.copy(bookmarks = nextMap))
+        }
+    }
+
+    private fun savePodcastResume(trackKey: String, positionMs: Long?) {
+        updateSettings { s ->
+            val next = LinkedHashMap(s.podcasts.resumePositionsMs)
+            if (positionMs == null) next.remove(trackKey) else next[trackKey] = positionMs
+            while (next.size > 200) next.remove(next.keys.first())
+            s.copy(podcasts = s.podcasts.copy(resumePositionsMs = next))
+        }
+    }
+
+    private fun reapplyActiveSoundEffects() {
+        val current = _snapshot.value?.track ?: return
+        val id = _active.value ?: return
+        val provider = byId[id] ?: return
+        if (provider.effectSupport == EffectSupport.Full) {
+            scope.launch { runCatching { provider.setEffects(effectiveSoundFor(current)) } }
+        }
+    }
+
+    /** Refreshes metadata for an edited local track inside the queue and active snapshot. */
+    fun notifyTrackTagsUpdated(updated: Track) {
+        synchronized(queueLock) {
+            _queue.value = _queue.value.map { if (it.key == updated.key) updated else it }
+            unshuffled = unshuffled?.map { if (it.key == updated.key) updated else it }
+            if (asked?.key == updated.key) asked = updated
+            _snapshot.value?.let { snap ->
+                if (snap.track?.key == updated.key) _snapshot.value = snap.copy(track = updated)
+            }
+            saveSession()
+        }
+        confirm("Saved tags")
+    }
+
     fun setSongTuning(track: Track, tuning: SongTuning?) {
         val k = recordingKey(track.title, track.artist)
         updateSettings { s ->
@@ -3099,12 +3477,29 @@ class PlaybackCoordinator(
 
     fun effectiveSoundFor(track: Track?): SoundEffects {
         val base = _settings.value.sound
-        val tuning = track?.let { songTuningFor(it) } ?: return base.effective()
+        val podcastPrefs = _settings.value.podcasts
+        val isPod = track != null && PodcastDetector.isPodcast(track, podcastPrefs)
+        val tuning = track?.let { songTuningFor(it) }
+        var cur = base
+        if (isPod && track != null) {
+            val podSpeed = podcastPrefs.speedFor(track)
+            val podActive = kotlin.math.abs(podSpeed - 1f) > 0.005f || podcastPrefs.trimSilence || podcastPrefs.voiceBoost
+            if (podActive) {
+                cur = cur.copy(
+                    on = true,
+                    speed = podSpeed,
+                    skipSilence = cur.skipSilence || podcastPrefs.trimSilence,
+                    lowCut = if (podcastPrefs.voiceBoost) maxOf(cur.lowCut, 90f) else cur.lowCut,
+                    treble = if (podcastPrefs.voiceBoost && cur.treble == 0f) 2.5f else cur.treble,
+                )
+            }
+        }
+        if (tuning == null) return cur.effective()
         val preset = tuning.parametricPreset?.let { name ->
             _settings.value.parametricEqLibrary.presets[name]
                 ?: ParametricPresets.all.firstOrNull { it.name == name }
         }
-        val tuned = base.copy(
+        val tuned = cur.copy(
             on = true,
             speed = tuning.speed,
             pitch = tuning.pitch,
@@ -3520,11 +3915,13 @@ class PlaybackCoordinator(
     fun clearNotice() {
         _notice.value = null
         _confirmation.value = false
+        _noticeAction.value = null
     }
 
     /** A provider's message or a failure: it stays until it is dismissed. */
     fun say(message: String) {
         _confirmation.value = false
+        _noticeAction.value = null
         _notice.value = message
     }
 
@@ -3557,7 +3954,7 @@ class PlaybackCoordinator(
         when (result) {
             is PlaylistCoverResult.Updated -> when {
                 result.provider != null -> confirm((if (result.removed) "Removed cover on " else "Updated cover on ") + result.provider.label)
-                result.localOnlyReason != null -> confirm((if (result.removed) "Removed cover locally" else "Updated cover locally") + " — ${result.localOnlyReason}")
+                result.localOnlyReason != null -> confirm((if (result.removed) "Removed cover locally" else "Updated cover locally") + ": ${result.localOnlyReason}")
                 else -> confirm(if (result.removed) "Removed cover" else "Updated cover")
             }
             is PlaylistCoverResult.Failed -> say(result.reason)
@@ -3575,6 +3972,14 @@ class PlaybackCoordinator(
     /** A nod that something was done ("Added to queue", "Link copied"): it leaves by itself. */
     fun confirm(message: String) {
         _confirmation.value = true
+        _noticeAction.value = null
+        _notice.value = message
+    }
+
+    /** A confirmation notice paired with a one-tap undo button (e.g. SponsorBlock skip). */
+    fun confirm(message: String, undoLabel: String, onUndo: () -> Unit) {
+        _confirmation.value = true
+        _noticeAction.value = NoticeAction(undoLabel, onUndo)
         _notice.value = message
     }
 

@@ -683,7 +683,7 @@ private fun PlaylistMainPage(
                     val text = buildString {
                         appendLine(liveSaved.name)
                         liveSaved.tracks.forEachIndexed { index, track ->
-                            appendLine("${index + 1}. ${track.artist} — ${track.title}")
+                            appendLine("${index + 1}. ${track.artist} - ${track.title}")
                         }
                     }.trimEnd()
                     clipboard.setText(AnnotatedString(text))

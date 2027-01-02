@@ -84,16 +84,22 @@ object SmartAutoSkip {
         return null
     }
 
+    private val wordBoundaryCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+    private fun wordBoundaryRegex(term: String): Regex {
+        if (wordBoundaryCache.size > 256) wordBoundaryCache.clear()
+        return wordBoundaryCache.computeIfAbsent(term) { Regex("""\b${Regex.escape(it)}\b""") }
+    }
+
     private fun matchesGenre(lowerHaystack: String, genreLower: String, track: Track): Boolean {
-        val wordBoundary = Regex("""\b${Regex.escape(genreLower)}\b""")
-        if (wordBoundary.containsMatchIn(lowerHaystack)) return true
+        if (wordBoundaryRegex(genreLower).containsMatchIn(lowerHaystack)) return true
         val scripts = SmartMixer.scriptsOf(track.title) + SmartMixer.scriptsOf(track.artist)
         if ((genreLower == "k-pop" || genreLower == "kpop") && SmartMixer.Companion.WritingScript.HANGUL in scripts) return true
         if ((genreLower == "j-pop" || genreLower == "jpop") &&
             (SmartMixer.Companion.WritingScript.KANA in scripts || SmartMixer.Companion.WritingScript.HAN in scripts)
         ) return true
         val hints = GenreCatalog.strongSkipHintsFor(genreLower)
-        if (hints.any { h -> Regex("""\b${Regex.escape(h)}\b""").containsMatchIn(lowerHaystack) }) return true
+        if (hints.any { h -> wordBoundaryRegex(h).containsMatchIn(lowerHaystack) }) return true
         return false
     }
 
@@ -140,6 +146,9 @@ object SmartAutoSkip {
                 return AutoSkipDecision("skipped this artist")
             }
             if (!taste.played(track)) {
+                if (settings.podcasts.hideFromMusicFeed && PodcastDetector.isPodcast(track, settings.podcasts)) {
+                    return AutoSkipDecision("podcast filtered")
+                }
                 val seedKeys = seedArtists.map(Taste::artistKey).filter { it.isNotEmpty() }.toSet()
                 if (settings.filterAiSlop && (AiSlopFilter.isSlopTrack(track) || AiSlopFilter.isCreditStuffedSlop(track, seedKeys, taste))) {
                     return AutoSkipDecision("AI slop")

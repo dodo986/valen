@@ -40,6 +40,8 @@ data class LyricLine(
     val voice: String? = null,
     /** A line that is all backing vocals, with no main line to sit under. */
     val aside: Boolean = false,
+    /** Optional romanized reading provided directly by a lyrics source (e.g. Lyprio). */
+    val romanized: String? = null,
 ) {
     val timedByWord: Boolean get() = words.isNotEmpty()
 }

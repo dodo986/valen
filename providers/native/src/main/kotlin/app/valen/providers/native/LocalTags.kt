@@ -136,6 +136,41 @@ class FfprobeTags(
                 ?.absolutePath
         }
 
+        private val companionJson = Json { ignoreUnknownKeys = true }
+
+        /** Reads embedded ReplayGain or R128 loudness metadata from [file], relative to `-14 LUFS`. */
+        fun readLoudnessDb(file: File): Float? {
+            val bin = findTool("ffprobe", "VALEN_FFPROBE_BIN") ?: return null
+            return runCatching {
+                val p = ProcessBuilder(bin, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "file:" + file.absolutePath)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                val text = p.inputStream.bufferedReader().readText()
+                if (!p.waitFor(4, TimeUnit.SECONDS)) {
+                    p.destroyForcibly()
+                    return@runCatching null
+                }
+                val root = companionJson.parseToJsonElement(text).jsonObject
+                val tagMaps = buildList {
+                    (root["format"] as? JsonObject)?.get("tags")?.let { it as? JsonObject }?.let { add(it) }
+                    root["streams"]?.jsonArray?.forEach { s ->
+                        (s.jsonObject["tags"] as? JsonObject)?.let { add(it) }
+                    }
+                }
+                fun findTag(vararg keys: String): String? = tagMaps.firstNotNullOfOrNull { m ->
+                    m.entries.firstOrNull { (k, _) -> keys.any { k.equals(it, ignoreCase = true) } }
+                        ?.value?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null }
+                }
+                findTag("REPLAYGAIN_TRACK_GAIN", "replaygain_track_gain")?.let { raw ->
+                    app.valen.audio.LoudnessLeveler.parseReplayGainTag(raw)?.let { return@runCatching it }
+                }
+                findTag("R128_TRACK_GAIN", "r128_track_gain")?.toIntOrNull()?.let { q78 ->
+                    return@runCatching app.valen.audio.LoudnessLeveler.fromR128GainQ78(q78)
+                }
+                null
+            }.getOrNull()
+        }
+
         private fun sha1(text: String): String =
             MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
     }

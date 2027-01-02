@@ -159,7 +159,7 @@ internal fun computeHomeHeroStats(
     val durationStat = when {
         queueDurationMs > 0L -> HeroStat(formatTime(queueDurationMs), "Duration")
         trackDuration > 0L -> HeroStat(formatTime(trackDuration), "Duration")
-        else -> HeroStat("—", "Duration")
+        else -> HeroStat("-", "Duration")
     }
 
     val songPlays = log.songs[track.key]?.plays ?: 0

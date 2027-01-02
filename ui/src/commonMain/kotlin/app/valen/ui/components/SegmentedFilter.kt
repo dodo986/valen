@@ -37,12 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -88,14 +90,15 @@ fun <T> SegmentedFilter(
             .padding(Space.step1),
     ) {
         val segment: Dp = maxWidth / options.size.coerceAtLeast(1)
-        val offset by animateDpAsState(
-            targetValue = segment * index,
+        val segmentPx = with(androidx.compose.ui.platform.LocalDensity.current) { segment.toPx() }
+        val offsetPxState = animateFloatAsState(
+            targetValue = segmentPx * index,
             animationSpec = if (reduced) Motion.fade() else Motion.chrome(),
             label = "segmentOffset",
         )
         Box(
             modifier = Modifier
-                .offset(x = offset)
+                .graphicsLayer { translationX = offsetPxState.value }
                 .width(segment)
                 .fillMaxHeight()
                 .clip(Radii.pillShape)
@@ -538,6 +541,235 @@ private fun LiquidFilterChip(
                     val s = lens.value
                     scaleX = s
                     scaleY = s
+                },
+            )
+        }
+    }
+}
+
+/**
+ * A single-choice horizontal row of chips sharing one unified liquid droplet.
+ *
+ * When the choice moves, the droplet's leading edge runs ahead on [Motion.liquidLead] and its
+ * trailing edge follows on [Motion.liquidTrail], squashing slightly as it stretches and settling
+ * with a [Motion.jelly] bulge. Every chip's label flips to [ValenColors.OnPrimary] strictly
+ * inside the droplet's live horizontal bounds (the same paint-edge cut as the update pill), and
+ * the row scrolls the chosen chip into view on [Motion.liquid]. Requests zero frames once settled.
+ */
+@Composable
+fun <T> ChipRow(
+    options: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    label: (T) -> String,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = Space.step2,
+) {
+    val compact = LocalChrome.current.compact
+    val reduced = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
+    val bounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
+    var viewportWidth by remember { mutableStateOf(0) }
+
+    val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
+    val left = remember { Animatable(0f) }
+    val right = remember { Animatable(0f) }
+    val bulge = remember { Animatable(0f) }
+    var restWidth by remember { mutableStateOf(1f) }
+    var initialized by remember { mutableStateOf(false) }
+
+    val targetBounds = bounds[selectedIndex]
+    LaunchedEffect(selectedIndex, targetBounds, viewportWidth, reduced) {
+        val (tL, tR) = targetBounds ?: return@LaunchedEffect
+        val targetW = (tR - tL).coerceAtLeast(1f)
+        val padPx = with(density) { (horizontalPadding + Space.step4).toPx() }
+        val desiredScroll = if (viewportWidth > 0) {
+            val minScroll = (tL - padPx).roundToInt().coerceAtLeast(0)
+            val maxScroll = (tR + padPx - viewportWidth).roundToInt().coerceIn(0, scrollState.maxValue)
+            when {
+                tL - padPx < scrollState.value -> minScroll
+                tR + padPx > scrollState.value + viewportWidth -> maxScroll
+                else -> scrollState.value
+            }
+        } else {
+            scrollState.value
+        }
+        if (!initialized || reduced) {
+            initialized = true
+            restWidth = targetW
+            left.snapTo(tL)
+            right.snapTo(tR)
+            bulge.snapTo(0f)
+            if (viewportWidth > 0 && desiredScroll != scrollState.value) {
+                scrollState.scrollTo(desiredScroll)
+            }
+            return@LaunchedEffect
+        }
+        val movingRight = tL >= left.value
+        restWidth = targetW
+        coroutineScope {
+            if (viewportWidth > 0 && desiredScroll != scrollState.value) {
+                launch {
+                    scrollState.animateScrollTo(desiredScroll, Motion.liquid())
+                }
+            }
+            launch { left.animateTo(tL, if (movingRight) Motion.liquidTrail() else Motion.liquidLead()) }
+            launch { right.animateTo(tR, if (movingRight) Motion.liquidLead() else Motion.liquidTrail()) }
+            launch {
+                delay(110L)
+                bulge.snapTo(1f)
+                bulge.animateTo(0f, Motion.jelly())
+            }
+        }
+    }
+
+    val primary = ValenColors.Primary
+    val sheen = ValenColors.GlassSpecular.copy(alpha = 0.24f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { viewportWidth = it.width }
+            .horizontalScroll(scrollState),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Space.step2),
+            modifier = Modifier
+                .padding(horizontal = horizontalPadding)
+                .drawBehind {
+                    if (!initialized) return@drawBehind
+                    val baseH = 36.dp.toPx()
+                    val topBase = (size.height - baseH) / 2f
+                    val l = left.value
+                    val r = right.value
+                    val w = (r - l).coerceAtLeast(1f)
+                    val stretch = ((w - restWidth) / restWidth.coerceAtLeast(1f)).coerceIn(0f, 1.5f)
+                    val h = (baseH * (1f - 0.11f * stretch.coerceAtMost(1f) + 0.045f * bulge.value))
+                        .coerceIn(baseH * 0.72f, size.height)
+                    val top = if (size.height > baseH) (size.height - h) / 2f else topBase
+                    val cr = CornerRadius(h / 2f, h / 2f)
+                    drawRoundRect(
+                        color = primary,
+                        topLeft = Offset(l, top),
+                        size = Size(w, h),
+                        cornerRadius = cr,
+                    )
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0f to sheen,
+                            0.55f to Color.Transparent,
+                            startY = top,
+                            endY = top + h,
+                        ),
+                        topLeft = Offset(l, top),
+                        size = Size(w, h),
+                        cornerRadius = cr,
+                    )
+                },
+        ) {
+            options.forEachIndexed { index, option ->
+                val isSelected = index == selectedIndex
+                val chipBounds = bounds[index]
+                UnifiedChipItem(
+                    label = label(option),
+                    selected = isSelected,
+                    compact = compact,
+                    reduced = reduced,
+                    chipLeft = chipBounds?.first ?: 0f,
+                    dropletLeft = { if (initialized) left.value else -10_000f },
+                    dropletRight = { if (initialized) right.value else -10_000f },
+                    onClick = { onSelect(option) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        val x = coords.positionInParent().x
+                        val next = x to (x + coords.size.width.toFloat())
+                        if (bounds[index] != next) bounds[index] = next
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnifiedChipItem(
+    label: String,
+    selected: Boolean,
+    compact: Boolean,
+    reduced: Boolean,
+    chipLeft: Float,
+    dropletLeft: () -> Float,
+    dropletRight: () -> Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val source = rememberInteraction()
+    val hovered = if (compact) false else source.collectIsHoveredAsState().value
+    val fill by animateColorAsState(
+        targetValue = when {
+            selected -> Color.Transparent
+            hovered -> ValenColors.FillStrong
+            else -> ValenColors.Fill
+        },
+        animationSpec = Motion.press(),
+        label = "chipRowFill",
+    )
+    val lens = animateFloatAsState(
+        targetValue = if (selected && !reduced) 1.035f else 1f,
+        animationSpec = Motion.liquid(),
+        label = "chipRowLens",
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(Layout.hitTarget)
+            .pressScale(source)
+            .clickable(interactionSource = source, indication = null, role = Role.RadioButton, onClick = onClick),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .height(36.dp)
+                .clip(Radii.pillShape)
+                .drawBehind {
+                    val c = fill
+                    if (c.alpha > 0.005f) {
+                        val cr = CornerRadius(size.height / 2f, size.height / 2f)
+                        drawRoundRect(color = c, cornerRadius = cr)
+                    }
+                }
+                .padding(horizontal = Space.step4),
+        ) {
+            val scaleMod = Modifier.graphicsLayer {
+                val s = lens.value
+                scaleX = s
+                scaleY = s
+            }
+            // Base ink (visible everywhere outside the traveling droplet).
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = ValenColors.Text,
+                maxLines = 1,
+                modifier = scaleMod,
+            )
+            // On-primary ink clipped strictly to the droplet's live horizontal slice.
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = ValenColors.OnPrimary,
+                maxLines = 1,
+                modifier = scaleMod.drawWithContent {
+                    val padPx = Space.step4.toPx()
+                    val textOriginInRow = chipLeft + padPx
+                    val clipL = (dropletLeft() - textOriginInRow).coerceIn(0f, size.width)
+                    val clipR = (dropletRight() - textOriginInRow).coerceIn(0f, size.width)
+                    if (clipR > clipL + 0.5f) {
+                        clipRect(left = clipL, top = 0f, right = clipR, bottom = size.height) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
                 },
             )
         }

@@ -13,6 +13,12 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -186,7 +192,134 @@ class LyprioLyrics internal constructor(
         if (!namesArtist(query.artist)) return null
         val source = "Lyprio · ${sourceName(subprovider)}"
         val parsed = LyricsFormats.parse(lyrics, format.lowercase().takeIf { it in FORMATS }, source, query.durationMs) ?: return null
-        return LyricsFormats.withoutHeader(parsed, query.title, query.artist)
+        val cleaned = LyricsFormats.withoutHeader(parsed, query.title, query.artist)
+        return attachRomanized(cleaned, query)
+    }
+
+    /** Preserves romanized lines carried by Lyprio (MLX JSON, MLX `[romanlyrics]`, TTML `x-roman`, or explicit field). */
+    private fun Result.attachRomanized(parsed: Lyrics, query: LyricsQuery): Lyrics {
+        val explicit = romanized?.takeIf { it.isNotBlank() } ?: romanizedLyrics?.takeIf { it.isNotBlank() }
+        if (explicit != null) {
+            val romLyrics = LyricsFormats.parse(explicit, null, parsed.source, query.durationMs)
+            if (romLyrics != null && romLyrics.lines.isNotEmpty()) {
+                return mergeRomanizedByTimeOrIndex(parsed, romLyrics.lines.map { it.startMs to it.text })
+            }
+        }
+        val fmt = format.lowercase()
+        if ((fmt == "mlx" || fmt.isEmpty()) && lyrics.trimStart().startsWith('{')) {
+            val byTime = extractMlxJsonRomanized(lyrics)
+            if (byTime.isNotEmpty()) return mergeRomanizedByTimeOrIndex(parsed, byTime)
+        }
+        if ((fmt == "mlx" || fmt.isEmpty()) && !lyrics.trimStart().startsWith('{')) {
+            val section = extractMlxRomanSection(lyrics)
+            if (section != null) {
+                val romLyrics = LyricsFormats.parse(section, "lrc", parsed.source, query.durationMs)
+                if (romLyrics != null && romLyrics.lines.isNotEmpty()) {
+                    return mergeRomanizedByTimeOrIndex(parsed, romLyrics.lines.map { it.startMs to it.text })
+                }
+            }
+        }
+        if (fmt == "ttml" || lyrics.contains("x-roman")) {
+            val byTime = extractTtmlRomanized(lyrics)
+            if (byTime.isNotEmpty()) return mergeRomanizedByTimeOrIndex(parsed, byTime)
+        }
+        return parsed
+    }
+
+    private fun extractMlxJsonRomanized(raw: String): List<Pair<Long, String>> {
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptyList()
+        val arr = root["lines"] as? JsonArray ?: return emptyList()
+        val out = ArrayList<Pair<Long, String>>()
+        for (el in arr) {
+            val obj = el as? JsonObject ?: continue
+            val rom = obj["romanized"]?.jsonPrimitive?.contentOrNull
+                ?: obj["roman"]?.jsonPrimitive?.contentOrNull
+                ?: obj["romanization"]?.jsonPrimitive?.contentOrNull
+                ?: obj["transliteration"]?.jsonPrimitive?.contentOrNull
+                ?: obj["romanizedText"]?.jsonPrimitive?.contentOrNull
+                ?: continue
+            val trimmed = rom.trim()
+            if (trimmed.isEmpty()) continue
+            val start = obj["startMs"]?.jsonPrimitive?.longOrNull ?: -1L
+            out += start to trimmed
+        }
+        return out
+    }
+
+    private fun extractMlxRomanSection(raw: String): String? {
+        var inRoman = false
+        val sb = StringBuilder()
+        for (line in raw.lines()) {
+            val m = MLX_SECTION_HEADER.matchEntire(line.trim())
+            if (m != null) {
+                val name = m.groupValues[1].lowercase()
+                inRoman = name == "romanlyrics" || name == "roman_lyrics"
+                continue
+            }
+            if (inRoman) sb.append(line).append('\n')
+        }
+        return sb.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun extractTtmlRomanized(raw: String): List<Pair<Long, String>> {
+        val out = ArrayList<Pair<Long, String>>()
+        for (pMatch in TTML_P.findAll(raw)) {
+            val attrs = pMatch.groupValues[1]
+            val inner = pMatch.groupValues[2]
+            val romMatch = TTML_ROMAN_SPAN.find(inner) ?: continue
+            val romText = romMatch.groupValues[1]
+                .replace(XML_TAG, "")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .trim()
+            if (romText.isEmpty()) continue
+            val beginRaw = TTML_BEGIN_ATTR.find(attrs)?.groupValues?.get(1)
+            val startMs = beginRaw?.let(::parseTtmlTimeMs) ?: -1L
+            out += startMs to romText
+        }
+        return out
+    }
+
+    private fun parseTtmlTimeMs(value: String): Long? {
+        val v = value.trim()
+        return runCatching {
+            when {
+                v.endsWith("ms") -> v.removeSuffix("ms").toDouble().toLong()
+                v.endsWith("s") && !v.contains(':') -> (v.removeSuffix("s").toDouble() * 1000).toLong()
+                v.contains(':') -> {
+                    val parts = v.split(':')
+                    when (parts.size) {
+                        3 -> (parts[0].toLong() * 3600 + parts[1].toLong() * 60) * 1000 + (parts[2].toDouble() * 1000).toLong()
+                        2 -> parts[0].toLong() * 60_000 + (parts[1].toDouble() * 1000).toLong()
+                        else -> (v.toDouble() * 1000).toLong()
+                    }
+                }
+                else -> (v.toDouble() * 1000).toLong()
+            }
+        }.getOrNull()
+    }
+
+    private fun mergeRomanizedByTimeOrIndex(parsed: Lyrics, romanized: List<Pair<Long, String>>): Lyrics {
+        if (romanized.isEmpty()) return parsed
+        val timedMap = romanized.filter { it.first >= 0L }.associate { it.first to it.second }
+        val sameCount = romanized.size == parsed.lines.size
+        var changed = false
+        val updated = parsed.lines.mapIndexed { idx, line ->
+            if (line.romanized != null) return@mapIndexed line
+            val matched = timedMap[line.startMs]
+                ?: timedMap.entries.firstOrNull { kotlin.math.abs(it.key - line.startMs) <= 250L }?.value
+                ?: if (sameCount) romanized[idx].second else null
+            if (!matched.isNullOrBlank()) {
+                changed = true
+                line.copy(romanized = matched)
+            } else {
+                line
+            }
+        }
+        return if (changed) parsed.copy(lines = updated) else parsed
     }
 
     /** An MLX result names its artist: one for someone else is not this song's. */
@@ -215,7 +348,14 @@ class LyprioLyrics internal constructor(
     )
 
     @Serializable
-    private data class Result(val subprovider: String = "", val format: String = "", val syncType: String = "", val lyrics: String = "")
+    private data class Result(
+        val subprovider: String = "",
+        val format: String = "",
+        val syncType: String = "",
+        val lyrics: String = "",
+        val romanized: String? = null,
+        val romanizedLyrics: String? = null,
+    )
 
     companion object {
         private const val V2_PATH = "/v2/lyrics/search"
@@ -233,6 +373,11 @@ class LyprioLyrics internal constructor(
         private val JSON = "application/json".toMediaType()
         private val MLX_JSON_ARTIST = Regex(""""song"\s*:\s*\{[^\}]*?"artist"\s*:\s*"((?:[^"\\]|\\.)*)"""")
         private val MLX_TEXT_ARTIST = Regex("""(?m)^\s*artist\s*=\s*(.+?)\s*$""")
+        private val MLX_SECTION_HEADER = Regex("""^\[([a-zA-Z_]+)]$""")
+        private val TTML_P = Regex("""<p\b([^>]*)>([\s\S]*?)</p>""", RegexOption.IGNORE_CASE)
+        private val TTML_ROMAN_SPAN = Regex("""<span\b[^>]*role\s*=\s*["']x-roman["'][^>]*>([\s\S]*?)</span>""", RegexOption.IGNORE_CASE)
+        private val TTML_BEGIN_ATTR = Regex("""\bbegin\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val XML_TAG = Regex("""<[^>]+>""")
 
         internal fun signature(key: ByteArray, stamp: String, body: String): String {
             val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }

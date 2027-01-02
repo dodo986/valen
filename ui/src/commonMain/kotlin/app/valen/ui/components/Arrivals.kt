@@ -69,6 +69,8 @@ fun arrivalFor(route: Route): PageArrival = when (route) {
     Route.Settings -> PageArrival.Shutter
     Route.NowPlaying -> PageArrival.Slap
     Route.Sound -> PageArrival.Leaf
+    Route.Radio -> PageArrival.Spray
+    Route.Folders -> PageArrival.Roller
     Route.Profile -> PageArrival.Tube
 }
 

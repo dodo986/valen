@@ -45,7 +45,7 @@ sealed interface MenuOrigin {
 }
 
 /** The menu's pages: its actions, the lists to add to, the sleep timer, lyrics timing, share poster, and credits. */
-enum class MenuPage { Main, AddToPlaylist, Sleep, LyricsOffset, TranslateLang, ShareLyric, Credits }
+enum class MenuPage { Main, AddToPlaylist, Sleep, Podcast, LyricsOffset, TranslateLang, ShareLyric, Credits }
 
 /**
  * One opening of the menu. [anchor] is what it grows out of, in root coordinates — a button, or
