@@ -65,7 +65,7 @@ object FfmpegEffects {
         if (e.evenOut >= 0.005f) chain += compressor(e.evenOut)
         if (e.normalizeVolume) {
             when {
-                "loudnorm" in filters -> chain += "loudnorm=I=-14:TP=-1.5:LRA=11:dual_mono=true"
+                "loudnorm" in filters -> chain += "loudnorm=I=-11:TP=-1.0:LRA=11:dual_mono=true"
                 "dynaudnorm" in filters -> chain += "dynaudnorm=f=500:g=31:p=0.55:m=4:s=0"
             }
         }

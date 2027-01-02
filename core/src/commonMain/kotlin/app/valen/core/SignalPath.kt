@@ -219,10 +219,10 @@ object SignalPathBuilder {
             if (eff.normalizeVolume) {
                 anyProcessing = true
                 val gainStr = info.loudnessDb?.let { l ->
-                    val delta = (-14f - l).coerceIn(-12f, 12f)
+                    val delta = (-11f - l).coerceIn(-10f, 11f)
                     val sign = if (delta >= 0f) "+" else ""
                     "$sign${(delta * 10f).roundToInt() / 10f} dB"
-                } ?: "Target -14 LUFS"
+                } ?: "Target -11 LUFS"
                 stages += SignalStage(
                     title = "Loudness normalization",
                     detail = info.loudnessDb?.let { "Measured ${(it * 10f).roundToInt() / 10f} dB" } ?: "ReplayGain / track loudness",

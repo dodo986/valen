@@ -7,11 +7,8 @@ import java.io.File
 import java.util.LinkedHashMap
 
 /**
- * Lightweight persistent LRU cache of measured track loudness (dB relative to `-14 LUFS`).
- *
- * Once a track without embedded loudness tags (SoundCloud, untagged local files, YouTube tracks
- * lacking metadata) plays for at least 4 seconds of audible audio, [LoudnessLeveler] records its
- * integrated loudness here so every future play starts at exact `-14 LUFS` from sample 0.
+ * Disk LRU of raw pre-EQ loudness offsets relative to -11 LUFS.
+ * Filled after 4 s of audible playback so repeat plays don't wait to converge.
  */
 class LoudnessCache(
     private val file: File?,

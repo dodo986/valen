@@ -357,14 +357,27 @@ class FfmpegPcmPlayer(
     }
 
     override suspend fun setEffects(effects: SoundEffects) {
+        val e = effects.effective()
+        // EQ/space stay on the server side; restarting ffmpeg per slider drag sucked
+        server.setEffects(e)
+
         val bin = binary ?: return
-        // Loudness normalization runs inside ValenAudioServer (zero latency, cached LUFS), so
-        // strip normalizeVolume from the FFmpeg filter graph to avoid double-normalizing.
-        val graphEffects = effects.copy(normalizeVolume = false)
-        val graph = withContext(Dispatchers.IO) {
-            FfmpegEffects.graph(graphEffects, FfmpegEffects.filters(bin)) { FfmpegEffects.room(it, roomDir) }
+        val timeOnly = if (e.on) {
+            SoundEffects(
+                on = true,
+                speed = e.speed,
+                pitch = e.pitch,
+                vinyl = e.vinyl,
+                skipSilence = e.skipSilence,
+                peakLimiter = false,
+            )
+        } else {
+            SoundEffects.FLAT
         }
-        val nextRate = FfmpegEffects.rate(effects)
+        val graph = withContext(Dispatchers.IO) {
+            FfmpegEffects.graph(timeOnly, FfmpegEffects.filters(bin)) { FfmpegEffects.room(it, roomDir) }
+        }
+        val nextRate = FfmpegEffects.rate(e)
         ops.withLock {
             if (graph == filter && nextRate == rate) return@withLock
             filter = graph

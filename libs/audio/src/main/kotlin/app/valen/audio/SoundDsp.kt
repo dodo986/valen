@@ -137,7 +137,14 @@ class SoundDsp {
         pending.compareAndSet(null, e)
     }
 
-    /** Enables or disables Valen's `-14 LUFS` cross-source loudness normalization live. */
+    /** Resets loudness tracking for a new track (gapless included). */
+    fun onTrackChanged(loudnessDb: Float?) {
+        trackLoudnessDb = loudnessDb
+        leveler.reset(loudnessDb)
+        pending.compareAndSet(null, e)
+    }
+
+    /** Live toggle for the -11 LUFS leveler. */
     fun setNormalizeLoudness(enabled: Boolean) {
         wantNormalize = enabled
     }
@@ -281,7 +288,18 @@ class SoundDsp {
         val s = next.normalized()
         e = s
         flat = s.isFlat
-        if (flat) return
+        if (flat) {
+            filters = emptyArray()
+            gain = 1f
+            targetGain = 1f
+            compressing = false
+            reverb = null
+            crossfeedAmount = 0f
+            crossfeedL = 0f
+            crossfeedR = 0f
+            limit = 1f
+            return
+        }
         val sr = rate.toFloat()
         val list = mutableListOf<Filter>()
         if (s.lowCut > 0f) list += Filter(ParametricBand(EqFilterType.HIGH_PASS, s.lowCut, 0f, 0.7071f), sr)

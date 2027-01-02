@@ -145,7 +145,7 @@ class ExoAudioPlayer(
                 started = true
                 bufferingSince = 0L
                 currentSignal = extractSignalInfo(exo?.currentTracks, queued)
-                dsp.setTrackLoudness(queued.loudnessDb)
+                dsp.onTrackChanged(queued.loudnessDb)
                 emit()
             }
         }
@@ -303,7 +303,7 @@ class ExoAudioPlayer(
             error = null
             started = false
             bufferingSince = 0L
-            dsp.setTrackLoudness(stream.loudnessDb)
+            dsp.onTrackChanged(stream.loudnessDb)
             android.util.Log.d(TAG, "opening ${Uri.parse(stream.url).host} at $startMs ms" + if (isHls(stream.url)) " (HLS)" else "")
             p.setMediaSource(source(stream), startMs.coerceAtLeast(0L))
             p.playWhenReady = true
@@ -348,7 +348,7 @@ class ExoAudioPlayer(
             error = null
             started = false
             bufferingSince = 0L
-            dsp.setTrackLoudness(stream.loudnessDb)
+            dsp.onTrackChanged(stream.loudnessDb)
             nextPlayer.volume = 0f
             nextPlayer.setMediaSource(source(stream), 0L)
             nextPlayer.playWhenReady = true

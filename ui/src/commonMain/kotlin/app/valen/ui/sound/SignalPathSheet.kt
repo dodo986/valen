@@ -170,7 +170,7 @@ private fun buildPaperStations(snapshot: SignalPathSnapshot, track: Track?): Lis
             stage.kind == app.valen.core.SignalStageKind.NORMALIZATION || "loudness" in titleLower -> out += PaperStation(
                 key = "loudness",
                 label = "Loudness",
-                value = stage.spec ?: "−14 LUFS",
+                value = stage.spec ?: "−11 LUFS",
                 shaped = true,
                 soundTab = stage.soundTab ?: 4,
             )

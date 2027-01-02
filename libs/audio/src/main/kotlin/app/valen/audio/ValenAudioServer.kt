@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.valen.audio
 
+import app.valen.core.SoundEffects
 import app.valen.core.VolumeCurve
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -43,6 +44,10 @@ class ValenAudioServer(
     @Volatile private var paused = false
     @Volatile private var sliderVolume = 1f
     @Volatile private var normalizeLoudness = true
+    @Volatile private var pendingDspReset = false
+
+    // runs after LoudnessLeveler so EQ boosts don't get pumped back down
+    private val dsp = SoundDsp().apply { setNormalizeLoudness(false) }
 
     private var primary: Channel? = null
     private var outgoing: Channel? = null
@@ -224,6 +229,21 @@ class ValenAudioServer(
 
     fun isNormalizationEnabled(): Boolean = normalizeLoudness
 
+    /**
+     * Live EQ/tone/space after per-channel leveling, before master volume.
+     */
+    fun setEffects(effects: SoundEffects) {
+        dsp.set(
+            effects.effective().copy(
+                speed = 1f,
+                pitch = 0f,
+                vinyl = false,
+                skipSilence = false,
+                normalizeVolume = false,
+            ),
+        )
+    }
+
     /** Replaces the primary channel (closing any previous primary and outgoing channels). */
     fun setPrimary(channel: Channel?, startPaused: Boolean = false) {
         val oldPrimary: Channel?
@@ -234,6 +254,7 @@ class ValenAudioServer(
             primary = channel
             outgoing = null
             paused = startPaused
+            pendingDspReset = true
             if (channel != null && !startPaused) idleSinceNanos = 0L
             lock.notifyAll()
         }
@@ -319,6 +340,7 @@ class ValenAudioServer(
     }
 
     private fun runLoop() {
+        dsp.configure(sampleRate, channels)
         val mix = FloatArray(BLOCK_FRAMES * channels)
         var smoothedVol = VolumeCurve.amplitudeFor(sliderVolume)
         val volAlpha = (1f - exp(-1f / (0.012f * sampleRate))).coerceIn(0.0005f, 0.05f)
@@ -388,18 +410,30 @@ class ValenAudioServer(
                 onSinkOpened?.invoke()
             }
 
-            val targetVol = VolumeCurve.amplitudeFor(sliderVolume)
             val chCount = channels
+            for (f in 0 until frames) {
+                val idx = f * chCount
+                val l = (if (f < pFrames) pBuf[idx] else 0f) + (if (f < oFrames) oBuf[idx] else 0f)
+                val r = if (chCount == 2) {
+                    (if (f < pFrames) pBuf[idx + 1] else 0f) + (if (f < oFrames) oBuf[idx + 1] else 0f)
+                } else l
+                mix[idx] = l
+                if (chCount == 2) mix[idx + 1] = r
+            }
+
+            // always call process so switching back to flat actually clears old filter state
+            if (pendingDspReset) {
+                pendingDspReset = false
+                dsp.reset()
+            }
+            dsp.process(mix, frames)
+
+            val targetVol = VolumeCurve.amplitudeFor(sliderVolume)
             for (f in 0 until frames) {
                 smoothedVol += (targetVol - smoothedVol) * volAlpha
                 val idx = f * chCount
-                var l = (if (f < pFrames) pBuf[idx] else 0f) + (if (f < oFrames) oBuf[idx] else 0f)
-                var r = if (chCount == 2) {
-                    (if (f < pFrames) pBuf[idx + 1] else 0f) + (if (f < oFrames) oBuf[idx + 1] else 0f)
-                } else l
-
-                l *= smoothedVol
-                r *= smoothedVol
+                var l = mix[idx] * smoothedVol
+                var r = (if (chCount == 2) mix[idx + 1] else mix[idx]) * smoothedVol
 
                 // Master soft ceiling protects crossfade overlaps from ever clipping.
                 masterLimit += (1f - masterLimit) * limitRelease

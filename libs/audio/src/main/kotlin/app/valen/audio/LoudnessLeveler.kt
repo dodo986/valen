@@ -135,7 +135,7 @@ class LoudnessLeveler {
         val ch = channels
         val known = knownRelativeDb
         var g = smoothedGain
-        val targetLinear = dbToLinear(currentGainDb)
+        var targetLinear = dbToLinear(currentGainDb)
         val alpha = gainAlpha
         var lim = limit
         val limRel = limitRelease
@@ -151,11 +151,11 @@ class LoudnessLeveler {
             hopEnergy += kwL * kwL + kwR * kwR
             if (++hopCount >= hopFrames) {
                 onHopComplete(known)
+                targetLinear = dbToLinear(currentGainDb)
             }
 
             if (applyGain) {
-                val desired = if (hopCount == 0) dbToLinear(currentGainDb) else targetLinear
-                g += (desired - g) * alpha
+                g += (targetLinear - g) * alpha
                 var outL = (rawL * g).toFloat()
                 var outR = (rawR * g).toFloat()
 
@@ -281,12 +281,12 @@ class LoudnessLeveler {
     }
 
     companion object {
-        /** Unified streaming target loudness (Spotify Normal / YouTube Music standard). */
-        const val TARGET_LUFS = -14.0f
+        // -11 LUFS keeps modern masters punchy while still lifting quiet stuff
+        const val TARGET_LUFS = -11.0f
         const val GATE_LUFS = -48.0f
-        const val MIN_GAIN_DB = -14.0f
-        const val MAX_GAIN_DB = 10.0f
-        private const val PEAK_LIMIT = 0.94f
+        const val MIN_GAIN_DB = -10.0f
+        const val MAX_GAIN_DB = 11.0f
+        private const val PEAK_LIMIT = 0.96f
 
         private const val MOMENTARY_HOPS = 4     // 0.4 s
         private const val SHORT_TERM_HOPS = 30   // 3.0 s
@@ -302,17 +302,17 @@ class LoudnessLeveler {
 
         /**
          * Converts ReplayGain 1.0 track gain (`-18 LUFS` reference, e.g. `"-7.2 dB"`) into
-         * relative loudness dB above [TARGET_LUFS] (`-14 LUFS`).
+         * relative loudness dB above [TARGET_LUFS] (`-11 LUFS`).
          *
-         * Example: `REPLAYGAIN_TRACK_GAIN = -6 dB` means the track is `-12 LUFS` (+2 dB above `-14`).
+         * Example: `REPLAYGAIN_TRACK_GAIN = -9 dB` means the track is `-9 LUFS` (+2 dB above `-11`).
          */
-        fun fromReplayGainDb(replayGainDb: Float): Float = -(replayGainDb + 4.0f)
+        fun fromReplayGainDb(replayGainDb: Float): Float = -(replayGainDb + 7.0f)
 
         /**
          * Converts RFC 7845 Opus `R128_TRACK_GAIN` (Q7.8 integer relative to `-23 LUFS`) into
-         * relative loudness dB above [TARGET_LUFS] (`-14 LUFS`).
+         * relative loudness dB above [TARGET_LUFS] (`-11 LUFS`).
          */
-        fun fromR128GainQ78(q78: Int): Float = -((q78 / 256.0f) + 9.0f)
+        fun fromR128GainQ78(q78: Int): Float = -((q78 / 256.0f) + 12.0f)
 
         /** Parses a ReplayGain string like `"-6.45 dB"` or `"+2.1 dB"` into relative loudness dB. */
         fun parseReplayGainTag(raw: String?): Float? {

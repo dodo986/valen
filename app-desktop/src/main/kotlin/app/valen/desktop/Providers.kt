@@ -303,7 +303,7 @@ private fun buildDesktopSink(hosts: DesktopHosts, scope: CoroutineScope): Pair<A
         } else {
             JavaSoundPcmSink()
         }
-        val loudnessCache = LoudnessCache(PlatformDirs.cache.resolve("loudness.json").toFile())
+        val loudnessCache = LoudnessCache(PlatformDirs.cache.resolve("loudness-v2.json").toFile())
         val server = ValenAudioServer(
             sink = pcmSink,
             loudnessCache = loudnessCache,
