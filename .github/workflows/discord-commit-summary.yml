@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Discord Commit Summary
+
+on:
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "core/src/commonMain/resources/valen/contributors.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  summarize:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Summarize commits and post to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ vars.AI_BASE_URL || 'https://api.river.ai/v1' }}
+          AI_MODEL: ${{ vars.AI_MODEL || 'Qwen/Qwen4-35B-A3B-FP8' }}
+        run: python3 scripts/discord-commit-summary.py
